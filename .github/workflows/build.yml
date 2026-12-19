@@ -15,7 +15,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
+      # runner 自带 Android SDK（ANDROID_HOME），只需要接受许可，AGP 会自动下载缺的平台
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)
+          yes | "$SDKM" --licenses > /dev/null || true
 
       # 不依赖 gradle wrapper（避免仓库里放二进制 jar），直接安装 AGP 9.2 要求的 Gradle 版本
       - name: Install Gradle 9.4.1
