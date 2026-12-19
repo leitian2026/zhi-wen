@@ -2,6 +2,8 @@ package com.example.multiaccount
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -12,6 +14,7 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.SpannableString
@@ -32,6 +35,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.Toast
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -66,6 +70,8 @@ class BrowserActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     /** 返回时盖在网页上、很快淡出的一层，让后退有个过渡（不拦截触摸）。 */
     private lateinit var fadeCover: View
+    /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
+    private lateinit var menuAnchor: View
     private lateinit var startPage: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
@@ -144,6 +150,16 @@ class BrowserActivity : Activity() {
     }
 
     private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
+        override fun onContextMenu(
+            session: GeckoSession,
+            screenX: Int,
+            screenY: Int,
+            element: GeckoSession.ContentDelegate.ContextElement
+        ) {
+            if (tab.session !== session || tab !== current) return
+            showContextMenu(tab, screenX, screenY, element)
+        }
+
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
             if (tab.started) markPainted(tab)
@@ -695,6 +711,8 @@ class BrowserActivity : Activity() {
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
+        menuAnchor = View(this)
+        pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1332,6 +1350,83 @@ class BrowserActivity : Activity() {
         if (input.contains("://") || input.startsWith("about:")) return input
         if (!input.contains(' ') && input.contains('.')) return "https://$input"
         return BrowserPrefs.searchUrl(this, input)
+    }
+
+    // ───────────────────────── 长按菜单（链接 / 图片） ─────────────────────────
+
+    /** 把锚点移到屏幕坐标 (screenX, screenY)，菜单就在手指按下的位置展开。 */
+    private fun moveMenuAnchor(screenX: Int, screenY: Int) {
+        val loc = IntArray(2)
+        pageFrame.getLocationOnScreen(loc)
+        menuAnchor.translationX = (screenX - loc[0]).toFloat()
+        menuAnchor.translationY = (screenY - loc[1]).toFloat()
+    }
+
+    private fun showContextMenu(
+        tab: Tab,
+        screenX: Int,
+        screenY: Int,
+        el: GeckoSession.ContentDelegate.ContextElement
+    ) {
+        val link = el.linkUri?.takeIf { it.isNotBlank() }
+        val image = if (el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) {
+            el.srcUri?.takeIf { it.isNotBlank() }
+        } else null
+        if (link == null && image == null) return
+
+        moveMenuAnchor(screenX, screenY)
+        val popup = PopupMenu(this, menuAnchor)
+        val actions = ArrayList<() -> Unit>()
+        fun add(title: String, action: () -> Unit) {
+            popup.menu.add(0, actions.size, actions.size, title)
+            actions.add(action)
+        }
+        if (link != null) {
+            add("在新标签打开") { openTab(tab.envId, link) }
+            if (envs.size > 1) {
+                // 下一帧再弹出账号列表，避免和当前菜单的关闭重叠
+                add("在其他账号中打开") { menuAnchor.post { showAccountMenu(tab.envId, link) } }
+            }
+            add("复制链接") { copyText("链接", link) }
+            add("分享链接") { shareText(link) }
+        }
+        if (image != null) {
+            add("在新标签打开图片") { openTab(tab.envId, image) }
+            add("复制图片地址") { copyText("图片地址", image) }
+            add("分享图片地址") { shareText(image) }
+        }
+        popup.setOnMenuItemClickListener { item ->
+            actions[item.itemId]()
+            true
+        }
+        popup.show()
+    }
+
+    /** “在其他账号中打开”：列出除当前标签账号以外的账号，选一个就在那个账号里新开标签。 */
+    private fun showAccountMenu(skipEnvId: String, url: String) {
+        val list = envs.values.filter { it.id != skipEnvId }
+        if (list.isEmpty()) return
+        val popup = PopupMenu(this, menuAnchor)
+        for ((i, e) in list.withIndex()) popup.menu.add(0, i, i, e.name)
+        popup.setOnMenuItemClickListener { item ->
+            openTab(list[item.itemId].id, url)
+            true
+        }
+        popup.show()
+    }
+
+    private fun copyText(label: String, text: String) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        // Android 13 及以上系统自己会提示已复制
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareText(text: String) {
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(send, null))
     }
 
     /** 菜单：锚定在三个点按钮上的下拉菜单（平板在右上角向下展开，手机在底栏向上展开）。 */

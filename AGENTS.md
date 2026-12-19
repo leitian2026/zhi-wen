@@ -53,6 +53,7 @@
 - 进度条 / 过渡：`load()` 一调用就 `showProgress(PROGRESS_MIN)`（起始 8%，不等 `onPageStart`），之后进度只往前走并用 `setProgress(p, true)` 动画推进；`onPageStop` 走到 100% 再淡出（`finishProgress`）。起始页被撤掉时淡出 160ms（`markPainted`），返回手势回到起始页时淡入（`goHome(fade=true)`），后退一页时盖一层 240ms 淡出的底色（`flashCover`，不直接动 GeckoView 的 alpha，因为它可能是 SurfaceView）。全是一次性属性动画，没有定时器。如果 `load()` 发起的加载最终没有触发 `onPageStart`（比如被拒绝），进度条会停在 8% 直到切换标签。
 - `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
 - 三个点菜单是 `PopupMenu`，锚定在按钮上；账号选择、快捷方式长按仍是对话框。
+- 长按菜单：`ContentDel.onContextMenu` → `showContextMenu`。`pageFrame` 里放了一个 1px 的透明 `menuAnchor`，用 `translationX/Y` 移到手指位置（回调给的是屏幕坐标，减去 `pageFrame` 的屏幕位置），`PopupMenu` 挂在它上面。链接：在新标签打开、在其他账号中打开（第二个 `PopupMenu`，账号数 > 1 才有）、复制、分享；图片（`TYPE_IMAGE` 且有 `srcUri`）：新标签打开、复制地址、分享地址。没有保存图片（要下载 + 存储权限）和后台打开。API（`linkUri`、`srcUri`、`type`、`TYPE_IMAGE`）已对照 mozilla-central 164 javadoc。
 - 平板布局下 `applyLayoutMode` 会设置窗口底色和状态栏 / 导航栏颜色；新版 Android（35+）上状态栏颜色由系统决定，应用只能设窗口底色，实际效果要实机看。
 - `window.open` 的页面拿不到 `window.opener`（`onNewSession` 返回 null），依赖它的弹窗登录（部分第三方登录）可能不工作。
 - 没有 PermissionDelegate / PromptDelegate：网站申请摄像头、麦克风、定位会被忽略；JS 的 alert/confirm 和文件选择框不会弹出。
