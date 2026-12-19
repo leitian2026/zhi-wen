@@ -5,6 +5,7 @@ plugins {
 android {
     namespace = "com.example.multiaccount"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.example.multiaccount"
