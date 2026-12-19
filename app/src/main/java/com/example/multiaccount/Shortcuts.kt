@@ -1,11 +1,17 @@
 package com.example.multiaccount
 
 import android.content.Context
+import android.graphics.Bitmap
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 起始页上的一个快捷方式（名称 + 网址）。所有账号共用一份；只是名称和网址，不含任何登录信息。 */
-class Shortcut(var name: String, var url: String)
+class Shortcut(var name: String, var url: String) {
+    /** 网站图标（只在内存里，文件由 Favicons 管理）；没有就显示首字母方块。 */
+    var icon: Bitmap? = null
+    /** 正在拉取图标，避免重复发请求。 */
+    var fetching = false
+}
 
 /** 快捷方式列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在用户添加 / 编辑 / 删除时写。 */
 class ShortcutStore(context: Context) {

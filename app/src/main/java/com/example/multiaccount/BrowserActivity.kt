@@ -11,7 +11,10 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
@@ -24,6 +27,7 @@ import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -72,6 +76,9 @@ class BrowserActivity : Activity() {
     private lateinit var fadeCover: View
     /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
     private lateinit var menuAnchor: View
+    /** 最近一次手指按下的屏幕坐标（只在 ACTION_DOWN 时记两个数），长按菜单用它定位。 */
+    private var lastDownX = -1f
+    private var lastDownY = -1f
     private lateinit var startPage: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
@@ -243,6 +250,14 @@ class BrowserActivity : Activity() {
         current?.session?.setActive(false)
         tabStore.save(tabs, current)
         super.onStop()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            lastDownX = ev.rawX
+            lastDownY = ev.rawY
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {
@@ -1168,7 +1183,10 @@ class BrowserActivity : Activity() {
         ))
         item.tag = TileViews(badge, label)
         badge.foreground = tileRipple()
-        item.setOnClickListener { current?.let { load(it, sc.url) } }
+        item.setOnClickListener {
+            current?.let { load(it, sc.url) }
+            ensureIcon(sc, item)
+        }
         item.setOnLongClickListener {
             showShortcutMenu(sc, item)
             true
@@ -1177,9 +1195,46 @@ class BrowserActivity : Activity() {
     }
 
     private fun bindTile(badge: TextView, label: TextView, sc: Shortcut) {
-        badge.text = sc.name.take(1).uppercase()
-        badge.background = rounded(SHORTCUT_COLORS[(sc.name.hashCode() and 0x7fffffff) % SHORTCUT_COLORS.size], 14)
+        if (sc.icon == null) sc.icon = Favicons.load(this, sc.url)
+        val icon = sc.icon
+        if (icon != null) {
+            badge.text = ""
+            val frame = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
+            val pic = InsetDrawable(BitmapDrawable(resources, icon), dp(10))
+            badge.background = LayerDrawable(arrayOf(frame, pic))
+        } else {
+            badge.text = sc.name.take(1).uppercase()
+            badge.background = rounded(SHORTCUT_COLORS[(sc.name.hashCode() and 0x7fffffff) % SHORTCUT_COLORS.size], 14)
+        }
         label.text = sc.name
+    }
+
+    /** 点击快捷方式时，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
+    private fun ensureIcon(sc: Shortcut, item: View) {
+        if (sc.icon != null || sc.fetching) return
+        val url = sc.url
+        sc.fetching = true
+        val app = applicationContext
+        Thread {
+            val ok = Favicons.fetch(app, url)
+            val bmp = if (ok) Favicons.load(app, url) else null
+            runOnUiThread {
+                sc.fetching = false
+                if (bmp != null && !isDestroyed && sc.url == url && shortcuts.contains(sc)) {
+                    sc.icon = bmp
+                    val h = item.tag as TileViews
+                    bindTile(h.badge, h.label, sc)
+                } else if (bmp != null) {
+                    // 拉取期间快捷方式被删或换了链接：这个文件没人用了
+                    dropIconFile(url)
+                }
+            }
+        }.start()
+    }
+
+    /** 没有别的快捷方式用同一个网址时，才删这个网址的图标文件。 */
+    private fun dropIconFile(url: String) {
+        if (shortcuts.none { it.url == url }) Favicons.delete(this, url)
     }
 
     private fun addShortcutTile(): View {
@@ -1213,14 +1268,21 @@ class BrowserActivity : Activity() {
             .setItems(arrayOf("编辑", "删除")) { _, which ->
                 if (which == 0) {
                     showShortcutDialog(sc) { name, url ->
+                        val oldUrl = sc.url
                         sc.name = name
                         sc.url = url
+                        if (url != oldUrl) {
+                            // 换了链接：旧图标作废，下次点击再拉新的
+                            sc.icon = null
+                            dropIconFile(oldUrl)
+                        }
                         val h = item.tag as TileViews
                         bindTile(h.badge, h.label, sc)
                         shortcutStore.save(shortcuts)
                     }
                 } else {
                     shortcuts.remove(sc)
+                    dropIconFile(sc.url)
                     shortcutGrid.removeView(item)
                     shortcutStore.save(shortcuts)
                 }
@@ -1374,7 +1436,9 @@ class BrowserActivity : Activity() {
         } else null
         if (link == null && image == null) return
 
-        moveMenuAnchor(screenX, screenY)
+        // 用自己记下的按下位置；没有记录时才退回 Gecko 给的坐标
+        if (lastDownX >= 0f) moveMenuAnchor(lastDownX.toInt(), lastDownY.toInt())
+        else moveMenuAnchor(screenX, screenY)
         val popup = PopupMenu(this, menuAnchor)
         val actions = ArrayList<() -> Unit>()
         fun add(title: String, action: () -> Unit) {

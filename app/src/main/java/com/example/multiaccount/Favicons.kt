@@ -1,0 +1,143 @@
+package com.example.multiaccount
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/**
+ * 快捷方式的网站图标：只在用户点了一个还没有图标的快捷方式时，在后台线程拉一次，存成应用私有目录里的 PNG。
+ * 文件名由网址的哈希决定，所以换了链接就自然对不上旧文件，会重新拉取。没有定时器、没有轮询、失败不自动重试。
+ */
+object Favicons {
+
+    private const val MAX_HTML = 256 * 1024
+    private const val MAX_ICON = 1024 * 1024
+    private const val OUT_SIZE = 128
+    private const val UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+
+    private fun file(context: Context, url: String): File {
+        val dir = File(context.applicationContext.filesDir, "favicons")
+        val hash = MessageDigest.getInstance("SHA-1").digest(url.toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(20)
+        return File(dir, "$hash.png")
+    }
+
+    /** 读已保存的图标；没有返回 null。 */
+    fun load(context: Context, url: String): Bitmap? {
+        val f = file(context, url)
+        return if (f.exists()) BitmapFactory.decodeFile(f.path) else null
+    }
+
+    fun delete(context: Context, url: String) {
+        file(context, url).delete()
+    }
+
+    /** 阻塞，只能在后台线程调用。成功返回 true（图标已写入文件）。 */
+    fun fetch(context: Context, url: String): Boolean {
+        return try {
+            val base = URL(url)
+            if (base.protocol != "https" && base.protocol != "http") return false
+            val candidates = ArrayList<URL>()
+            var pageUrl = base
+            try {
+                val conn = open(base)
+                try {
+                    pageUrl = conn.url
+                    val html = readLimited(conn, MAX_HTML)?.toString(Charsets.UTF_8)
+                    if (html != null) parseIcons(html, pageUrl, candidates)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                // 首页读不到也还可以试 /favicon.ico
+            }
+            candidates.add(URL(pageUrl, "/favicon.ico"))
+
+            for (c in candidates) {
+                val bmp = try { download(c) } catch (e: Exception) { null } ?: continue
+                save(file(context, url), bmp)
+                return true
+            }
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun open(u: URL): HttpURLConnection {
+        val conn = u.openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.instanceFollowRedirects = true
+        conn.setRequestProperty("User-Agent", UA)
+        return conn
+    }
+
+    private fun readLimited(conn: HttpURLConnection, limit: Int): ByteArray? {
+        if (conn.responseCode !in 200..299) return null
+        conn.inputStream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (out.size() < limit) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun download(u: URL): Bitmap? {
+        if (u.protocol != "https" && u.protocol != "http") return null
+        val conn = open(u)
+        try {
+            val bytes = readLimited(conn, MAX_ICON) ?: return null
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** 从首页 HTML 里找 <link rel="...icon..." href="...">；apple-touch-icon 排在前面（更大更清晰），SVG 跳过。 */
+    private fun parseIcons(html: String, base: URL, out: MutableList<URL>) {
+        val apple = ArrayList<URL>()
+        val normal = ArrayList<URL>()
+        val head = html.substring(0, minOf(html.length, MAX_HTML))
+        for (m in Regex("<link\\b[^>]*>", RegexOption.IGNORE_CASE).findAll(head)) {
+            val tag = m.value
+            val rel = attr(tag, "rel")?.lowercase() ?: continue
+            if (!rel.contains("icon")) continue
+            val href = attr(tag, "href")?.trim() ?: continue
+            if (href.isEmpty() || href.startsWith("data:", true)) continue
+            val u = try { URL(base, href) } catch (e: Exception) { continue }
+            if (u.path.lowercase().endsWith(".svg")) continue
+            if (rel.contains("apple-touch-icon")) apple.add(u) else normal.add(u)
+        }
+        out.addAll(apple)
+        out.addAll(normal)
+    }
+
+    private fun attr(tag: String, name: String): String? {
+        val m = Regex("\\b$name\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", RegexOption.IGNORE_CASE)
+            .find(tag) ?: return null
+        return m.groups[1]?.value ?: m.groups[2]?.value ?: m.groups[3]?.value
+    }
+
+    private fun save(f: File, src: Bitmap) {
+        val scale = OUT_SIZE.toFloat() / maxOf(src.width, src.height)
+        val bmp = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                src, maxOf(1, (src.width * scale).toInt()), maxOf(1, (src.height * scale).toInt()), true
+            )
+        } else src
+        f.parentFile?.mkdirs()
+        FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+}
