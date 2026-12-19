@@ -1,14 +1,10 @@
 package com.example.multiaccount
 
-import android.app.DownloadManager
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -18,12 +14,15 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * 网页下载：GeckoView 通过 onExternalResponse 把整个响应交给应用，应用自己读 body 存成文件。
  * Android 10+ 存到公共的“下载”文件夹（MediaStore，不需要权限）；更老的系统存到应用自己的下载目录。
  * 只在用户点了下载之后在一个后台线程里读写一次，没有定时器和后台常驻工作。
- * 进度：复制数据时每涨 1% 回调一次（总大小不明时不回调），由调用方决定怎么显示。
+ * 进度：复制数据时总大小已知则每涨 1% 回调一次（最多 100 次），不知道总大小则每多 1MB 回调一次；
+ * 由调用方决定怎么显示（下载页里的进度条，见 DownloadCenter / DownloadsPage）。
  */
 object Downloads {
 
@@ -62,33 +61,61 @@ object Downloads {
     private fun totalOf(response: WebResponse): Long =
         header(response, "content-length")?.trim()?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
 
-    /** 复制数据；总大小已知时，百分比每变一次调用一次 onProgress（最多 100 次）。 */
-    private fun copy(input: InputStream, out: OutputStream, total: Long, onProgress: ((Int) -> Unit)?) {
+    /**
+     * 复制数据。onProgress(已下载字节, 百分比)：总大小已知时百分比每变一次调用一次，
+     * 不知道总大小时每多 1MB 调用一次（百分比给 -1）。cancel() 返回 true 就中断。
+     */
+    private fun copy(
+        input: InputStream,
+        out: OutputStream,
+        total: Long,
+        cancel: () -> Boolean,
+        onProgress: (Long, Int) -> Unit
+    ): Long {
         val buf = ByteArray(64 * 1024)
         var done = 0L
-        var last = -1
+        var last = -1L
         while (true) {
+            if (cancel()) throw IOException("cancelled")
             val n = input.read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
             done += n
-            if (onProgress != null && total > 0) {
-                val p = minOf(100L, done * 100 / total).toInt()
-                if (p != last) {
-                    last = p
-                    onProgress(p)
-                }
+            val key = if (total > 0) minOf(100L, done * 100 / total) else done / (1L shl 20)
+            if (key != last) {
+                last = key
+                onProgress(done, if (total > 0) key.toInt() else -1)
             }
         }
+        return done
     }
 
-    /** 阻塞，只能在后台线程调用。成功返回 true。无论成败都会关掉 body。 */
-    fun save(app: Context, response: WebResponse, name: String, onProgress: ((Int) -> Unit)? = null): Boolean {
-        val body = response.body ?: return false
-        val total = totalOf(response)
-        val mime = mimeOf(response)
-            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', ""))
+    /** 保存成功的结果：uri 是可以用来打开的地址（Android 10 以下为 null），bytes 是文件大小。 */
+    class Saved(val uri: String?, val bytes: Long)
+
+    /** 响应头里的总大小（供下载页显示），没有返回 -1。 */
+    fun totalSizeOf(response: WebResponse): Long = totalOf(response)
+
+    /** 文件类型：响应头优先，其次按扩展名猜，都不行就是通用二进制。 */
+    fun mimeFor(response: WebResponse, name: String): String =
+        mimeOf(response)
+            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
+
+    /**
+     * 阻塞，只能在后台线程调用。成功返回 Saved，失败 / 被取消返回 null。无论成败都会关掉 body。
+     * onProgress 在下载线程里调用，调用方自己切回主线程。
+     */
+    fun save(
+        app: Context,
+        response: WebResponse,
+        name: String,
+        cancel: () -> Boolean,
+        onProgress: (Long, Int) -> Unit
+    ): Saved? {
+        val body = response.body ?: return null
+        val total = totalOf(response)
+        val mime = mimeFor(response, name)
         return try {
             body.use { input ->
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -103,10 +130,11 @@ object Downloads {
                         ?: throw IOException("insert failed")
                     try {
                         val out = resolver.openOutputStream(uri) ?: throw IOException("no stream")
-                        out.use { copy(input, it, total, onProgress) }
+                        val bytes = out.use { copy(input, it, total, cancel, onProgress) }
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
+                        Saved(uri.toString(), bytes)
                     } catch (e: Exception) {
                         resolver.delete(uri, null, null)
                         throw e
@@ -123,73 +151,179 @@ object Downloads {
                         f = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
                         n++
                     }
-                    f.outputStream().use { copy(input, it, total, onProgress) }
+                    try {
+                        val bytes = f.outputStream().use { copy(input, it, total, cancel, onProgress) }
+                        Saved(null, bytes)
+                    } catch (e: Exception) {
+                        f.delete()
+                        throw e
+                    }
                 }
             }
-            true
         } catch (e: Exception) {
-            false
+            null
         }
     }
 }
 
+/** 一条下载记录。除了 cancelled，其余字段都只在主线程里读写。 */
+class DownloadItem(val id: Long, val name: String, val mime: String) {
+    var state = RUNNING
+    /** 已下载字节。 */
+    var done = 0L
+    /** 总字节；不知道时 -1，下载完成后改成实际大小。 */
+    var total = -1L
+    /** 保存后的内容地址（Android 10+），点击打开用。 */
+    var uri: String? = null
+    var time = System.currentTimeMillis()
+    /** 用户点了取消；下载线程每读一块数据检查一次。 */
+    @Volatile var cancelled = false
+
+    /** 0..100；不知道总大小返回 -1。 */
+    val percent: Int
+        get() = if (total > 0) minOf(100L, done * 100 / total).toInt() else -1
+
+    companion object {
+        const val RUNNING = 0
+        const val DONE = 1
+        const val FAILED = 2
+        const val CANCELED = 3
+    }
+}
+
 /**
- * 下载通知：开始（不确定进度）、进度（每涨 1% 更新一次）、完成 / 失败。
- * 只在下载线程里随下载进度发出，没有定时器；点通知打开系统的“下载”列表。
- * 没有通知权限时 notify 什么也不会显示，下载照常进行。
+ * 下载记录中心：下载页显示和管理的数据。
+ * 进度只在“下载线程读完一块、百分比变了”时由线程 post 到主线程更新那一条记录，页面不开时只改内存里的数字；
+ * 记录只在开始 / 结束 / 删除时写一次 SharedPreferences（进度不写盘）。没有定时器，没有通知。
+ * 进程被杀时还在下载的记录，下次启动读出来标成“失败”。
  */
-object DownloadNotice {
-    private const val CHANNEL = "downloads"
-    @Volatile private var channelReady = false
-
-    private fun manager(app: Context): NotificationManager {
-        val nm = app.getSystemService(NotificationManager::class.java)
-        if (!channelReady) {
-            nm.createNotificationChannel(
-                NotificationChannel(CHANNEL, "下载", NotificationManager.IMPORTANCE_LOW)
-            )
-            channelReady = true
-        }
-        return nm
+object DownloadCenter {
+    interface Listener {
+        /** 某一条的进度 / 状态变了：只刷新这一行。 */
+        fun onItemChanged(item: DownloadItem)
+        /** 增加 / 删除了记录：重建列表。 */
+        fun onListChanged()
     }
 
-    private fun openDownloads(app: Context): PendingIntent {
-        val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(
-            app, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-    }
+    private const val FILE = "downloads"
+    private const val KEY = "items"
+    private const val MAX_ITEMS = 100
 
-    /** percent < 0 表示不知道总大小，显示不确定进度条。 */
-    fun progress(app: Context, id: Int, name: String, percent: Int) {
+    /** 最新的在前。只在主线程访问。 */
+    val items = ArrayList<DownloadItem>()
+    var listener: Listener? = null
+    private var loaded = false
+    private var seq = 0L
+    private val main = Handler(Looper.getMainLooper())
+
+    private fun ensureLoaded(app: Context) {
+        if (loaded) return
+        loaded = true
         try {
-            val b = Notification.Builder(app, CHANNEL)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(name)
-                .setContentText(if (percent >= 0) "$percent%" else "正在下载")
-                .setProgress(100, maxOf(percent, 0), percent < 0)
-                .setOnlyAlertOnce(true)
-                .setCategory(Notification.CATEGORY_PROGRESS)
-                .setContentIntent(openDownloads(app))
-            manager(app).notify(id, b.build())
+            val raw = app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null) ?: return
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val d = DownloadItem(o.getLong("id"), o.getString("name"), o.optString("mime", "application/octet-stream"))
+                var state = o.optInt("state", DownloadItem.FAILED)
+                if (state == DownloadItem.RUNNING) state = DownloadItem.FAILED
+                d.state = state
+                d.done = o.optLong("done", 0L)
+                d.total = o.optLong("total", -1L)
+                d.uri = o.optString("uri", "").takeIf { it.isNotEmpty() }
+                d.time = o.optLong("time", 0L)
+                items.add(d)
+                if (d.id > seq) seq = d.id
+            }
         } catch (e: Exception) {
-            // 通知发不出去不影响下载
+            items.clear()
         }
     }
 
-    fun done(app: Context, id: Int, name: String, ok: Boolean) {
+    private fun persist(app: Context) {
         try {
-            val b = Notification.Builder(app, CHANNEL)
-                .setSmallIcon(
-                    if (ok) android.R.drawable.stat_sys_download_done else android.R.drawable.stat_notify_error
+            val arr = JSONArray()
+            for (d in items) {
+                arr.put(
+                    JSONObject()
+                        .put("id", d.id).put("name", d.name).put("mime", d.mime)
+                        .put("state", d.state).put("done", d.done).put("total", d.total)
+                        .put("uri", d.uri ?: "").put("time", d.time)
                 )
-                .setContentTitle(name)
-                .setContentText(if (ok) "下载完成，已保存到“下载”文件夹" else "下载失败")
-                .setAutoCancel(true)
-                .setContentIntent(openDownloads(app))
-            manager(app).notify(id, b.build())
+            }
+            app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
         } catch (e: Exception) {
-            // 同上
+            // 记录写不进去不影响下载
         }
+    }
+
+    /** 打开下载页时调用：保证记录已经读进内存。 */
+    fun load(app: Context) = ensureLoaded(app)
+
+    fun hasFinished(): Boolean = items.any { it.state != DownloadItem.RUNNING }
+
+    /** 主线程。新增一条正在下载的记录（排在最前）。 */
+    fun begin(app: Context, name: String, mime: String, total: Long): DownloadItem {
+        ensureLoaded(app)
+        val item = DownloadItem(++seq, name, mime)
+        item.total = total
+        items.add(0, item)
+        // 超过上限时丢掉最老的、已结束的记录
+        while (items.size > MAX_ITEMS) {
+            val idx = items.indexOfLast { it.state != DownloadItem.RUNNING }
+            if (idx < 0) break
+            items.removeAt(idx)
+        }
+        persist(app)
+        listener?.onListChanged()
+        return item
+    }
+
+    /** 任意线程。下载线程每读一块数据、进度变化时调用。 */
+    fun progress(item: DownloadItem, done: Long) {
+        main.post {
+            if (item.state != DownloadItem.RUNNING) return@post
+            item.done = done
+            listener?.onItemChanged(item)
+        }
+    }
+
+    /** 任意线程。下载结束：saved 为 null 表示失败或被取消。 */
+    fun finish(app: Context, item: DownloadItem, saved: Downloads.Saved?) {
+        main.post {
+            when {
+                saved != null -> {
+                    item.state = DownloadItem.DONE
+                    item.done = saved.bytes
+                    item.total = saved.bytes
+                    item.uri = saved.uri
+                }
+                item.cancelled -> item.state = DownloadItem.CANCELED
+                else -> item.state = DownloadItem.FAILED
+            }
+            item.time = System.currentTimeMillis()
+            persist(app)
+            listener?.onItemChanged(item)
+        }
+    }
+
+    /** 删除一条记录；deleteFile 为 true 时同时删除“下载”文件夹里的文件（只有 Android 10+ 保存的才有地址）。 */
+    fun remove(app: Context, item: DownloadItem, deleteFile: Boolean) {
+        if (item.state == DownloadItem.RUNNING) return
+        if (deleteFile) {
+            item.uri?.let {
+                try { app.contentResolver.delete(Uri.parse(it), null, null) } catch (e: Exception) { }
+            }
+        }
+        items.remove(item)
+        persist(app)
+        listener?.onListChanged()
+    }
+
+    /** 清掉所有已结束的记录（文件保留）。 */
+    fun clearFinished(app: Context) {
+        items.removeAll { it.state != DownloadItem.RUNNING }
+        persist(app)
+        listener?.onListChanged()
     }
 }

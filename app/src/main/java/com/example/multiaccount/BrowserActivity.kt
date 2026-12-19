@@ -1,12 +1,10 @@
 package com.example.multiaccount
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -117,8 +115,9 @@ class BrowserActivity : Activity() {
     private lateinit var bookmarkStore: BookmarkStore
     private val bookmarks = ArrayList<Bookmark>()
     private lateinit var history: History
-    /** 下载通知的编号（每个下载一个），只在主线程里递增。 */
-    private var notifySeq = 1000
+    /** 菜单里的“下载”页（见 DownloadsPage.kt）；网页文字选中后的选项条（见 SelectionBar.kt）。 */
+    private lateinit var downloadsPage: DownloadsPage
+    private lateinit var selectionBar: SelectionBar
 
     // 平板布局（屏幕宽度 >= TABLET_DP）：顶部标签条 + 单行工具栏，不显示底栏
     private lateinit var rootFrame: FrameLayout
@@ -337,6 +336,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        downloadsPage.hide()
         for (t in tabs) {
             t.session?.close()
             t.session = null
@@ -352,6 +352,10 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (downloadsPage.isShowing) {
+            downloadsPage.hide()
+            return
+        }
         if (listPage.visibility == View.VISIBLE) {
             closeList()
             return
@@ -457,6 +461,8 @@ class BrowserActivity : Activity() {
         s.setNavigationDelegate(NavDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
         s.setContentDelegate(ContentDel(tab))
+        // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
+        s.setSelectionActionDelegate(selectionBar)
         s.setPromptDelegate(prompts.delegate { tab.url?.let { hostOf(it) } ?: "网页提示" })
         return s
     }
@@ -526,32 +532,29 @@ class BrowserActivity : Activity() {
         try { response.body?.close() } catch (e: Exception) { }
     }
 
-    /** Android 13+ 发通知要权限：第一次下载时问一次，不管答复，下载照常进行。 */
-    private fun askNotificationPermissionOnce() {
-        if (Build.VERSION.SDK_INT < 33) return
-        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
-        if (BrowserPrefs.notifyAsked(this)) return
-        BrowserPrefs.setNotifyAsked(this)
-        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
-    }
-
+    /**
+     * 开始下载：在 DownloadCenter 里加一条记录（菜单的“下载”页显示进度条和百分比），
+     * 一个后台线程读 body 写文件；进度只在百分比变化时（最多 100 次）post 到主线程更新那一条记录。
+     * 没有通知，没有定时器，没有前台服务。
+     */
     private fun startDownload(response: WebResponse, name: String) {
         val app = applicationContext
-        askNotificationPermissionOnce()
-        Toast.makeText(app, "开始下载：$name", Toast.LENGTH_SHORT).show()
-        val noteId = ++notifySeq
-        DownloadNotice.progress(app, noteId, name, -1)
+        val item = DownloadCenter.begin(app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response))
+        Toast.makeText(app, "开始下载：$name（可在菜单的“下载”里查看）", Toast.LENGTH_SHORT).show()
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
-            // 进度通知只在百分比变化时更新（最多 100 次），由复制数据的循环触发
-            val ok = Downloads.save(app, response, name) { p -> DownloadNotice.progress(app, noteId, name, p) }
-            DownloadNotice.done(app, noteId, name, ok)
+            val saved = Downloads.save(app, response, name, { item.cancelled }) { done, _ ->
+                DownloadCenter.progress(item, done)
+            }
+            DownloadCenter.finish(app, item, saved)
             main.post {
-                Toast.makeText(
-                    app,
-                    if (ok) "已保存到“下载”文件夹：$name" else "下载失败：$name",
-                    Toast.LENGTH_LONG
-                ).show()
+                if (!item.cancelled || saved != null) {
+                    Toast.makeText(
+                        app,
+                        if (saved != null) "已保存到“下载”文件夹：$name" else "下载失败：$name",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }.start()
     }
@@ -559,6 +562,7 @@ class BrowserActivity : Activity() {
     /** 把会话显示到唯一的 GeckoView 上并设为 active。 */
     private fun attach(s: GeckoSession) {
         if (geckoView.session !== s) {
+            selectionBar.hide()
             geckoView.releaseSession()
             geckoView.setSession(s)
         }
@@ -574,7 +578,10 @@ class BrowserActivity : Activity() {
         tab.canGoForward = false
         tab.loading = false
         tab.progress = 0
-        if (geckoView.session === s) geckoView.releaseSession()
+        if (geckoView.session === s) {
+            selectionBar.hide()
+            geckoView.releaseSession()
+        }
         s.close()
     }
 
@@ -980,6 +987,16 @@ class BrowserActivity : Activity() {
         )
         menuAnchor = View(this)
         pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
+        // 选项条盖在网页上方，默认隐藏；只由 GeckoView 的选择回调显示 / 隐藏
+        selectionBar = SelectionBar(
+            this, pageFrame,
+            isShown = { s -> geckoView.session === s },
+            touchX = { lastDownX },
+            touchY = { lastDownY },
+            onSearch = { text -> current?.let { openTab(it.envId, BrowserPrefs.searchUrl(this, text)) } },
+            onShare = { text -> shareText(text) },
+            onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
+        )
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -989,6 +1006,8 @@ class BrowserActivity : Activity() {
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
         listPage = buildListPage()
         root.addView(listPage, FrameLayout.LayoutParams(MATCH, MATCH))
+        downloadsPage = DownloadsPage(this)
+        root.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
         return root
     }
 
@@ -1775,7 +1794,8 @@ class BrowserActivity : Activity() {
         }
         popup.menu.add(0, MENU_BOOKMARKS, 4, "书签")
         popup.menu.add(0, MENU_HISTORY, 5, "历史记录")
-        popup.menu.add(0, MENU_SETTINGS, 6, "设置")
+        popup.menu.add(0, MENU_DOWNLOADS, 6, "下载")
+        popup.menu.add(0, MENU_SETTINGS, 7, "设置")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_REFRESH -> current?.session?.reload()
@@ -1784,6 +1804,7 @@ class BrowserActivity : Activity() {
                 MENU_BOOKMARK -> toggleBookmark()
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
+                MENU_DOWNLOADS -> downloadsPage.show()
                 MENU_SETTINGS -> {
                     needEnvRefresh = true
                     startActivity(Intent(this, SettingsActivity::class.java))
@@ -2273,12 +2294,12 @@ class BrowserActivity : Activity() {
         private const val MENU_BOOKMARK = 5
         private const val MENU_BOOKMARKS = 6
         private const val MENU_HISTORY = 7
+        private const val MENU_DOWNLOADS = 8
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2
         /** 地址栏联想最多显示几条。 */
         private const val SUGGEST_MAX = 6
-        private const val REQ_NOTIFY = 4712
         private const val STRIP_H = 40
         private const val TAB_W = 176
         private const val TILE_DP = 50
