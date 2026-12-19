@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -41,6 +40,7 @@ class BrowserActivity : Activity() {
     private lateinit var startPage: View
 
     private var canGoBackFlag = false
+    private var canGoForwardFlag = false
     private var currentUrl: String? = null
     private var savedUrl: String? = null
 
@@ -66,6 +66,7 @@ class BrowserActivity : Activity() {
         }
 
         override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+            canGoForwardFlag = canGoForward
             setNavEnabled(forwardButton, canGoForward)
         }
 
@@ -117,12 +118,6 @@ class BrowserActivity : Activity() {
             setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 12), 0)
             setBackgroundColor(Color.rgb(238, 238, 238))
         }
-        tabBar.addView(TextView(this).apply {
-            text = "⋯"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(105, 105, 105))
-        }, LinearLayout.LayoutParams(0, Ui.dp(this, 32), 1f))
         val tab = TextView(this).apply {
             text = "▯  $name     ×"
             textSize = 14f
@@ -139,6 +134,12 @@ class BrowserActivity : Activity() {
             setTextColor(Color.rgb(35, 35, 35))
             setOnClickListener { showAddAddressDialog() }
         }, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 42)))
+        tabBar.addView(TextView(this).apply {
+            text = "⋯"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(105, 105, 105))
+        }, LinearLayout.LayoutParams(0, Ui.dp(this, 32), 1f))
         root.addView(tabBar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48)
         ))
@@ -157,8 +158,8 @@ class BrowserActivity : Activity() {
             setTextColor(Color.rgb(35, 112, 220))
         }
         toolbar.addView(profile, toolParams(42))
-        backButton = toolbarButton("‹") { if (session.canGoBack) session.goBack() }
-        forwardButton = toolbarButton("›") { if (session.canGoForward) session.goForward() }
+        backButton = toolbarButton("‹") { if (canGoBackFlag) session.goBack() }
+        forwardButton = toolbarButton("›") { if (canGoForwardFlag) session.goForward() }
         toolbar.addView(backButton, toolParams(42))
         toolbar.addView(forwardButton, toolParams(42))
         toolbar.addView(toolbarButton("⌂") { session.loadUri(BLANK) }, toolParams(42))
