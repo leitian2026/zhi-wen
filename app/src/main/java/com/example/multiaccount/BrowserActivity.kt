@@ -138,13 +138,21 @@ class BrowserActivity : Activity() {
         Ui.darkSystemBarIcons(window)
 
         envs = envStore.load().associateBy { it.id }
+        val requestedEnvId = intent.getStringExtra(EXTRA_ID)
         val first = restoreTabs()
         clearDeletedData()
-        if (first != null) {
-            selectTab(first)
-        } else {
-            updateChrome()
-            newTab()
+        val requestedTab = requestedEnvId?.let { id -> tabs.firstOrNull { it.envId == id } }
+        when {
+            requestedTab != null -> selectTab(requestedTab)
+            requestedEnvId != null && envs.containsKey(requestedEnvId) -> {
+                val env = envs.getValue(requestedEnvId)
+                openTab(env.id, env.lastUrl ?: startUrl())
+            }
+            first != null -> selectTab(first)
+            else -> {
+                updateChrome()
+                newTab()
+            }
         }
     }
 
@@ -867,6 +875,9 @@ class BrowserActivity : Activity() {
     }
 
     companion object {
+        const val EXTRA_ID = "com.example.multiaccount.extra.ENV_ID"
+        const val EXTRA_NAME = "com.example.multiaccount.extra.ENV_NAME"
+
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
