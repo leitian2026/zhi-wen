@@ -35,6 +35,18 @@ object Ui {
         }
     }
 
+    /** 顶栏/底栏是浅色，系统栏图标要用深色才看得清。 */
+    fun darkSystemBarIcons(window: Window) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(mask, mask)
+        } else {
+            window.decorView.systemUiVisibility =
+                window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        }
+    }
+
     /** 顶栏是深色，系统栏图标要用浅色才看得清。 */
     fun lightSystemBarIcons(window: Window) {
         if (Build.VERSION.SDK_INT >= 30) {

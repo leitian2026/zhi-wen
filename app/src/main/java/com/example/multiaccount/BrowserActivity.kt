@@ -2,11 +2,16 @@ package com.example.multiaccount
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -14,10 +19,10 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import android.widget.Toast
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
@@ -26,6 +31,8 @@ import org.mozilla.geckoview.GeckoView
 /**
  * 一个环境对应一个浏览页面。会话的 contextId = 环境 id，Cookie、本地存储、缓存都按它隔离。
  * 所有更新都由 GeckoView 的回调或用户点击触发；没有定时器，没有后台工作。
+ *
+ * 布局：顶部是「环境名 + 地址栏」，中间是网页（或起始页），底部是「后退 前进 起始页 刷新 更多」。
  */
 class BrowserActivity : Activity() {
 
@@ -34,10 +41,11 @@ class BrowserActivity : Activity() {
     private lateinit var geckoView: GeckoView
     private lateinit var session: GeckoSession
     private lateinit var urlInput: EditText
-    private lateinit var backButton: TextView
-    private lateinit var forwardButton: TextView
+    private lateinit var backButton: ImageView
+    private lateinit var forwardButton: ImageView
     private lateinit var progress: ProgressBar
     private lateinit var startPage: View
+    private lateinit var bottomBar: LinearLayout
 
     private var canGoBackFlag = false
     private var canGoForwardFlag = false
@@ -111,103 +119,62 @@ class BrowserActivity : Activity() {
         }
         Ui.applyInsets(root)
 
-        // 顶部标签栏
-        val tabBar = LinearLayout(this).apply {
+        // 顶栏：当前环境名 + 地址栏
+        val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 12), 0)
-            setBackgroundColor(Color.rgb(238, 238, 238))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setBackgroundColor(Color.WHITE)
         }
-        val tab = TextView(this).apply {
-            text = "▯  $name     ×"
-            textSize = 14f
-            gravity = Gravity.CENTER_VERTICAL
-            setTextColor(Color.rgb(35, 35, 35))
-            setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 16), 0)
-            background = rounded(Color.WHITE, 8)
-        }
-        tabBar.addView(tab, LinearLayout.LayoutParams(Ui.dp(this, 220), Ui.dp(this, 42)))
-        tabBar.addView(TextView(this).apply {
-            text = "+"
-            textSize = 27f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(35, 35, 35))
-            setOnClickListener { showAddAddressDialog() }
-        }, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 42)))
-        tabBar.addView(TextView(this).apply {
-            text = "⋯"
-            textSize = 22f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(105, 105, 105))
-        }, LinearLayout.LayoutParams(0, Ui.dp(this, 32), 1f))
-        root.addView(tabBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48)
+        topBar.addView(envChip(name), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
         ))
-
-        // 地址栏和浏览器操作
-        val toolbar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 8), Ui.dp(context, 4), Ui.dp(context, 8), Ui.dp(context, 4))
-            setBackgroundColor(Color.rgb(248, 248, 248))
-        }
-        val profile = TextView(this).apply {
-            text = "●"
-            textSize = 27f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(35, 112, 220))
-        }
-        toolbar.addView(profile, toolParams(42))
-        backButton = toolbarButton("‹") { if (canGoBackFlag) session.goBack() }
-        forwardButton = toolbarButton("›") { if (canGoForwardFlag) session.goForward() }
-        toolbar.addView(backButton, toolParams(42))
-        toolbar.addView(forwardButton, toolParams(42))
-        toolbar.addView(toolbarButton("⌂") { session.loadUri(BLANK) }, toolParams(42))
-
         urlInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
-            hint = "搜索或键入 URL"
-            setTextColor(Color.rgb(35, 35, 35))
-            setHintTextColor(Color.rgb(105, 105, 105))
+            hint = "搜索或输入网址"
+            setTextColor(INK)
+            setHintTextColor(MUTED)
             textSize = 14f
             setSingleLine(true)
-            setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 12), 0)
-            background = rounded(Color.WHITE, 28)
+            setSelectAllOnFocus(true)
+            setPadding(dp(16), 0, dp(16), 0)
+            background = rounded(FIELD, 20)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO) {
                     loadFromInput()
                     true
                 } else false
             }
+            // 输入网址时收起底栏，让出空间；失去焦点后恢复
+            setOnFocusChangeListener { _, hasFocus ->
+                bottomBar.visibility = if (hasFocus) View.GONE else View.VISIBLE
+            }
         }
-        toolbar.addView(urlInput, LinearLayout.LayoutParams(0, Ui.dp(this, 44), 1f).apply {
-            leftMargin = Ui.dp(this@BrowserActivity, 4)
-            rightMargin = Ui.dp(this@BrowserActivity, 4)
+        topBar.addView(urlInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+            leftMargin = dp(8)
         })
-        toolbar.addView(toolbarButton("⟳") { session.reload() }, toolParams(42))
-        toolbar.addView(toolbarButton("▢") {
-            Toast.makeText(this, "当前只有一个标签页", Toast.LENGTH_SHORT).show()
-        }, toolParams(42))
-        toolbar.addView(toolbarButton("☰") { showBrowserMenu() }, toolParams(42))
-        root.addView(toolbar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56)
+        root.addView(topBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
+            progressTintList = ColorStateList.valueOf(BLUE)
+            progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         }
         root.addView(progress, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 2)
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(2)
         ))
 
+        // 中间：网页 / 起始页
         val page = FrameLayout(this)
         geckoView = GeckoView(this)
         page.addView(geckoView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
-        startPage = buildStartPage()
+        startPage = buildStartPage(name)
         page.addView(startPage, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
@@ -215,8 +182,37 @@ class BrowserActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
+        // 底栏：后退 前进 起始页 刷新 更多
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+        }
+        bottomBar.addView(View(this).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+        ))
+        backButton = iconButton(Icon.Kind.BACK, "后退") { if (canGoBackFlag) session.goBack() }
+        forwardButton = iconButton(Icon.Kind.FORWARD, "前进") { if (canGoForwardFlag) session.goForward() }
+        setNavEnabled(backButton, false)
+        setNavEnabled(forwardButton, false)
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val cell = { LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f) }
+        actions.addView(backButton, cell())
+        actions.addView(forwardButton, cell())
+        actions.addView(iconButton(Icon.Kind.HOME, "起始页") { session.loadUri(BLANK) }, cell())
+        actions.addView(iconButton(Icon.Kind.REFRESH, "刷新") { session.reload() }, cell())
+        actions.addView(iconButton(Icon.Kind.MORE, "更多") { showBrowserMenu() }, cell())
+        bottomBar.addView(actions, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
+        ))
+        root.addView(bottomBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+
         setContentView(root)
-        Ui.lightSystemBarIcons(window)
+        Ui.darkSystemBarIcons(window)
 
         val settings = GeckoSessionSettings.Builder().contextId(id).build()
         session = GeckoSession(settings)
@@ -250,138 +246,81 @@ class BrowserActivity : Activity() {
         if (::session.isInitialized && canGoBackFlag) session.goBack() else super.onBackPressed()
     }
 
-    private fun buildStartPage(): View {
+    /** 顶栏左侧的环境名标签：同时登录多个账号时一眼看出当前是哪个环境。 */
+    private fun envChip(name: String): TextView {
+        val dot = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(BLUE)
+            setSize(dp(8), dp(8))
+        }
+        return TextView(this).apply {
+            text = name
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(BLUE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(120)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(14), 0)
+            compoundDrawablePadding = dp(6)
+            setCompoundDrawablesWithIntrinsicBounds(dot, null, null, null)
+            background = rounded(CHIP, 18)
+        }
+    }
+
+    private fun buildStartPage(name: String): View {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.rgb(249, 251, 254), Color.rgb(226, 239, 250))
-            )
-            setPadding(Ui.dp(context, 22), Ui.dp(context, 22), Ui.dp(context, 22), Ui.dp(context, 24))
+            gravity = Gravity.CENTER
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            setPadding(dp(24), 0, dp(24), dp(56))
         }
-
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val weather = TextView(this).apply {
-            text = "☁  天气"
+        page.addView(TextView(this).apply {
+            text = name
+            textSize = 26f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        page.addView(TextView(this).apply {
+            text = "独立环境 · 登录状态单独保存"
             textSize = 13f
-            setTextColor(Color.rgb(90, 100, 110))
-            setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 12), Ui.dp(context, 8))
-            background = rounded(Color.rgb(255, 255, 255), 24).apply { setStroke(Ui.dp(context, 1), Color.rgb(224, 230, 236)) }
-        }
-        top.addView(weather, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(TextView(this).apply {
-            text = "☷"
-            textSize = 25f
+            setTextColor(MUTED)
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(35, 40, 45))
-            setOnClickListener { startActivity(android.content.Intent(this@BrowserActivity, SettingsActivity::class.java)) }
-        }, LinearLayout.LayoutParams(Ui.dp(this, 42), Ui.dp(this, 42)))
-        page.addView(top)
-
-        val center = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, Ui.dp(context, 70))
-        }
-        page.addView(center, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
-
-        val brand = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        val squares = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val colors = listOf(
-            Color.rgb(242, 80, 34), Color.rgb(127, 186, 0),
-            Color.rgb(0, 164, 239), Color.rgb(255, 185, 0)
-        )
-        colors.forEachIndexed { index, color ->
-            val square = View(this).apply { setBackgroundColor(color) }
-            val params = LinearLayout.LayoutParams(Ui.dp(this, 15), Ui.dp(this, 15)).apply {
-                rightMargin = Ui.dp(this@BrowserActivity, 2)
-                bottomMargin = Ui.dp(this@BrowserActivity, 2)
-            }
-            if (index < 2) row1.addView(square, params) else row2.addView(square, params)
-        }
-        squares.addView(row1)
-        squares.addView(row2)
-        brand.addView(squares)
-        brand.addView(TextView(this).apply {
-            text = "Microsoft"
-            textSize = 27f
-            setTextColor(Color.rgb(115, 115, 115))
-            setPadding(Ui.dp(context, 8), 0, 0, 0)
+            setPadding(0, dp(6), 0, 0)
         })
-        center.addView(brand)
 
-        val searchRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(Color.WHITE, 30).apply {
-                setStroke(Ui.dp(context, 1), Color.rgb(232, 235, 238))
-            }
-            elevation = Ui.dp(context, 3).toFloat()
-            setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 12), 0)
-        }
-        val search = EditText(this).apply {
-            hint = "搜索或键入 URL"
+        // 看起来是搜索框，点一下把焦点交给顶部地址栏，避免页面里出现第二个输入框
+        val search = TextView(this).apply {
+            text = "搜索或输入网址"
             textSize = 15f
-            setSingleLine(true)
-            imeOptions = EditorInfo.IME_ACTION_GO
-            inputType = InputType.TYPE_CLASS_TEXT
-            setTextColor(Color.rgb(45, 45, 45))
-            setHintTextColor(Color.rgb(125, 125, 125))
-            background = null
-            setOnEditorActionListener { _, actionId, _ ->
-                if (actionId == EditorInfo.IME_ACTION_GO) {
-                    val value = text.toString().trim()
-                    if (value.isNotEmpty()) {
-                        urlInput.setText(value)
-                        loadFromInput()
-                    }
-                    true
-                } else false
-            }
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), 0, dp(18), 0)
+            compoundDrawablePadding = dp(10)
+            setCompoundDrawablesWithIntrinsicBounds(
+                Icon(Icon.Kind.SEARCH, MUTED, dp(20)), null, null, null
+            )
+            background = rounded(Color.WHITE, 26).apply { setStroke(dp(1), DIVIDER) }
+            setOnClickListener { focusUrl() }
         }
-        searchRow.addView(search, LinearLayout.LayoutParams(0, Ui.dp(this, 56), 1f))
-        searchRow.addView(pageAction("▧") {
-            Toast.makeText(this, "暂不支持以图搜图", Toast.LENGTH_SHORT).show()
-        })
-        searchRow.addView(pageAction("♩") {
-            Toast.makeText(this, "暂不支持语音输入", Toast.LENGTH_SHORT).show()
-        })
-        center.addView(searchRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply {
-            topMargin = Ui.dp(this@BrowserActivity, 42)
-            leftMargin = Ui.dp(this@BrowserActivity, 2)
-            rightMargin = Ui.dp(this@BrowserActivity, 2)
-        })
+        page.addView(search, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
+        ).apply { topMargin = dp(32) })
 
         val shortcuts = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        shortcuts.addView(shortcut("★", "收藏夹", Color.rgb(35, 105, 220)) {
-            Toast.makeText(this, "收藏夹功能暂未开放", Toast.LENGTH_SHORT).show()
-        })
-        shortcuts.addView(shortcut("AI", "claude", Color.rgb(195, 145, 112)) {
+        shortcuts.addView(shortcut("AI", "Claude", Color.rgb(204, 120, 92)) {
             session.loadUri("https://claude.ai")
         })
-        shortcuts.addView(shortcut("+", "添加", Color.rgb(35, 45, 55)) {
-            showAddAddressDialog()
-        })
-        center.addView(shortcuts, LinearLayout.LayoutParams(
+        page.addView(shortcuts, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = Ui.dp(this@BrowserActivity, 34) })
+        ).apply { topMargin = dp(32) })
         return page
     }
 
@@ -389,63 +328,41 @@ class BrowserActivity : Activity() {
         val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 12), 0)
+            setPadding(dp(12), 0, dp(12), 0)
             setOnClickListener { action() }
         }
-        val icon = TextView(this).apply {
+        item.addView(TextView(this).apply {
             text = symbol
-            textSize = if (symbol == "AI") 22f else 27f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(color)
-            background = rounded(if (symbol == "AI") Color.rgb(207, 164, 132) else Color.WHITE, 12)
-            elevation = Ui.dp(context, 1).toFloat()
-        }
-        item.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 58), Ui.dp(this, 58)))
+            setTextColor(Color.WHITE)
+            background = rounded(color, 16)
+        }, LinearLayout.LayoutParams(dp(56), dp(56)))
         item.addView(TextView(this).apply {
             text = label
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(Color.rgb(105, 110, 115))
-            setPadding(0, Ui.dp(context, 7), 0, 0)
+            setTextColor(MUTED)
+            setPadding(0, dp(7), 0, 0)
         })
         return item
     }
 
-    private fun pageAction(symbol: String, action: () -> Unit) = TextView(this).apply {
-        text = symbol
-        textSize = 23f
-        gravity = Gravity.CENTER
-        setTextColor(Color.rgb(35, 40, 45))
-        setPadding(Ui.dp(context, 7), 0, Ui.dp(context, 7), 0)
-        setOnClickListener { action() }
+    private fun focusUrl() {
+        urlInput.requestFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(urlInput, 0)
     }
 
     private fun showBrowserMenu() {
         AlertDialog.Builder(this)
-            .setItems(arrayOf("设置", "新建标签页", "关闭当前环境")) { _, which ->
+            .setItems(arrayOf("设置", "关闭当前环境")) { _, which ->
                 when (which) {
-                    0 -> startActivity(android.content.Intent(this, SettingsActivity::class.java))
-                    1 -> session.loadUri(BLANK)
-                    2 -> finish()
+                    0 -> startActivity(Intent(this, SettingsActivity::class.java))
+                    1 -> finish()
                 }
             }.show()
-    }
-
-    private fun showAddAddressDialog() {
-        val input = EditText(this).apply {
-            hint = "输入网址或搜索内容"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        }
-        AlertDialog.Builder(this).setTitle("打开网页").setView(input)
-            .setPositiveButton("打开") { _, _ ->
-                val value = input.text.toString().trim()
-                if (value.isNotEmpty()) {
-                    urlInput.setText(value)
-                    loadFromInput()
-                }
-            }
-            .setNegativeButton("取消", null).show()
     }
 
     private fun persistUrl() {
@@ -472,31 +389,45 @@ class BrowserActivity : Activity() {
         return BrowserPrefs.searchUrl(this, input)
     }
 
-    private fun toolbarButton(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        textSize = 25f
-        gravity = Gravity.CENTER
-        setTextColor(Color.rgb(35, 35, 35))
-        setOnClickListener { onClick() }
+    private fun iconButton(kind: Icon.Kind, description: String, onClick: () -> Unit) =
+        ImageView(this).apply {
+            setImageDrawable(Icon(kind, ICON, dp(24)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = description
+            background = ripple()
+            setOnClickListener { onClick() }
+        }
+
+    /** 系统自带的圆形点按反馈。取不到就不加。 */
+    private fun ripple(): Drawable? {
+        val value = TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, value, true)
+        return if (value.resourceId != 0) getDrawable(value.resourceId) else null
     }
 
-    private fun toolParams(width: Int) = LinearLayout.LayoutParams(
-        Ui.dp(this, width), Ui.dp(this, 44)
-    )
-
-    private fun setNavEnabled(button: TextView, enabled: Boolean) {
+    private fun setNavEnabled(button: View, enabled: Boolean) {
         button.isEnabled = enabled
-        button.alpha = if (enabled) 1f else 0.4f
+        button.alpha = if (enabled) 1f else 0.35f
     }
+
+    private fun dp(value: Int) = Ui.dp(this, value)
 
     private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
         setColor(color)
-        cornerRadius = Ui.dp(this@BrowserActivity, radiusDp).toFloat()
+        cornerRadius = dp(radiusDp).toFloat()
     }
 
     companion object {
         const val EXTRA_ID = "env_id"
         const val EXTRA_NAME = "env_name"
         private const val BLANK = "about:blank"
+
+        private val BLUE = Color.rgb(35, 105, 190)
+        private val INK = Color.rgb(35, 45, 58)
+        private val MUTED = Color.rgb(125, 135, 148)
+        private val ICON = Color.rgb(55, 65, 80)
+        private val FIELD = Color.rgb(238, 241, 245)
+        private val CHIP = Color.rgb(230, 240, 252)
+        private val DIVIDER = Color.rgb(228, 232, 237)
     }
 }

@@ -18,10 +18,11 @@
 ## 代码结构（包名 `com.example.multiaccount`，路径 `app/src/main/java/com/example/multiaccount/`）
 
 - `MainActivity.kt`：环境首页卡片列表，新建 / 重命名 / 删除，并进入设置页。\n- `SettingsActivity.kt`：浏览器设置页（默认搜索引擎、新环境起始页）。\n- `BrowserPrefs.kt`：持久化搜索引擎和新环境起始页偏好。
-- `BrowserActivity.kt`：打开某个环境，地址栏、前进后退、刷新。会话的 `contextId` = 环境 id，这是存储隔离的唯一依据。
+- `BrowserActivity.kt`：打开某个环境。顶栏是环境名标签 + 地址栏，底栏是后退/前进/起始页/刷新/更多，没有页面内的第二个输入框。会话的 `contextId` = 环境 id，这是存储隔离的唯一依据。
 - `EnvStore.kt`：环境列表存储（SharedPreferences 里一个 JSON）。
 - `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）。
-- `Ui.kt`：边到边适配、dp 换算。
+- `Ui.kt`：边到边适配、dp 换算、系统栏图标深浅色。
+- `Icons.kt`：用 Canvas 画的线条图标（后退、前进、起始页、刷新、更多、搜索），不依赖字体和图片资源。
 
 ## 约束
 

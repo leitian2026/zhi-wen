@@ -64,7 +64,7 @@ class SettingsActivity : Activity() {
         content.addView(sectionTitle("关于"))
         content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
         content.addView(TextView(this).apply {
-            text = "版本 0.1.1"
+            text = "版本 0.1.2"
             textSize = 12f
             setTextColor(Color.rgb(135, 145, 157))
             setPadding(Ui.dp(context, 4), Ui.dp(context, 10), 0, 0)
