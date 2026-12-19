@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -894,13 +895,20 @@ class BrowserActivity : Activity() {
     }
 
     /** 按屏幕宽度切换手机 / 平板布局。只改显示状态；标签条的视图第一次变宽时才创建。 */
+    @Suppress("DEPRECATION")
     private fun applyLayoutMode() {
         val wide = resources.configuration.screenWidthDp >= TABLET_DP
         tablet = wide
         val vis = if (wide) View.VISIBLE else View.GONE
         tabStrip.visibility = vis
         for (v in tabletOnly) v.visibility = vis
-        rootFrame.setBackgroundColor(if (wide) STRIP else Color.WHITE)
+        // 状态栏 / 导航栏 / 窗口底色跟着标签条走（手机仍是白色）。
+        // 状态栏颜色在新版 Android 上由系统决定，这里只能设窗口本身的底色。
+        val edge = if (wide) STRIP else Color.WHITE
+        rootFrame.setBackgroundColor(edge)
+        window.setBackgroundDrawable(ColorDrawable(edge))
+        window.statusBarColor = edge
+        window.navigationBarColor = edge
         topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
         bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
         setViewWidth(startSearch, if (wide) dp(520) else MATCH)
@@ -1159,10 +1167,18 @@ class BrowserActivity : Activity() {
         if (tab.canGoForward) tab.session?.goForward()
     }
 
-    /** 主页：在当前标签里加载设置里选的搜索引擎首页。 */
+    /**
+     * 主页：当前标签回到起始页（账号名 + 搜索框 + 快捷方式）。
+     * 关掉这个标签的会话（省内存），网址和标题清空；这个标签的后退历史随之丢失，登录状态在存储里，不受影响。
+     */
     private fun goHome() {
         val tab = current ?: return
-        load(tab, BrowserPrefs.homeUrl(this))
+        if (tab.url == null && tab.session == null) return
+        discardSession(tab)
+        tab.url = null
+        tab.title = null
+        updateStripLabel(tab)
+        updateChrome()
     }
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */

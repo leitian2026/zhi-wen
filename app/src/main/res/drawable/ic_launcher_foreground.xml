@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 白色地球线圈（浏览器）+ 下方三个账号色圆点（多账号）。内容都在中央 66dp 安全区内。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 外圈 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M74,46A20,20 0 1,1 34,46A20,20 0 1,1 74,46z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2" />
+    <!-- 经线 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M62,46A8,20 0 1,1 46,46A8,20 0 1,1 62,46z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2" />
+    <!-- 赤道 -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M34,46H74"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.2" />
+    <!-- 三个账号色圆点 -->
+    <path
+        android:fillColor="#E08A3C"
+        android:pathData="M41.4,78a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0z" />
+    <path
+        android:fillColor="#3E9B63"
+        android:pathData="M50.4,78a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0z" />
+    <path
+        android:fillColor="#B07AD6"
+        android:pathData="M59.4,78a3.6,3.6 0 1,0 7.2,0a3.6,3.6 0 1,0 -7.2,0z" />
+</vector>
