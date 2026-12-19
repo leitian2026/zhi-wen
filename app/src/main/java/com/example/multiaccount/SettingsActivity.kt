@@ -14,11 +14,15 @@ import android.widget.TextView
 /** 浏览器设置页。 */
 class SettingsActivity : Activity() {
 
+    private lateinit var store: EnvStore
+    private lateinit var accountsBox: LinearLayout
     private lateinit var searchValue: TextView
     private lateinit var homeValue: TextView
+    private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        store = EnvStore(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(245, 247, 250))
@@ -43,28 +47,31 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 16), Ui.dp(context, 18), Ui.dp(context, 16), Ui.dp(context, 24))
         }
+        content.addView(sectionTitle("账号"))
+        accountsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(accountsBox)
         content.addView(sectionTitle("常规"))
         searchValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow("默认搜索引擎", "选择在地址栏搜索时使用的服务", searchValue) {
             chooseSearchEngine()
         })
         homeValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow("新环境的起始页", "新建环境首次打开时显示的页面", homeValue) {
+        content.addView(settingRow("新标签的起始页", "新建标签时显示的页面", homeValue) {
             chooseHome()
         })
         content.addView(sectionTitle("隐私与隔离"))
         content.addView(infoCard(
-            "独立存储环境",
-            "每个环境使用独立的 GeckoView contextId，Cookie、网站存储和缓存互相隔离。"
+            "独立存储空间",
+            "每个账号使用独立的 GeckoView contextId，Cookie、网站存储和缓存互相隔离；同一个账号的多个标签共享登录状态。"
         ))
         content.addView(infoCard(
-            "删除环境",
-            "在首页长按环境卡片并选择“删除”，该环境的登录状态和网站数据会一并清除。"
+            "删除账号",
+            "在上方“账号”里点按账号并选择“删除”，该账号的所有标签会关闭，登录状态和网站数据会一并清除。"
         ))
         content.addView(sectionTitle("关于"))
         content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
         content.addView(TextView(this).apply {
-            text = "版本 0.1.2"
+            text = "版本 0.2.0"
             textSize = 12f
             setTextColor(Color.rgb(135, 145, 157))
             setPadding(Ui.dp(context, 4), Ui.dp(context, 10), 0, 0)
@@ -73,7 +80,77 @@ class SettingsActivity : Activity() {
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         Ui.lightSystemBarIcons(window)
+        refreshAccounts()
         refreshValues()
+    }
+
+    /** 重画“账号”区域（只在打开设置页和账号增删改之后调用）。 */
+    private fun refreshAccounts() {
+        envs = store.load()
+        accountsBox.removeAllViews()
+        for (env in envs) accountsBox.addView(accountRow(env))
+        accountsBox.addView(addAccountRow())
+    }
+
+    private fun accountRow(env: Env) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
+        setBackgroundColor(Color.WHITE)
+        isClickable = true
+        isFocusable = true
+        addView(itemText(env.name, 16f, Color.rgb(35, 45, 58), true).apply {
+            maxLines = 1
+            compoundDrawablePadding = Ui.dp(context, 10)
+            setCompoundDrawablesWithIntrinsicBounds(Ui.dot(context, env.color, 10), null, null, null)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(itemText("›", 22f, Color.rgb(150, 160, 172)))
+        setOnClickListener { showAccountMenu(env) }
+        layoutParams = cardParams()
+    }
+
+    private fun addAccountRow() = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
+        setBackgroundColor(Color.WHITE)
+        isClickable = true
+        isFocusable = true
+        addView(itemText("＋ 新建账号", 16f, Color.rgb(35, 105, 190), true))
+        setOnClickListener {
+            Ui.promptName(this@SettingsActivity, "新建账号", "账号 ${envs.size + 1}") { name ->
+                store.add(name)
+                refreshAccounts()
+            }
+        }
+        layoutParams = cardParams()
+    }
+
+    private fun showAccountMenu(env: Env) {
+        AlertDialog.Builder(this)
+            .setTitle(env.name)
+            .setItems(arrayOf("重命名", "删除")) { _, which ->
+                if (which == 0) {
+                    Ui.promptName(this, "重命名", env.name) { name ->
+                        store.rename(env.id, name)
+                        refreshAccounts()
+                    }
+                } else {
+                    confirmDelete(env)
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDelete(env: Env) {
+        AlertDialog.Builder(this)
+            .setTitle("删除账号")
+            .setMessage("删除“${env.name}”会关闭它的所有标签，并清除该账号里所有登录状态和网站数据，且无法恢复。")
+            .setPositiveButton("删除") { _, _ ->
+                store.remove(env.id)
+                refreshAccounts()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun refreshValues() {

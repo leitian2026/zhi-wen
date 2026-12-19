@@ -1,12 +1,16 @@
 package com.example.multiaccount
 
+import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.View
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.widget.EditText
 
 /** 界面小工具：dp 换算、边到边适配、深色栏上的浅色系统图标。只在创建界面时各调用一次。 */
 @Suppress("DEPRECATION")
@@ -15,6 +19,31 @@ object Ui {
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    /** 账号颜色的淡色版本（和白色按比例混合），用作标签、卡片的底色。ratio 越小越淡。 */
+    fun tint(color: Int, ratio: Float): Int {
+        val r = 255 - ((255 - Color.red(color)) * ratio).toInt()
+        val g = 255 - ((255 - Color.green(color)) * ratio).toInt()
+        val b = 255 - ((255 - Color.blue(color)) * ratio).toInt()
+        return Color.rgb(r, g, b)
+    }
+
+    /** 账号颜色的小圆点。 */
+    fun dot(context: Context, color: Int, sizeDp: Int): GradientDrawable = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+        setSize(dp(context, sizeDp), dp(context, sizeDp))
+    }
+
+    /** 弹出一个带输入框的对话框，用于给账号起名 / 重命名。 */
+    fun promptName(activity: Activity, title: String, initial: String, onOk: (String) -> Unit) {
+        val input = EditText(activity).apply { setText(initial); setSelection(text.length) }
+        AlertDialog.Builder(activity).setTitle(title).setView(input)
+            .setPositiveButton("确定") { _, _ ->
+                input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onOk)
+            }
+            .setNegativeButton("取消", null).show()
+    }
 
     /** targetSdk 36 下界面会铺到状态栏/导航栏/输入法下面，这里用 padding 把内容让开。 */
     fun applyInsets(root: View) {

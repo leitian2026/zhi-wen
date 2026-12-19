@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -62,6 +62,14 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
             Kind.SEARCH -> {
                 canvas.drawCircle(10.5f, 10.5f, 6f, stroke)
                 canvas.drawLine(15f, 15f, 20f, 20f, stroke)
+            }
+            Kind.ADD -> {
+                canvas.drawLine(12f, 5f, 12f, 19f, stroke)
+                canvas.drawLine(5f, 12f, 19f, 12f, stroke)
+            }
+            Kind.CLOSE -> {
+                canvas.drawLine(6f, 6f, 18f, 18f, stroke)
+                canvas.drawLine(18f, 6f, 6f, 18f, stroke)
             }
         }
         canvas.restore()

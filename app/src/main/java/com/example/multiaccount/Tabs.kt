@@ -1,0 +1,69 @@
+package com.example.multiaccount
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoSession
+import java.util.UUID
+
+/**
+ * 一个标签。`session` 为空表示这个标签现在没有在内存里运行：
+ * 要么是还没有打开过网页的新标签，要么是后台太多被回收了（网址还在，点到时重新加载）。
+ */
+class Tab(val id: String, val envId: String, var url: String?) {
+    var session: GeckoSession? = null
+    var canGoBack = false
+    var canGoForward = false
+    var loading = false
+    var progress = 0
+    /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
+    var lastUsed = 0L
+}
+
+/** 标签列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在 Activity 退到后台时写一次。 */
+class TabStore(context: Context) {
+
+    class Saved(val tabs: List<Tab>, val currentId: String?)
+
+    private val prefs =
+        context.applicationContext.getSharedPreferences("tabs", Context.MODE_PRIVATE)
+
+    /** 从没保存过（第一次升级到多标签版本）返回 null。 */
+    fun load(): Saved? {
+        val text = prefs.getString(KEY, null) ?: return null
+        return try {
+            val root = JSONObject(text)
+            val arr = root.getJSONArray("tabs")
+            val list = ArrayList<Tab>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val url = o.optString("url", "")
+                list.add(Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null }))
+            }
+            Saved(list, root.optString("current", "").ifEmpty { null })
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun save(tabs: List<Tab>, current: Tab?) {
+        val arr = JSONArray()
+        for (t in tabs) {
+            val o = JSONObject()
+            o.put("id", t.id)
+            o.put("env", t.envId)
+            o.put("url", t.url?.takeUnless { it.startsWith("about:") } ?: "")
+            arr.put(o)
+        }
+        val root = JSONObject()
+        root.put("tabs", arr)
+        root.put("current", current?.id ?: "")
+        prefs.edit().putString(KEY, root.toString()).apply()
+    }
+
+    companion object {
+        private const val KEY = "state"
+
+        fun newId(): String = UUID.randomUUID().toString().replace("-", "")
+    }
+}
