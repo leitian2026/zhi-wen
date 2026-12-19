@@ -104,7 +104,15 @@ class BrowserActivity : Activity() {
     private lateinit var findCount: TextView
     private lateinit var suggestBox: LinearLayout
     private val suggestRows = ArrayList<SuggestRow>()
-    private lateinit var listPage: View
+    private lateinit var listPage: FrameLayout
+    private lateinit var listScrim: View
+    private lateinit var listPanel: LinearLayout
+    private lateinit var listTabs: View
+    private lateinit var listBack: View
+    private lateinit var listStarIcon: ImageView
+    private lateinit var listStarLine: View
+    private lateinit var listHistIcon: ImageView
+    private lateinit var listHistLine: View
     private lateinit var listTitle: TextView
     private lateinit var listClear: TextView
     private lateinit var listEmpty: TextView
@@ -349,6 +357,7 @@ class BrowserActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         applyLayoutMode()
         if (::downloadsPage.isInitialized && downloadsPage.isShowing) downloadsPage.relayout()
+        if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) listPage.post { layoutListPanel() }
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -1005,8 +1014,7 @@ class BrowserActivity : Activity() {
 
         switcher = buildSwitcher()
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
-        listPage = buildListPage()
-        root.addView(listPage, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(buildListPage(), FrameLayout.LayoutParams(MATCH, MATCH))
         downloadsPage = DownloadsPage(
             this,
             anchor = { pageFrame },
@@ -2095,23 +2103,55 @@ class BrowserActivity : Activity() {
         return ListHolder(root, title, url, del)
     }
 
-    private fun buildListPage(): View {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(245, 247, 250))
+    /**
+     * 书签 / 历史页。平板（宽度 >= TABLET_DP）：贴右的面板 + 半透明遮罩，顶上一排图标（书签 / 历史 / 下载 / 关闭），
+     * 和下载页一样；手机：全屏，顶部是返回箭头。两种形式用同一套视图，只在 layoutListPanel 里切换显示。
+     */
+    private fun buildListPage(): FrameLayout {
+        val outer = FrameLayout(this).apply {
             visibility = View.GONE
             isClickable = true // 吞掉触摸，免得点穿到下面的网页
         }
+        listPage = outer
+        listScrim = View(this).apply {
+            setBackgroundColor(Color.argb(110, 0, 0, 0))
+            setOnClickListener { closeList() }
+        }
+        outer.addView(listScrim, FrameLayout.LayoutParams(MATCH, MATCH))
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            isClickable = true
+        }
+        listPanel = box
+        outer.addView(box, FrameLayout.LayoutParams(MATCH, MATCH))
+
+        // 平板才显示的一排图标：书签 / 历史 / 下载 / 关闭；当前那一格底下有蓝色下划线
+        val listTabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        listTabs = listTabsRow
+        listStarIcon = ImageView(this)
+        listStarLine = View(this).apply { setBackgroundColor(BLUE) }
+        listHistIcon = ImageView(this)
+        listHistLine = View(this).apply { setBackgroundColor(BLUE) }
+        listTabsRow.addView(listTabCell(listStarIcon, listStarLine) { showList(LIST_BOOKMARKS) }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        listTabsRow.addView(listTabCell(listHistIcon, listHistLine) { showList(LIST_HISTORY) }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        val dlIcon = ImageView(this).apply { setImageDrawable(Icon(Icon.Kind.DOWNLOAD, ICON, dp(26))) }
+        listTabsRow.addView(listTabCell(dlIcon, null) { closeList(); downloadsPage.show() }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        val closeIcon = ImageView(this).apply { setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(26))) }
+        listTabsRow.addView(listTabCell(closeIcon, null) { closeList() }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        box.addView(listTabsRow, LinearLayout.LayoutParams(MATCH, dp(52)))
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
             setBackgroundColor(Color.WHITE)
         }
-        header.addView(
-            iconButton(Icon.Kind.BACK, "返回") { closeList() },
-            LinearLayout.LayoutParams(dp(48), dp(48))
-        )
+        listBack = iconButton(Icon.Kind.BACK, "返回") { closeList() }
+        header.addView(listBack, LinearLayout.LayoutParams(dp(48), dp(48)))
         listTitle = TextView(this).apply {
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
@@ -2154,7 +2194,67 @@ class BrowserActivity : Activity() {
         frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(listEmpty, FrameLayout.LayoutParams(MATCH, MATCH))
         box.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        return box
+        return outer
+    }
+
+    /** 顶上一排图标里的一格；line 不为空的那格是可选中的（选中时才显示下划线）。 */
+    private fun listTabCell(icon: ImageView, line: View?, onClick: () -> Unit): View {
+        val cell = FrameLayout(this).apply {
+            background = rowRipple()
+            setOnClickListener { onClick() }
+        }
+        icon.scaleType = ImageView.ScaleType.CENTER
+        cell.addView(icon, FrameLayout.LayoutParams(MATCH, MATCH))
+        if (line != null) cell.addView(line, FrameLayout.LayoutParams(MATCH, dp(3), Gravity.BOTTOM))
+        return cell
+    }
+
+    /** 平板：贴右的面板 + 遮罩；手机：全屏、没有遮罩、没有图标排、有返回箭头。 */
+    private fun layoutListPanel() {
+        val widthPx = resources.displayMetrics.widthPixels
+        val wide = resources.configuration.screenWidthDp >= TABLET_DP
+        val lp = listPanel.layoutParams as FrameLayout.LayoutParams
+        if (wide) {
+            listScrim.visibility = View.VISIBLE
+            listTabs.visibility = View.VISIBLE
+            listBack.visibility = View.GONE
+            listTitle.setPadding(dp(16), 0, 0, 0)
+            lp.width = maxOf(dp(360), widthPx / 2).coerceAtMost(widthPx)
+            lp.height = MATCH
+            lp.gravity = Gravity.END or Gravity.TOP
+            lp.topMargin = topInRoot(pageFrame)
+        } else {
+            listScrim.visibility = View.GONE
+            listTabs.visibility = View.GONE
+            listBack.visibility = View.VISIBLE
+            listTitle.setPadding(dp(8), 0, 0, 0)
+            lp.width = MATCH
+            lp.height = MATCH
+            lp.gravity = Gravity.TOP
+            lp.topMargin = 0
+        }
+        listPanel.layoutParams = lp
+    }
+
+    /** v 的顶边相对整个界面（listPage 的父布局）的位置：沿着父视图一路把 top 加上去。 */
+    private fun topInRoot(v: View): Int {
+        val stop = listPage.parent
+        var y = 0
+        var cur: View? = v
+        while (cur != null && cur !== stop) {
+            y += cur.top
+            cur = cur.parent as? View
+        }
+        return y
+    }
+
+    /** 书签 / 历史两个图标：当前模式的变蓝并显示下划线。只在打开 / 切换时调用。 */
+    private fun refreshListTabs() {
+        val bm = listMode == LIST_BOOKMARKS
+        listStarIcon.setImageDrawable(Icon(Icon.Kind.STAR, if (bm) BLUE else ICON, dp(26)))
+        listStarLine.visibility = if (bm) View.VISIBLE else View.GONE
+        listHistIcon.setImageDrawable(Icon(Icon.Kind.HISTORY, if (bm) ICON else BLUE, dp(26)))
+        listHistLine.visibility = if (bm) View.GONE else View.VISIBLE
     }
 
     private fun showList(mode: Int) {
@@ -2174,7 +2274,9 @@ class BrowserActivity : Activity() {
             }
         }
         refreshListHeader()
+        refreshListTabs()
         listAdapter.notifyDataSetChanged()
+        layoutListPanel()
         listPage.visibility = View.VISIBLE
     }
 
