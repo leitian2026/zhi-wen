@@ -140,6 +140,11 @@ class BrowserActivity : Activity() {
     }
 
     private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
+        override fun onFirstContentfulPaint(session: GeckoSession) {
+            if (tab.session !== session) return
+            if (tab.started) markPainted(tab)
+        }
+
         override fun onTitleChange(session: GeckoSession, title: String?) {
             if (tab.session !== session) return
             val t = title?.takeIf { it.isNotBlank() }
@@ -152,6 +157,7 @@ class BrowserActivity : Activity() {
     private inner class ProgDelegate(private val tab: Tab) : GeckoSession.ProgressDelegate {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
+            if (url != BLANK) tab.started = true
             tab.loading = true
             tab.progress = 0
             if (tab === current) {
@@ -169,6 +175,7 @@ class BrowserActivity : Activity() {
         override fun onPageStop(session: GeckoSession, success: Boolean) {
             if (tab.session !== session) return
             tab.loading = false
+            if (tab.started) markPainted(tab)
             if (tab === current) progressBar.visibility = View.GONE
         }
     }
@@ -552,9 +559,17 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab) {
         val blank = tab.url == null
-        startPage.visibility = if (blank) View.VISIBLE else View.GONE
+        // 没有网址，或者第一个网页还没画出来：显示起始页。有网址时 GeckoView 保持可见（盖在起始页下面），这样才能画出第一帧。
+        startPage.visibility = if (blank || !tab.painted) View.VISIBLE else View.GONE
         geckoView.visibility = if (blank) View.INVISIBLE else View.VISIBLE
         if (!urlInput.hasFocus()) urlInput.setText(tab.url ?: "")
+    }
+
+    /** 第一个网页画出来了（或加载已结束，包括失败显示错误页）：撤掉起始页。 */
+    private fun markPainted(tab: Tab) {
+        if (tab.painted) return
+        tab.painted = true
+        if (tab === current) updateLocation(tab)
     }
 
     private fun updateTabCount() {
@@ -1070,6 +1085,7 @@ class BrowserActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         item.tag = TileViews(badge, label)
+        item.background = ripple()
         item.setOnClickListener { current?.let { load(it, sc.url) } }
         item.setOnLongClickListener {
             showShortcutMenu(sc, item)
@@ -1092,6 +1108,7 @@ class BrowserActivity : Activity() {
             background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
         }
         val label = tileLabel().apply { text = "添加" }
+        item.background = ripple()
         item.addView(badge, LinearLayout.LayoutParams(dp(TILE_DP), dp(TILE_DP)))
         item.addView(label, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1190,11 +1207,16 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        val old = tab.url
+        // 从起始页打开第一个网页：网页画出来之前起始页继续盖着（见 updateLocation / markPainted）
+        if (old == null) {
+            tab.painted = false
+            tab.started = false
+        }
         val s = tab.session ?: createSession(tab)
         attach(s)
         s.loadUri(uri)
-        // 立刻切到网页视图并显示目标网址：连得慢或连不上时，界面也有反应，不会停在起始页上
-        val old = tab.url
+        // 地址栏立刻显示目标网址，进度条照常；连得慢或连不上时，界面也有反应
         if (old == null || hostOf(old) != hostOf(uri)) tab.title = null
         tab.url = uri
         updateStripLabel(tab)

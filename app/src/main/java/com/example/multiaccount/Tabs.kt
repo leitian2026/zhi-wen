@@ -15,6 +15,12 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var canGoBack = false
     var canGoForward = false
     var loading = false
+    /**
+     * 从起始页打开第一个网页时：网页还没画出来之前，起始页继续盖着，避免出现空白闪烁。
+     * painted 默认 true（其他情况不盖）；started 表示这次加载已经真正开始（不是初始的空白页）。都不保存。
+     */
+    var painted = true
+    var started = false
     var progress = 0
     /** 网页标题（GeckoView 回调给的），没有时界面显示域名。 */
     var title: String? = null
