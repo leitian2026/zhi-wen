@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -28,8 +29,10 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.Outline
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -47,6 +50,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
 
 /**
  * 主界面（启动入口），手机布局，多标签。
@@ -64,6 +68,9 @@ class BrowserActivity : Activity() {
 
     private lateinit var envStore: EnvStore
     private lateinit var tabStore: TabStore
+    private lateinit var prompts: Prompts
+    /** 切换页里每个标签卡片的缩略图视图（每次打开切换页重建）。 */
+    private val thumbViews = HashMap<String, ImageView>()
 
     private lateinit var geckoView: GeckoView
     private lateinit var pageFrame: FrameLayout
@@ -127,6 +134,7 @@ class BrowserActivity : Activity() {
             hasUserGesture: Boolean
         ) {
             if (tab.session !== session) return
+            sessionOpened(tab, session)
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调
@@ -148,11 +156,11 @@ class BrowserActivity : Activity() {
             if (tab === current) setForwardEnabled(canGoForward)
         }
 
-        // target="_blank" / window.open：在同一个账号下开新标签。
-        // 只响应当前标签（后台页面不能自己弹标签）；返回 null 表示不交给网页新窗口，所以 window.opener 不可用。
+        // target="_blank" / window.open：在同一个账号下开新标签，并把新会话交给网页（window.opener 可用）。
+        // 只响应当前标签（后台页面不能自己弹标签），其他情况返回 null，网页的开窗请求失败。
         override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
-            if (tab === current && tab.session === session) openTab(tab.envId, uri)
-            return null
+            if (tab !== current || tab.session !== session) return null
+            return GeckoResult.fromValue(openWindowTab(tab, uri))
         }
     }
 
@@ -165,6 +173,21 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session || tab !== current) return
             showContextMenu(tab, screenX, screenY, element)
+        }
+
+        // 网页要下载文件：整个响应交给应用保存
+        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+            if (tab.session !== session) {
+                try { response.body?.close() } catch (e: Exception) { }
+                return
+            }
+            handleDownload(response)
+        }
+
+        // 网页自己 window.close()：关掉这个标签（下一帧再做，不在回调里直接关会话）
+        override fun onCloseRequest(session: GeckoSession) {
+            if (tab.session !== session) return
+            geckoView.post { if (tabs.contains(tab)) closeTabFromStrip(tab) }
         }
 
         override fun onFirstContentfulPaint(session: GeckoSession) {
@@ -184,6 +207,7 @@ class BrowserActivity : Activity() {
     private inner class ProgDelegate(private val tab: Tab) : GeckoSession.ProgressDelegate {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
+            sessionOpened(tab, session)
             if (url != BLANK) tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
@@ -192,6 +216,7 @@ class BrowserActivity : Activity() {
 
         override fun onProgressChange(session: GeckoSession, progress: Int) {
             if (tab.session !== session) return
+            sessionOpened(tab, session)
             // 进度只往前走，并且用动画平滑推进
             val p = maxOf(progress, tab.progress)
             tab.progress = p
@@ -200,6 +225,7 @@ class BrowserActivity : Activity() {
 
         override fun onPageStop(session: GeckoSession, success: Boolean) {
             if (tab.session !== session) return
+            sessionOpened(tab, session)
             tab.loading = false
             tab.progress = 100
             if (tab.started) markPainted(tab)
@@ -211,6 +237,7 @@ class BrowserActivity : Activity() {
         super.onCreate(savedInstanceState)
         envStore = EnvStore(this)
         tabStore = TabStore(this)
+        prompts = Prompts(this)
         shortcutStore = ShortcutStore(this)
         shortcuts.addAll(shortcutStore.load())
 
@@ -250,6 +277,12 @@ class BrowserActivity : Activity() {
         current?.session?.setActive(false)
         tabStore.save(tabs, current)
         super.onStop()
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (prompts.onFileResult(requestCode, resultCode, data)) return
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
@@ -325,7 +358,7 @@ class BrowserActivity : Activity() {
             s = createSession(tab)
             attach(s)
             s.loadUri(url)
-        } else if (s != null) {
+        } else if (s != null && !tab.awaitingOpen) {
             attach(s)
         }
         if (prev != null && prev !== tab) styleStripTab(prev)
@@ -349,21 +382,101 @@ class BrowserActivity : Activity() {
         discardSession(tab)
         tabs.remove(tab)
         removeStripTab(tab)
+        thumbViews.remove(tab.id)
         switcherList.removeView(card)
         switcherTitle.text = "标签页 · ${tabs.size}"
         if (tabs.isEmpty()) switcherList.addView(emptyHint())
         updateTabCount()
     }
 
-    private fun createSession(tab: Tab): GeckoSession {
+    /** 建一个会话并装好各种回调，但不打开。 */
+    private fun newSession(tab: Tab): GeckoSession {
         val settings = GeckoSessionSettings.Builder().contextId(tab.envId).build()
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
         s.setContentDelegate(ContentDel(tab))
+        s.setPromptDelegate(prompts.delegate { tab.url?.let { hostOf(it) } ?: "网页提示" })
+        return s
+    }
+
+    private fun createSession(tab: Tab): GeckoSession {
+        val s = newSession(tab)
         tab.session = s
         s.open(Gecko.runtime(this))
         return s
+    }
+
+    /**
+     * 网页（target=_blank / window.open）要开新窗口：新标签 + 一个没打开过的新会话交给 Gecko（Gecko 自己负责打开它）。
+     * 会话真正打开之后（第一个回调来了，见 sessionOpened）才挂到 GeckoView 上。
+     */
+    private fun openWindowTab(opener: Tab, uri: String): GeckoSession {
+        val shown = uri.takeIf { it.isNotBlank() && !it.startsWith("about:") }
+        val tab = Tab(TabStore.newId(), opener.envId, shown)
+        tab.openerId = opener.id
+        tab.awaitingOpen = true
+        val s = newSession(tab)
+        tab.session = s
+        tabs.add(tab)
+        if (stripBuilt) addStripTab(tab)
+        switcher.visibility = View.GONE
+        selectTab(tab)
+        return s
+    }
+
+    /** 新窗口会话已经由 Gecko 打开（有回调来了）：如果它是当前标签，现在挂到 GeckoView 上。 */
+    private fun sessionOpened(tab: Tab, session: GeckoSession) {
+        if (!tab.awaitingOpen) return
+        tab.awaitingOpen = false
+        if (tab === current && tab.session === session) attach(session)
+    }
+
+    /** 在后台打开链接：只加一个标签，不切换过去、不创建会话（点到它时才加载）。 */
+    private fun openBackgroundTab(envId: String, url: String) {
+        val tab = Tab(TabStore.newId(), envId, url)
+        tab.lastUsed = ++seq
+        tabs.add(tab)
+        if (stripBuilt) addStripTab(tab)
+        updateTabCount()
+        Toast.makeText(this, "已在后台打开", Toast.LENGTH_SHORT).show()
+    }
+
+    // ───────────────────────── 下载 ─────────────────────────
+
+    private fun handleDownload(response: WebResponse) {
+        val name = Downloads.filenameOf(response)
+        if (response.skipConfirmation == true) {
+            startDownload(response, name)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("下载文件")
+            .setMessage(name)
+            .setPositiveButton("下载") { _, _ -> startDownload(response, name) }
+            .setNegativeButton("取消") { _, _ -> closeQuietly(response) }
+            .setOnCancelListener { closeQuietly(response) }
+            .show()
+    }
+
+    private fun closeQuietly(response: WebResponse) {
+        try { response.body?.close() } catch (e: Exception) { }
+    }
+
+    private fun startDownload(response: WebResponse, name: String) {
+        val app = applicationContext
+        Toast.makeText(app, "开始下载：$name", Toast.LENGTH_SHORT).show()
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val ok = Downloads.save(app, response, name)
+            main.post {
+                Toast.makeText(
+                    app,
+                    if (ok) "已保存到“下载”文件夹：$name" else "下载失败：$name",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.start()
     }
 
     /** 把会话显示到唯一的 GeckoView 上并设为 active。 */
@@ -379,6 +492,7 @@ class BrowserActivity : Activity() {
     private fun discardSession(tab: Tab) {
         val s = tab.session ?: return
         tab.session = null
+        tab.awaitingOpen = false
         tab.canGoBack = false
         tab.canGoForward = false
         tab.loading = false
@@ -468,12 +582,37 @@ class BrowserActivity : Activity() {
     private fun showSwitcher() {
         switcherTitle.text = "标签页 · ${tabs.size}"
         switcherList.removeAllViews()
+        thumbViews.clear()
         if (tabs.isEmpty()) {
             switcherList.addView(emptyHint())
         } else {
             for (t in tabs) switcherList.addView(tabCard(t), cardParams())
         }
+        // 只给当前标签截一张图（打开切换页时一次）；其他标签用它们上次被截的图
+        captureThumb(current)
         switcher.visibility = View.VISIBLE
+    }
+
+    /** 截当前标签的画面，缩小后存在内存里，截好后只更新这一张卡片的图。失败就算了。 */
+    private fun captureThumb(tab: Tab?) {
+        if (tab == null || tab !== current || tab.url == null || !tab.painted) return
+        val s = tab.session ?: return
+        if (geckoView.session !== s || startPage.visibility == View.VISIBLE) return
+        try {
+            geckoView.capturePixels().accept(
+                GeckoResult.Consumer<Bitmap> { bmp ->
+                    if (bmp != null && tabs.contains(tab) && bmp.width > 0 && bmp.height > 0) {
+                        val w = THUMB_W
+                        val h = maxOf(1, bmp.height * w / bmp.width)
+                        tab.thumb = Bitmap.createScaledBitmap(bmp, w, h, true)
+                        thumbViews[tab.id]?.setImageBitmap(tab.thumb)
+                    }
+                },
+                GeckoResult.Consumer<Throwable> { }
+            )
+        } catch (e: Exception) {
+            // 截图不可用时不显示缩略图
+        }
     }
 
     /** 不选标签直接离开切换页。如果当前标签在里面被关掉了，显示最近用过的那个。 */
@@ -503,6 +642,19 @@ class BrowserActivity : Activity() {
                 switcher.visibility = View.GONE
             }
         }
+        val thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = rounded(Ui.tint(color, 0.18f), 8)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(8).toFloat())
+                }
+            }
+            clipToOutline = true
+            tab.thumb?.let { setImageBitmap(it) }
+        }
+        thumbViews[tab.id] = thumb
+        card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(TextView(this).apply {
             text = env?.name ?: ""
@@ -516,7 +668,7 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         info.addView(TextView(this).apply {
-            text = if (url != null) hostOf(url) else "新标签页"
+            text = tab.title ?: if (url != null) hostOf(url) else "新标签页"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(INK)
@@ -1133,12 +1285,14 @@ class BrowserActivity : Activity() {
     private fun closeTabFromStrip(tab: Tab) {
         val wasCurrent = tab === current
         val index = tabs.indexOf(tab)
+        val opener = tabs.firstOrNull { it.id == tab.openerId }
         if (wasCurrent) current = null
         discardSession(tab)
         tabs.remove(tab)
         removeStripTab(tab)
         if (wasCurrent) {
-            val next = tabs.getOrNull(minOf(index, tabs.size - 1))
+            // 网页开出来的标签关掉后，优先回到打开它的那个标签
+            val next = opener ?: tabs.getOrNull(minOf(index, tabs.size - 1))
             if (next != null) selectTab(next) else updateChrome()
         } else {
             updateTabCount()
@@ -1447,6 +1601,7 @@ class BrowserActivity : Activity() {
         }
         if (link != null) {
             add("在新标签打开") { openTab(tab.envId, link) }
+            add("在后台打开") { openBackgroundTab(tab.envId, link) }
             if (envs.size > 1) {
                 // 下一帧再弹出账号列表，避免和当前菜单的关闭重叠
                 add("在其他账号中打开") { menuAnchor.post { showAccountMenu(tab.envId, link) } }
@@ -1565,6 +1720,8 @@ class BrowserActivity : Activity() {
         private const val TAB_W = 176
         private const val TILE_DP = 50
         private const val SHORTCUT_COLUMNS = 5
+        /** 切换页缩略图的宽度（像素），高度按比例。 */
+        private const val THUMB_W = 240
         private val STRIP = Color.rgb(222, 224, 228)
         private val TOOLBAR = Color.rgb(245, 246, 248)
         private val SHORTCUT_COLORS = intArrayOf(

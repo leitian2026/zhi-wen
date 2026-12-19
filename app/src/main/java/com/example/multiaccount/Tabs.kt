@@ -1,6 +1,7 @@
 package com.example.multiaccount
 
 import android.content.Context
+import android.graphics.Bitmap
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
@@ -28,6 +29,12 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var title: String? = null
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
+    /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。不保存。 */
+    var openerId: String? = null
+    /** 网页用 window.open 要来的新会话，还在等 Gecko 把它打开；打开后再挂到 GeckoView 上。不保存。 */
+    var awaitingOpen = false
+    /** 切换页用的缩略图：只在内存里，最近一次在这个标签里打开切换页时截的。不保存。 */
+    var thumb: Bitmap? = null
 }
 
 /** 标签列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在 Activity 退到后台时写一次。 */

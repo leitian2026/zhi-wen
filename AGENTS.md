@@ -22,10 +22,11 @@
   - 后台最多保留 `MAX_BACKGROUND`（4）个还活着的会话（不含当前标签），超过的按 `lastUsed` 最久没用的 `close()`；标签和网址保留，再点到时重新创建会话并加载网址，登录状态在存储里，不受影响。
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
   - 标签列表只在 `onStop` 写一次（`TabStore`）；启动时恢复，只给当前标签创建会话。
-  - `target="_blank"` / `window.open`：在同一账号下开新标签（只响应当前标签），`onNewSession` 返回 null，所以 `window.opener` 不可用。
+  - `target="_blank"` / `window.open`：在同一账号下开新标签（只响应当前标签），`onNewSession` 把新会话交给网页，`window.opener` 可用（见下面“已知限制”里的 `window.open` 一条）。
   - **平板布局**：屏幕宽度 `screenWidthDp >= 600`（`TABLET_DP`）时，顶部是标签条（每个标签：账号色圆点 + 标题 + ×，当前标签与工具栏同色，最右 ＋），下面是单行工具栏「账号名 后退 前进 主页 地址栏 刷新 标签数 菜单」，不显示底栏；起始页搜索框和快捷方式限宽 520dp。手机布局不变。手机 / 平板两套控件都在 `buildUi` 里创建，`applyLayoutMode()` 只切换显示（`onCreate` 和 `onConfigurationChanged` 调用，Manifest 已声明 configChanges，不会重建 Activity）。标签条的视图在第一次进入平板布局时才创建（`ensureStrip`），之后随标签增删 / 切换只增删 / 刷新对应的那一项（`addStripTab` / `removeStripTab` / `styleStripTab` / `updateStripLabel`）。标签条上关闭标签用 `closeTabFromStrip`（关当前标签立刻切到旁边的）；切换页里关闭仍用 `closeTab`。主页按钮（`goHome`）让当前标签回到起始页（返回键在标签的第一个页面上也走这里，已经在起始页时才退出应用）：关掉它的会话、清空网址和标题（后退历史随之丢失，登录状态不受影响）。
   - **起始页快捷方式**：5 列网格（`GridLayout`），最后一格是“添加”；点击在当前标签里加载网址，长按编辑 / 删除。列表在 `Shortcuts.kt`，所有账号共用一份，只有名称和网址，不含登录信息；点开时用的是当前标签自己的会话（`contextId`），所以账号之间仍然隔离。网站图标：点击一个还没有图标的快捷方式时，`BrowserActivity.ensureIcon` 在一个一次性后台线程里调 `Favicons.fetch`（直接访问该网站，解析首页 `<link rel=icon / apple-touch-icon>`，找不到用 `/favicon.ico`，存成 `filesDir/favicons/<网址 SHA-1 前 20 位>.png`），成功后只刷新这一格；失败不记录、不自动重试，下次点击再试。换链接 / 删除时删旧文件（别的快捷方式还在用同一网址则保留）。没有图标时用名称首字母 + 颜色方块代替。第一次启动写入一组默认快捷方式，用户可改可删。
-- `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
+- `Prompts.kt`：网页弹窗、选择框、文件选择。`Downloads.kt`：下载保存。
+- `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号、`openerId`、`awaitingOpen`、内存里的 `thumb`）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
 - `Favicons.kt`：快捷方式图标的读取 / 拉取 / 保存 / 删除。
 - `Shortcuts.kt`：`Shortcut`（名称 + 网址；`icon` 只在内存里）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
@@ -48,16 +49,17 @@
 
 ## 已知限制
 
-- 标签切换页的卡片没有网页缩略图，也没有标题：卡片上显示账号名、域名和网址。网页标题（`ContentDelegate.onTitleChange`）目前只在平板标签条里显示，没有标题时显示域名。
+- 标签切换页的卡片：左边是缩略图，右边是账号名、网页标题（没有时域名）和网址。缩略图只在内存里，不保存：每次打开切换页时给**当前标签**用 `GeckoView.capturePixels()` 截一张（缩到 240px 宽），其他标签用它们上一次被截的图；从没截过的显示账号色底。重启应用后缩略图都没有。
 - 点主页回到起始页后，该标签原来的后退历史没有了。
 - `load()` 先更新界面，再把重活（创建会话、`loadUri`，第一次还会启动 Gecko 引擎）推迟到两次一次性 `Choreographer` 帧回调之后（`startLoad`，用 `Tab.pendingUri` 只认最后一次）；点快捷方式 / 回车才能立刻有反应。快捷方式图标的按下效果是图标方块上限定范围的 `RippleDrawable`（`tileRipple`），不是整个格子的无边界水波纹。
 - 进度条 / 过渡：`load()` 一调用就 `showProgress(PROGRESS_MIN)`（起始 8%，不等 `onPageStart`），之后进度只往前走并用 `setProgress(p, true)` 动画推进；`onPageStop` 走到 100% 再淡出（`finishProgress`）。起始页被撤掉时淡出 160ms（`markPainted`），返回手势回到起始页时淡入（`goHome(fade=true)`），后退一页时盖一层 240ms 淡出的底色（`flashCover`，不直接动 GeckoView 的 alpha，因为它可能是 SurfaceView）。全是一次性属性动画，没有定时器。如果 `load()` 发起的加载最终没有触发 `onPageStart`（比如被拒绝），进度条会停在 8% 直到切换标签。
 - `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
 - 三个点菜单是 `PopupMenu`，锚定在按钮上；账号选择、快捷方式长按仍是对话框。
-- 长按菜单：`ContentDel.onContextMenu` → `showContextMenu`。`pageFrame` 里放了一个 1px 的透明 `menuAnchor`，用 `translationX/Y` 移到手指位置（用 `dispatchTouchEvent` 记下的最近一次 ACTION_DOWN 的 `rawX/rawY`，没有记录时才用回调给的坐标；减去 `pageFrame` 的屏幕位置），`PopupMenu` 挂在它上面。链接：在新标签打开、在其他账号中打开（第二个 `PopupMenu`，账号数 > 1 才有）、复制、分享；图片（`TYPE_IMAGE` 且有 `srcUri`）：新标签打开、复制地址、分享地址。没有保存图片（要下载 + 存储权限）和后台打开。API（`linkUri`、`srcUri`、`type`、`TYPE_IMAGE`）已对照 mozilla-central 164 javadoc。
+- 长按菜单：`ContentDel.onContextMenu` → `showContextMenu`。`pageFrame` 里放了一个 1px 的透明 `menuAnchor`，用 `translationX/Y` 移到手指位置（用 `dispatchTouchEvent` 记下的最近一次 ACTION_DOWN 的 `rawX/rawY`，没有记录时才用回调给的坐标；减去 `pageFrame` 的屏幕位置），`PopupMenu` 挂在它上面。链接：在新标签打开、在后台打开（只加标签，不创建会话，点到才加载）、在其他账号中打开（第二个 `PopupMenu`，账号数 > 1 才有）、复制、分享；图片（`TYPE_IMAGE` 且有 `srcUri`）：新标签打开、复制地址、分享地址。没有保存图片（要下载 + 存储权限）和后台打开。API（`linkUri`、`srcUri`、`type`、`TYPE_IMAGE`）已对照 mozilla-central 164 javadoc。
 - 平板布局下 `applyLayoutMode` 会设置窗口底色和状态栏 / 导航栏颜色；新版 Android（35+）上状态栏颜色由系统决定，应用只能设窗口底色，实际效果要实机看。
-- `window.open` 的页面拿不到 `window.opener`（`onNewSession` 返回 null），依赖它的弹窗登录（部分第三方登录）可能不工作。
-- 没有 PermissionDelegate / PromptDelegate：网站申请摄像头、麦克风、定位会被忽略；JS 的 alert/confirm 和文件选择框不会弹出。
-- 没有下载处理。
+- `window.open` / `target=_blank`：`NavDelegate.onNewSession` 返回 `GeckoResult.fromValue(新会话)`（`openWindowTab`），所以 `window.opener` 可用。新会话必须是没打开过的（Gecko 自己打开它），所以新标签的 `awaitingOpen=true`，等该会话第一个回调（`onLocationChange` / `onPageStart` / `onProgressChange` / `onPageStop`，见 `sessionOpened`）来了才 `attach` 到 GeckoView；`selectTab` 对 `awaitingOpen` 的标签不 attach。网页 `window.close()` → `ContentDelegate.onCloseRequest` → 关掉该标签，优先回到打开它的标签（`Tab.openerId`）。这套逻辑没法编译验证，要实机测第三方登录弹窗。
+- 没有 PermissionDelegate：网站申请摄像头、麦克风、定位会被忽略。
+- `Prompts.kt`（`GeckoSession.PromptDelegate`）：处理 alert / confirm / prompt、`<select>` 下拉框（`onChoicePrompt`，单选 / 多选）、`<input type=file>`（`onFilePrompt`，用 `ACTION_GET_CONTENT`，选好后在后台线程把文件拷到 `cacheDir/uploads/<序号>/<原名>` 再给 GeckoView `file://` 地址，因为 GeckoView 读不了 `content://`，官方 bug 1875732；下次再弹文件选择时清掉）、离开页面确认（`onBeforeUnloadPrompt`）。没处理的（日期时间选择、颜色选择、HTTP 认证、POST 重新提交确认、弹窗拦截提示、文件夹上传）保持 GeckoView 默认行为（相当于取消）。所有对话框都由网页触发，没有后台工作。已对照 mozilla-central javadoc 核对的 API：`onAlertPrompt` / `onButtonPrompt`（`confirm(ButtonPrompt.Type.POSITIVE/NEGATIVE)`）/ `onTextPrompt`（`confirm(String)`）/ `onBeforeUnloadPrompt`（`confirm(AllowOrDeny)`）/ `onChoicePrompt`（`Choice` 的 `id` `label` `selected` `disabled` `separator` `items`，`ChoicePrompt.Type.MENU/SINGLE/MULTIPLE`）/ `onFilePrompt`（`mimeTypes`、`FilePrompt.Type.SINGLE/MULTIPLE`、`confirm(Context, Uri)` / `confirm(Context, Uri[])`）、`BasePrompt.dismiss()` 返回 `PromptResponse`。
+- 下载：`ContentDelegate.onExternalResponse(session, WebResponse)`（`BrowserActivity.handleDownload`）。`skipConfirmation` 不为 true 时先弹“下载文件？”；确认后在一个后台线程里读 `WebResponse.body` 写文件（`Downloads.kt`）：Android 10+ 用 MediaStore 存到公共“下载”文件夹，更老的系统存到应用自己的下载目录。文件名取 Content-Disposition，其次网址最后一段。只有开始 / 结束的 Toast，没有通知和进度条；下载过程中应用被杀就中断。
 - 被回收的后台标签重新加载时，页面内的滚动位置、表单输入和该标签的后退历史会丢失（登录状态不丢）。
 - 不做指纹伪造和代理。
