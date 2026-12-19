@@ -29,6 +29,7 @@ import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
@@ -241,6 +242,9 @@ class BrowserActivity : Activity() {
         val s = tab?.session
         if (tab != null && s != null && tab.canGoBack) {
             s.goBack()
+        } else if (tab != null && tab.url != null) {
+            // 这个标签的第一个页面：返回到它的起始页，不直接退出应用
+            goHome()
         } else {
             super.onBackPressed()
         }
@@ -683,7 +687,8 @@ class BrowserActivity : Activity() {
         // 平板：刷新 标签数 菜单
         val refresh = iconButton(Icon.Kind.REFRESH, "刷新") { current?.session?.reload() }
         val count = tabCountButton()
-        val menu = iconButton(Icon.Kind.MORE, "菜单") { showBrowserMenu() }
+        val menu = iconButton(Icon.Kind.MORE, "菜单") {}
+        menu.setOnClickListener { showBrowserMenu(it) }
         for (v in listOf(refresh, count, menu)) {
             bar.addView(v, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
             v.visibility = View.GONE
@@ -713,7 +718,9 @@ class BrowserActivity : Activity() {
         actions.addView(forwardButton, cell())
         actions.addView(iconButton(Icon.Kind.ADD, "新建标签") { newTab() }, cell())
         actions.addView(tabCountButton(), cell())
-        actions.addView(iconButton(Icon.Kind.MORE, "菜单") { showBrowserMenu() }, cell())
+        val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
+        moreButton.setOnClickListener { showBrowserMenu(it) }
+        actions.addView(moreButton, cell())
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
         return bottomBar
     }
@@ -1186,6 +1193,12 @@ class BrowserActivity : Activity() {
         val s = tab.session ?: createSession(tab)
         attach(s)
         s.loadUri(uri)
+        // 立刻切到网页视图并显示目标网址：连得慢或连不上时，界面也有反应，不会停在起始页上
+        val old = tab.url
+        if (old == null || hostOf(old) != hostOf(uri)) tab.title = null
+        tab.url = uri
+        updateStripLabel(tab)
+        if (tab === current) updateLocation(tab)
     }
 
     private fun focusUrl() {
@@ -1216,17 +1229,22 @@ class BrowserActivity : Activity() {
         return BrowserPrefs.searchUrl(this, input)
     }
 
-    private fun showBrowserMenu() {
-        AlertDialog.Builder(this)
-            .setItems(arrayOf("刷新", "设置")) { _, which ->
-                when (which) {
-                    0 -> current?.session?.reload()
-                    1 -> {
-                        needEnvRefresh = true
-                        startActivity(Intent(this, SettingsActivity::class.java))
-                    }
+    /** 菜单：锚定在三个点按钮上的下拉菜单（平板在右上角向下展开，手机在底栏向上展开）。 */
+    private fun showBrowserMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor, Gravity.END)
+        popup.menu.add(0, MENU_REFRESH, 0, "刷新")
+        popup.menu.add(0, MENU_SETTINGS, 1, "设置")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                MENU_REFRESH -> current?.session?.reload()
+                MENU_SETTINGS -> {
+                    needEnvRefresh = true
+                    startActivity(Intent(this, SettingsActivity::class.java))
                 }
-            }.show()
+            }
+            true
+        }
+        popup.show()
     }
 
     private fun iconButton(kind: Icon.Kind, description: String, onClick: () -> Unit) =
@@ -1270,6 +1288,8 @@ class BrowserActivity : Activity() {
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
         private const val TABLET_DP = 600
+        private const val MENU_REFRESH = 1
+        private const val MENU_SETTINGS = 2
         private const val STRIP_H = 40
         private const val TAB_W = 176
         private const val TILE_DP = 50

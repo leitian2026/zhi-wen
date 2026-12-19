@@ -23,7 +23,7 @@
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
   - 标签列表只在 `onStop` 写一次（`TabStore`）；启动时恢复，只给当前标签创建会话。
   - `target="_blank"` / `window.open`：在同一账号下开新标签（只响应当前标签），`onNewSession` 返回 null，所以 `window.opener` 不可用。
-  - **平板布局**：屏幕宽度 `screenWidthDp >= 600`（`TABLET_DP`）时，顶部是标签条（每个标签：账号色圆点 + 标题 + ×，当前标签与工具栏同色，最右 ＋），下面是单行工具栏「账号名 后退 前进 主页 地址栏 刷新 标签数 菜单」，不显示底栏；起始页搜索框和快捷方式限宽 520dp。手机布局不变。手机 / 平板两套控件都在 `buildUi` 里创建，`applyLayoutMode()` 只切换显示（`onCreate` 和 `onConfigurationChanged` 调用，Manifest 已声明 configChanges，不会重建 Activity）。标签条的视图在第一次进入平板布局时才创建（`ensureStrip`），之后随标签增删 / 切换只增删 / 刷新对应的那一项（`addStripTab` / `removeStripTab` / `styleStripTab` / `updateStripLabel`）。标签条上关闭标签用 `closeTabFromStrip`（关当前标签立刻切到旁边的）；切换页里关闭仍用 `closeTab`。主页按钮（`goHome`）让当前标签回到起始页：关掉它的会话、清空网址和标题（后退历史随之丢失，登录状态不受影响）。
+  - **平板布局**：屏幕宽度 `screenWidthDp >= 600`（`TABLET_DP`）时，顶部是标签条（每个标签：账号色圆点 + 标题 + ×，当前标签与工具栏同色，最右 ＋），下面是单行工具栏「账号名 后退 前进 主页 地址栏 刷新 标签数 菜单」，不显示底栏；起始页搜索框和快捷方式限宽 520dp。手机布局不变。手机 / 平板两套控件都在 `buildUi` 里创建，`applyLayoutMode()` 只切换显示（`onCreate` 和 `onConfigurationChanged` 调用，Manifest 已声明 configChanges，不会重建 Activity）。标签条的视图在第一次进入平板布局时才创建（`ensureStrip`），之后随标签增删 / 切换只增删 / 刷新对应的那一项（`addStripTab` / `removeStripTab` / `styleStripTab` / `updateStripLabel`）。标签条上关闭标签用 `closeTabFromStrip`（关当前标签立刻切到旁边的）；切换页里关闭仍用 `closeTab`。主页按钮（`goHome`）让当前标签回到起始页（返回键在标签的第一个页面上也走这里，已经在起始页时才退出应用）：关掉它的会话、清空网址和标题（后退历史随之丢失，登录状态不受影响）。
   - **起始页快捷方式**：5 列网格（`GridLayout`），最后一格是“添加”；点击在当前标签里加载网址，长按编辑 / 删除。列表在 `Shortcuts.kt`，所有账号共用一份，只有名称和网址，不含登录信息；点开时用的是当前标签自己的会话（`contextId`），所以账号之间仍然隔离。没有网站图标（要联网拉取），用名称首字母 + 颜色方块代替。第一次启动写入一组默认快捷方式，用户可改可删。
 - `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
 - `Shortcuts.kt`：`Shortcut`（名称 + 网址）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
@@ -49,6 +49,8 @@
 
 - 标签切换页的卡片没有网页缩略图，也没有标题：卡片上显示账号名、域名和网址。网页标题（`ContentDelegate.onTitleChange`）目前只在平板标签条里显示，没有标题时显示域名。
 - 点主页回到起始页后，该标签原来的后退历史没有了。
+- `load()` 一调用就把 `tab.url` 设成目标网址并切到网页视图（之后 `onLocationChange` 再用真实网址覆盖），这样连得慢 / 连不上时界面不会停在起始页上。
+- 三个点菜单是 `PopupMenu`，锚定在按钮上；账号选择、快捷方式长按仍是对话框。
 - 平板布局下 `applyLayoutMode` 会设置窗口底色和状态栏 / 导航栏颜色；新版 Android（35+）上状态栏颜色由系统决定，应用只能设窗口底色，实际效果要实机看。
 - `window.open` 的页面拿不到 `window.opener`（`onNewSession` 返回 null），依赖它的弹窗登录（部分第三方登录）可能不工作。
 - 没有 PermissionDelegate / PromptDelegate：网站申请摄像头、麦克风、定位会被忽略；JS 的 alert/confirm 和文件选择框不会弹出。
