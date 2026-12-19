@@ -35,6 +35,8 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var awaitingOpen = false
     /** 切换页用的缩略图：只在内存里，最近一次在这个标签里打开切换页时截的。不保存。 */
     var thumb: Bitmap? = null
+    /** 这个标签用桌面版网站（桌面 UA + 桌面视口）。会话重建时照此创建；随标签列表保存。 */
+    var desktop = false
 }
 
 /** 标签列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在 Activity 退到后台时写一次。 */
@@ -57,6 +59,7 @@ class TabStore(context: Context) {
                 val url = o.optString("url", "")
                 val tab = Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null })
                 tab.title = o.optString("title", "").ifEmpty { null }
+                tab.desktop = o.optBoolean("desktop", false)
                 list.add(tab)
             }
             Saved(list, root.optString("current", "").ifEmpty { null })
@@ -73,6 +76,7 @@ class TabStore(context: Context) {
             o.put("env", t.envId)
             o.put("url", t.url?.takeUnless { it.startsWith("about:") } ?: "")
             o.put("title", t.title ?: "")
+            o.put("desktop", t.desktop)
             arr.put(o)
         }
         val root = JSONObject()

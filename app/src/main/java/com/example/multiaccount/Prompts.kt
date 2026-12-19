@@ -2,21 +2,35 @@ package com.example.multiaccount
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
+import android.text.format.DateFormat
+import android.view.View
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.DateTimePrompt
 import java.io.File
+import java.util.Calendar
+import java.util.GregorianCalendar
+import java.util.Locale
 
 /**
- * 网页的 alert / confirm / prompt、下拉选择框、文件选择、离开页面确认。
+ * 网页的 alert / confirm / prompt、下拉选择框、文件选择、离开页面确认、
+ * 日期时间选择、颜色选择、HTTP 认证（用户名密码）、POST 重新提交确认。
  * 全部由网页触发，弹出系统对话框；没有后台工作。每个提示只回答一次。
  */
 class Prompts(private val activity: Activity) {
@@ -174,6 +188,178 @@ class Prompts(private val activity: Activity) {
                 return result
             }
 
+            override fun onRepostConfirmPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                AlertDialog.Builder(activity)
+                    .setTitle("重新提交表单？")
+                    .setMessage("刷新或返回这个页面会再次发送你之前提交的数据（比如再次下单、再次发帖）。")
+                    .setPositiveButton("重新提交") { _, _ -> reply.send { prompt.confirm(AllowOrDeny.ALLOW) } }
+                    .setNegativeButton("取消") { _, _ -> reply.send { prompt.confirm(AllowOrDeny.DENY) } }
+                    .setOnCancelListener { reply.send { prompt.confirm(AllowOrDeny.DENY) } }
+                    .show()
+                return result
+            }
+
+            override fun onAuthPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                val opts = prompt.authOptions
+                val onlyPassword =
+                    (opts.flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+                val user = EditText(activity).apply {
+                    hint = "用户名"
+                    inputType = InputType.TYPE_CLASS_TEXT
+                    setText(opts.username ?: "")
+                }
+                val pass = EditText(activity).apply {
+                    hint = "密码"
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    setText(opts.password ?: "")
+                }
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(10), dp(20), 0)
+                    if (!onlyPassword) addView(user)
+                    addView(pass)
+                }
+                val unencrypted =
+                    opts.level == GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Level.NONE
+                val message = listOfNotNull(
+                    prompt.message?.takeIf { it.isNotBlank() },
+                    if (unencrypted) "注意：这个连接没有加密，用户名和密码可能被他人看到。" else null
+                ).joinToString("\n\n")
+                val builder = AlertDialog.Builder(activity)
+                    .setTitle(titleOf(prompt, fallbackTitle()))
+                    .setView(box)
+                    .setPositiveButton("登录") { _, _ ->
+                        reply.send {
+                            if (onlyPassword) prompt.confirm(pass.text.toString())
+                            else prompt.confirm(user.text.toString(), pass.text.toString())
+                        }
+                    }
+                    .setNegativeButton("取消") { _, _ -> reply.send { prompt.dismiss() } }
+                    .setOnCancelListener { reply.send { prompt.dismiss() } }
+                if (message.isNotEmpty()) builder.setMessage(message)
+                builder.show()
+                return result
+            }
+
+            override fun onColorPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                var picked = normalizeColor(prompt.defaultValue) ?: "#000000"
+                val preview = View(activity).apply { setBackgroundColor(Color.parseColor(picked)) }
+                val hex = EditText(activity).apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    setText(picked)
+                    setSelection(text.length)
+                }
+                hex.addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        val c = normalizeColor(s?.toString()) ?: return
+                        picked = c
+                        preview.setBackgroundColor(Color.parseColor(c))
+                    }
+                })
+                val swatches = prompt.predefinedValues
+                    ?.mapNotNull { normalizeColor(it) }
+                    ?.distinct()
+                    ?.take(16)
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: COLOR_CHOICES
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(10), dp(20), 0)
+                }
+                box.addView(preview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)))
+                for (rowColors in swatches.chunked(8)) {
+                    val line = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                    for (c in rowColors) {
+                        line.addView(
+                            swatch(c) {
+                                hex.setText(c)
+                                hex.setSelection(hex.text.length)
+                            },
+                            LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                                setMargins(dp(2), dp(6), dp(2), 0)
+                            }
+                        )
+                    }
+                    box.addView(line)
+                }
+                box.addView(hex)
+                AlertDialog.Builder(activity)
+                    .setTitle(titleOf(prompt, "选择颜色"))
+                    .setView(box)
+                    .setPositiveButton("确定") { _, _ -> reply.send { prompt.confirm(picked) } }
+                    .setNegativeButton("取消") { _, _ -> reply.send { prompt.dismiss() } }
+                    .setOnCancelListener { reply.send { prompt.dismiss() } }
+                    .show()
+                return result
+            }
+
+            override fun onDateTimePrompt(
+                session: GeckoSession,
+                prompt: DateTimePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                val cal = initialCalendar(prompt.defaultValue)
+                val y = cal.get(Calendar.YEAR)
+                val m0 = cal.get(Calendar.MONTH)
+                val d = cal.get(Calendar.DAY_OF_MONTH)
+                val h = cal.get(Calendar.HOUR_OF_DAY)
+                val mi = cal.get(Calendar.MINUTE)
+                val cancel = { reply.send { prompt.dismiss() } }
+                when (prompt.type) {
+                    DateTimePrompt.Type.TIME ->
+                        pickTime(h, mi, { hh, mm ->
+                            reply.send { prompt.confirm(String.format(Locale.US, "%02d:%02d", hh, mm)) }
+                        }, cancel)
+                    DateTimePrompt.Type.DATETIME_LOCAL ->
+                        pickDate(prompt, y, m0, d, { yy, mm, dd ->
+                            pickTime(h, mi, { hh, mn ->
+                                reply.send {
+                                    prompt.confirm(
+                                        String.format(Locale.US, "%04d-%02d-%02dT%02d:%02d", yy, mm + 1, dd, hh, mn)
+                                    )
+                                }
+                            }, cancel)
+                        }, cancel)
+                    DateTimePrompt.Type.MONTH ->
+                        pickDate(prompt, y, m0, d, { yy, mm, _ ->
+                            reply.send { prompt.confirm(String.format(Locale.US, "%04d-%02d", yy, mm + 1)) }
+                        }, cancel)
+                    DateTimePrompt.Type.WEEK ->
+                        pickDate(prompt, y, m0, d, { yy, mm, dd ->
+                            reply.send { prompt.confirm(weekValue(yy, mm, dd)) }
+                        }, cancel)
+                    else ->
+                        pickDate(prompt, y, m0, d, { yy, mm, dd ->
+                            reply.send {
+                                prompt.confirm(String.format(Locale.US, "%04d-%02d-%02d", yy, mm + 1, dd))
+                            }
+                        }, cancel)
+                }
+                return result
+            }
+
             override fun onFilePrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.FilePrompt
@@ -205,6 +391,101 @@ class Prompts(private val activity: Activity) {
                 return result
             }
         }
+
+    private fun dp(value: Int) = Ui.dp(activity, value)
+
+    private fun swatch(color: String, onClick: () -> Unit): View = View(activity).apply {
+        background = GradientDrawable().apply {
+            setColor(Color.parseColor(color))
+            cornerRadius = dp(6).toFloat()
+            setStroke(dp(1), Color.rgb(190, 195, 202))
+        }
+        setOnClickListener { onClick() }
+    }
+
+    /** 只认 #rrggbb（可以不带 #），统一成小写的 #rrggbb；不合格返回 null。 */
+    private fun normalizeColor(text: String?): String? {
+        val t = text?.trim() ?: return null
+        return if (Regex("#?[0-9a-fA-F]{6}").matches(t)) "#" + t.removePrefix("#").lowercase() else null
+    }
+
+    /** 从网页给的默认值（日期 / 月 / 周 / 时间 / 日期时间）里读出初始日期和时间，读不出来就用现在。 */
+    private fun initialCalendar(value: String?): Calendar {
+        val cal = GregorianCalendar()
+        val v = value?.trim() ?: return cal
+        try {
+            Regex("(\\d{4,})-(\\d{2})-(\\d{2})").find(v)?.let {
+                cal.set(it.groupValues[1].toInt(), it.groupValues[2].toInt() - 1, it.groupValues[3].toInt())
+            }
+            Regex("(\\d{2}):(\\d{2})").find(v)?.let {
+                cal.set(Calendar.HOUR_OF_DAY, it.groupValues[1].toInt())
+                cal.set(Calendar.MINUTE, it.groupValues[2].toInt())
+            }
+            Regex("^(\\d{4,})-(\\d{2})$").find(v)?.let {
+                cal.set(it.groupValues[1].toInt(), it.groupValues[2].toInt() - 1, 1)
+            }
+            Regex("^(\\d{4,})-W(\\d{2})$").find(v)?.let {
+                cal.setWeekDate(it.groupValues[1].toInt(), it.groupValues[2].toInt(), Calendar.MONDAY)
+            }
+        } catch (e: Exception) {
+            // 默认值读不出来就用现在
+        }
+        return cal
+    }
+
+    private fun dateMillis(text: String?): Long? {
+        val m = Regex("(\\d{4,})-(\\d{2})-(\\d{2})").find(text ?: return null) ?: return null
+        return try {
+            GregorianCalendar(m.groupValues[1].toInt(), m.groupValues[2].toInt() - 1, m.groupValues[3].toInt())
+                .timeInMillis
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** 周的格式是 yyyy-Www（ISO 周：周一开始，第一周至少 4 天）。 */
+    private fun weekValue(y: Int, m0: Int, d: Int): String {
+        val c = GregorianCalendar(y, m0, d)
+        c.firstDayOfWeek = Calendar.MONDAY
+        c.minimalDaysInFirstWeek = 4
+        return String.format(Locale.US, "%04d-W%02d", c.weekYear, c.get(Calendar.WEEK_OF_YEAR))
+    }
+
+    /** 选日期。点“确定”走 onPicked，其他方式关掉走 onCancel；两者只会有一个被调用。 */
+    private fun pickDate(
+        prompt: DateTimePrompt,
+        y: Int,
+        m0: Int,
+        d: Int,
+        onPicked: (Int, Int, Int) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        var done = false
+        val dialog = DatePickerDialog(activity, { _, yy, mm, dd ->
+            done = true
+            onPicked(yy, mm, dd)
+        }, y, m0, d)
+        if (prompt.type == DateTimePrompt.Type.DATE || prompt.type == DateTimePrompt.Type.DATETIME_LOCAL) {
+            try {
+                dateMillis(prompt.minValue)?.let { dialog.datePicker.minDate = it }
+                dateMillis(prompt.maxValue)?.let { dialog.datePicker.maxDate = it }
+            } catch (e: Exception) {
+                // 范围不合法就不限制，网页自己会校验
+            }
+        }
+        dialog.setOnDismissListener { if (!done) onCancel() }
+        dialog.show()
+    }
+
+    private fun pickTime(h: Int, mi: Int, onPicked: (Int, Int) -> Unit, onCancel: () -> Unit) {
+        var done = false
+        val dialog = TimePickerDialog(activity, { _, hh, mm ->
+            done = true
+            onPicked(hh, mm)
+        }, h, mi, DateFormat.is24HourFormat(activity))
+        dialog.setOnDismissListener { if (!done) onCancel() }
+        dialog.show()
+    }
 
     /** 下拉框的选项展开成一层列表：分组标题拼在前面，分隔线和不可选项不显示。 */
     private fun flatten(
@@ -295,5 +576,9 @@ class Prompts(private val activity: Activity) {
     companion object {
         const val REQ_FILE = 4711
         private const val UPLOAD_DIR = "uploads"
+        private val COLOR_CHOICES = listOf(
+            "#000000", "#ffffff", "#808080", "#c0c0c0", "#ff0000", "#ff8000", "#ffff00", "#80ff00",
+            "#00ff00", "#00ff80", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff0080"
+        )
     }
 }

@@ -1,10 +1,12 @@
 package com.example.multiaccount
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -20,10 +22,12 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Choreographer
@@ -35,12 +39,14 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.Toast
 import android.widget.ProgressBar
@@ -95,6 +101,26 @@ class BrowserActivity : Activity() {
     private lateinit var switcherTitle: TextView
     private lateinit var switcherList: LinearLayout
 
+    // 页内查找条、地址栏联想、书签 / 历史页（都由用户操作触发，没有后台工作）
+    private lateinit var findBar: LinearLayout
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
+    private lateinit var suggestBox: LinearLayout
+    private val suggestRows = ArrayList<SuggestRow>()
+    private lateinit var listPage: View
+    private lateinit var listTitle: TextView
+    private lateinit var listClear: TextView
+    private lateinit var listEmpty: TextView
+    private lateinit var listAdapter: PageListAdapter
+    private val listRows = ArrayList<ListRow>()
+    private var listMode = LIST_NONE
+    private var listEnvId: String? = null
+    private lateinit var bookmarkStore: BookmarkStore
+    private val bookmarks = ArrayList<Bookmark>()
+    private lateinit var history: History
+    /** 下载通知的编号（每个下载一个），只在主线程里递增。 */
+    private var notifySeq = 1000
+
     // 平板布局（屏幕宽度 >= TABLET_DP）：顶部标签条 + 单行工具栏，不显示底栏
     private lateinit var rootFrame: FrameLayout
     private lateinit var topBar: LinearLayout
@@ -118,6 +144,10 @@ class BrowserActivity : Activity() {
 
     private class StripTab(val root: View, val label: TextView)
     private class TileViews(val badge: TextView, val label: TextView)
+    private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
+    /** 书签 / 历史页里的一行；ref 是对应的 Bookmark 或 History.Entry。 */
+    private class ListRow(val title: String, val url: String, val ref: Any)
+    private class ListHolder(val root: View, val title: TextView, val url: TextView, val del: View)
 
     private var envs: Map<String, Env> = emptyMap()
     private val tabs = ArrayList<Tab>()
@@ -228,6 +258,7 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             tab.loading = false
             tab.progress = 100
+            if (success) recordHistory(tab)
             if (tab.started) markPainted(tab)
             if (tab === current) finishProgress()
         }
@@ -240,6 +271,9 @@ class BrowserActivity : Activity() {
         prompts = Prompts(this)
         shortcutStore = ShortcutStore(this)
         shortcuts.addAll(shortcutStore.load())
+        bookmarkStore = BookmarkStore(this)
+        bookmarks.addAll(bookmarkStore.load())
+        history = History(this)
 
         setContentView(buildUi())
         Ui.darkSystemBarIcons(window)
@@ -276,6 +310,7 @@ class BrowserActivity : Activity() {
     override fun onStop() {
         current?.session?.setActive(false)
         tabStore.save(tabs, current)
+        history.saveIfDirty()
         super.onStop()
     }
 
@@ -309,8 +344,16 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (listPage.visibility == View.VISIBLE) {
+            closeList()
+            return
+        }
         if (switcher.visibility == View.VISIBLE) {
             closeSwitcher()
+            return
+        }
+        if (findBar.visibility == View.VISIBLE) {
+            closeFind()
             return
         }
         val tab = current
@@ -347,6 +390,7 @@ class BrowserActivity : Activity() {
 
     /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
     private fun selectTab(tab: Tab) {
+        closeFind()
         val prev = current
         if (prev != null && prev !== tab) prev.session?.setActive(false)
         current = tab
@@ -391,7 +435,17 @@ class BrowserActivity : Activity() {
 
     /** 建一个会话并装好各种回调，但不打开。 */
     private fun newSession(tab: Tab): GeckoSession {
-        val settings = GeckoSessionSettings.Builder().contextId(tab.envId).build()
+        val settings = GeckoSessionSettings.Builder()
+            .contextId(tab.envId)
+            .userAgentMode(
+                if (tab.desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (tab.desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            )
+            .build()
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
@@ -415,6 +469,7 @@ class BrowserActivity : Activity() {
         val shown = uri.takeIf { it.isNotBlank() && !it.startsWith("about:") }
         val tab = Tab(TabStore.newId(), opener.envId, shown)
         tab.openerId = opener.id
+        tab.desktop = opener.desktop
         tab.awaitingOpen = true
         val s = newSession(tab)
         tab.session = s
@@ -463,12 +518,26 @@ class BrowserActivity : Activity() {
         try { response.body?.close() } catch (e: Exception) { }
     }
 
+    /** Android 13+ 发通知要权限：第一次下载时问一次，不管答复，下载照常进行。 */
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (BrowserPrefs.notifyAsked(this)) return
+        BrowserPrefs.setNotifyAsked(this)
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+    }
+
     private fun startDownload(response: WebResponse, name: String) {
         val app = applicationContext
+        askNotificationPermissionOnce()
         Toast.makeText(app, "开始下载：$name", Toast.LENGTH_SHORT).show()
+        val noteId = ++notifySeq
+        DownloadNotice.progress(app, noteId, name, -1)
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
-            val ok = Downloads.save(app, response, name)
+            // 进度通知只在百分比变化时更新（最多 100 次），由复制数据的循环触发
+            val ok = Downloads.save(app, response, name) { p -> DownloadNotice.progress(app, noteId, name, p) }
+            DownloadNotice.done(app, noteId, name, ok)
             main.post {
                 Toast.makeText(
                     app,
@@ -538,6 +607,7 @@ class BrowserActivity : Activity() {
         if (ids.isEmpty()) return
         val storage = Gecko.runtime(this).storageController
         for (id in ids) storage.clearDataForSessionContext(id)
+        history.removeEnvs(ids)
     }
 
     /** 新建标签：先选账号。没有账号时直接让用户起名新建。 */
@@ -711,6 +781,7 @@ class BrowserActivity : Activity() {
 
     /** 切换标签 / 没有标签时，把顶栏、页面区、底栏按钮整体对到当前标签。 */
     private fun updateChrome() {
+        closeFind()
         updateTabCount()
         val tab = current
         if (tab == null) {
@@ -878,6 +949,14 @@ class BrowserActivity : Activity() {
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
+        pageFrame.addView(
+            buildFindBar(),
+            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
+        pageFrame.addView(
+            buildSuggestBox(),
+            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
         menuAnchor = View(this)
         pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
@@ -887,6 +966,8 @@ class BrowserActivity : Activity() {
 
         switcher = buildSwitcher()
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
+        listPage = buildListPage()
+        root.addView(listPage, FrameLayout.LayoutParams(MATCH, MATCH))
         return root
     }
 
@@ -944,7 +1025,16 @@ class BrowserActivity : Activity() {
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
+                if (!hasFocus) hideSuggestions()
             }
+            // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    updateSuggestions()
+                }
+            })
         }
         bar.addView(urlInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
 
@@ -1496,6 +1586,7 @@ class BrowserActivity : Activity() {
     private fun goHome(fade: Boolean = false) {
         val tab = current ?: return
         if (tab.url == null && tab.session == null) return
+        closeFind()
         discardSession(tab)
         tab.url = null
         tab.title = null
@@ -1556,6 +1647,7 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         val text = urlInput.text.toString().trim()
         if (text.isEmpty()) return
+        hideSuggestions()
         load(tab, normalize(text))
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
@@ -1651,11 +1743,24 @@ class BrowserActivity : Activity() {
     /** 菜单：锚定在三个点按钮上的下拉菜单（平板在右上角向下展开，手机在底栏向上展开）。 */
     private fun showBrowserMenu(anchor: View) {
         val popup = PopupMenu(this, anchor, Gravity.END)
+        val tab = current
         popup.menu.add(0, MENU_REFRESH, 0, "刷新")
-        popup.menu.add(0, MENU_SETTINGS, 1, "设置")
+        if (tab != null && tab.url != null) {
+            popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
+            popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
+            popup.menu.add(0, MENU_BOOKMARK, 3, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
+        }
+        popup.menu.add(0, MENU_BOOKMARKS, 4, "书签")
+        popup.menu.add(0, MENU_HISTORY, 5, "历史记录")
+        popup.menu.add(0, MENU_SETTINGS, 6, "设置")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_REFRESH -> current?.session?.reload()
+                MENU_DESKTOP -> toggleDesktop()
+                MENU_FIND -> openFind()
+                MENU_BOOKMARK -> toggleBookmark()
+                MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
+                MENU_HISTORY -> showList(LIST_HISTORY)
                 MENU_SETTINGS -> {
                     needEnvRefresh = true
                     startActivity(Intent(this, SettingsActivity::class.java))
@@ -1664,6 +1769,422 @@ class BrowserActivity : Activity() {
             true
         }
         popup.show()
+    }
+
+    // ───────────────────────── 桌面版 / 手机版网站 ─────────────────────────
+
+    /** 改这个会话的设置（只影响这一个标签的会话），下次加载生效。 */
+    private fun applyDesktop(s: GeckoSession, desktop: Boolean) {
+        s.settings.setUserAgentMode(
+            if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        )
+        s.settings.setViewportMode(
+            if (desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        )
+    }
+
+    /** 菜单里点“切换到桌面版 / 手机版网站”：改当前标签的设置并刷新一次。 */
+    private fun toggleDesktop() {
+        val tab = current ?: return
+        tab.desktop = !tab.desktop
+        val s = tab.session
+        if (s != null) {
+            applyDesktop(s, tab.desktop)
+            if (tab.url != null) s.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            this,
+            if (tab.desktop) "已切换到桌面版网站" else "已切换到手机版网站",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // ───────────────────────── 页内查找 ─────────────────────────
+
+    private fun buildFindBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(4), dp(4))
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+            isClickable = true // 吞掉触摸，免得点穿到下面的网页
+        }
+        findBar = bar
+        findInput = EditText(this).apply {
+            hint = "在页面中查找"
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setSingleLine(true)
+            textSize = 14f
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            setPadding(dp(14), 0, dp(14), 0)
+            background = rounded(FIELD, 18)
+            // 只在按键盘上的“搜索”时查找，输入过程中不查
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    runFind(false)
+                    true
+                } else false
+            }
+        }
+        bar.addView(findInput, LinearLayout.LayoutParams(0, dp(36), 1f))
+        findCount = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER
+            minWidth = dp(48)
+        }
+        bar.addView(findCount, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+        // 用“后退”箭头转一下当上 / 下箭头，不新增图标
+        val prev = iconButton(Icon.Kind.BACK, "上一个") { runFind(true) }.apply { rotation = 90f }
+        val next = iconButton(Icon.Kind.BACK, "下一个") { runFind(false) }.apply { rotation = -90f }
+        val close = iconButton(Icon.Kind.CLOSE, "关闭查找") { closeFind() }
+        for (b in listOf<View>(prev, next, close)) bar.addView(b, LinearLayout.LayoutParams(dp(40), dp(40)))
+        return bar
+    }
+
+    private fun openFind() {
+        val s = current?.session ?: return
+        findBar.visibility = View.VISIBLE
+        findCount.text = ""
+        try {
+            s.finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+        } catch (e: Exception) {
+            // 高亮不可用就只定位到当前匹配
+        }
+        findInput.requestFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(findInput, 0)
+    }
+
+    /** 查找一次：由键盘“搜索”键或上 / 下箭头触发。 */
+    private fun runFind(backwards: Boolean) {
+        val s = current?.session ?: return
+        val q = findInput.text.toString()
+        if (q.isEmpty()) {
+            findCount.text = ""
+            try { s.finder.clear() } catch (e: Exception) { }
+            return
+        }
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else GeckoSession.FINDER_FIND_FORWARD
+        try {
+            s.finder.find(q, flags).accept(
+                GeckoResult.Consumer<GeckoSession.FinderResult> { r ->
+                    if (r != null && findBar.visibility == View.VISIBLE) {
+                        findCount.text = when {
+                            !r.found -> "无结果"
+                            r.total > 0 -> "${r.current}/${r.total}"
+                            else -> "已找到"
+                        }
+                    }
+                },
+                GeckoResult.Consumer<Throwable> { }
+            )
+        } catch (e: Exception) {
+            // 查找不可用就算了
+        }
+    }
+
+    private fun closeFind() {
+        if (!::findBar.isInitialized || findBar.visibility != View.VISIBLE) return
+        findBar.visibility = View.GONE
+        try { current?.session?.finder?.clear() } catch (e: Exception) { }
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(findInput.windowToken, 0)
+        findInput.clearFocus()
+    }
+
+    // ───────────────────────── 书签 / 历史 / 地址栏联想 ─────────────────────────
+
+    private fun recordHistory(tab: Tab) {
+        val u = tab.url ?: return
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return
+        history.record(tab.envId, u, tab.title)
+    }
+
+    private fun toggleBookmark() {
+        val tab = current ?: return
+        val url = tab.url ?: return
+        val i = bookmarks.indexOfFirst { it.url == url }
+        if (i >= 0) {
+            bookmarks.removeAt(i)
+            Toast.makeText(this, "已移除书签", Toast.LENGTH_SHORT).show()
+        } else {
+            val title = tab.title?.takeIf { it.isNotBlank() } ?: hostOf(url)
+            bookmarks.add(0, Bookmark(title, url))
+            Toast.makeText(this, "已添加书签", Toast.LENGTH_SHORT).show()
+        }
+        bookmarkStore.save(bookmarks)
+    }
+
+    private fun buildSuggestBox(): View {
+        suggestBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+        }
+        // 固定 SUGGEST_MAX 行，之后只改文字和显示 / 隐藏，不新建视图
+        for (i in 0 until SUGGEST_MAX) {
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                background = ripple()
+                visibility = View.GONE
+                setOnClickListener { v -> (v.tag as? String)?.let { pickSuggestion(it) } }
+            }
+            val title = TextView(this).apply {
+                textSize = 14f
+                setTextColor(INK)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val url = TextView(this).apply {
+                textSize = 12f
+                setTextColor(MUTED)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            root.addView(title)
+            root.addView(url)
+            suggestBox.addView(root, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            suggestRows.add(SuggestRow(root, title, url))
+        }
+        return suggestBox
+    }
+
+    /** 用户在地址栏输入时：书签在前、当前账号的历史在后，标题或网址包含输入的文字，最多 SUGGEST_MAX 条。 */
+    private fun updateSuggestions() {
+        if (!::suggestBox.isInitialized) return
+        val tab = current
+        val q = urlInput.text.toString().trim()
+        if (tab == null || q.isEmpty() || !urlInput.hasFocus()) {
+            hideSuggestions()
+            return
+        }
+        var n = 0
+        fun add(title: String, url: String) {
+            if (n >= SUGGEST_MAX) return
+            for (i in 0 until n) if (suggestRows[i].root.tag == url) return
+            if (!url.contains(q, true) && !title.contains(q, true)) return
+            val row = suggestRows[n]
+            n++
+            row.title.text = title.ifBlank { hostOf(url) }
+            row.url.text = url
+            row.root.tag = url
+            row.root.visibility = View.VISIBLE
+        }
+        for (b in bookmarks) add(b.title, b.url)
+        for (e in history.all()) {
+            if (n >= SUGGEST_MAX) break
+            if (e.envId == tab.envId) add(e.title, e.url)
+        }
+        for (i in n until SUGGEST_MAX) suggestRows[i].root.visibility = View.GONE
+        suggestBox.visibility = if (n > 0) View.VISIBLE else View.GONE
+    }
+
+    private fun hideSuggestions() {
+        if (::suggestBox.isInitialized && suggestBox.visibility != View.GONE) {
+            suggestBox.visibility = View.GONE
+        }
+    }
+
+    private fun pickSuggestion(url: String) {
+        val tab = current ?: return
+        hideSuggestions()
+        load(tab, url)
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
+        releaseUrlFocus()
+    }
+
+    /** 书签 / 历史共用的全屏列表页。ListView 只给看得见的行绑定数据。 */
+    private inner class PageListAdapter : BaseAdapter() {
+        override fun getCount(): Int = listRows.size
+        override fun getItem(position: Int): Any = listRows[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val holder = (convertView?.tag as? ListHolder) ?: buildListRow().also { it.root.tag = it }
+            val row = listRows[position]
+            holder.title.text = row.title
+            holder.url.text = row.url
+            holder.del.setOnClickListener { deleteListRow(row) }
+            return holder.root
+        }
+    }
+
+    private fun buildListRow(): ListHolder {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(4), dp(8))
+        }
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val title = TextView(this).apply {
+            textSize = 15f
+            setTextColor(INK)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val url = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        info.addView(title)
+        info.addView(url)
+        root.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val del = iconButton(Icon.Kind.CLOSE, "删除") {}
+        root.addView(del, LinearLayout.LayoutParams(dp(44), dp(44)))
+        return ListHolder(root, title, url, del)
+    }
+
+    private fun buildListPage(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            visibility = View.GONE
+            isClickable = true // 吞掉触摸，免得点穿到下面的网页
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setBackgroundColor(Color.WHITE)
+        }
+        header.addView(
+            iconButton(Icon.Kind.BACK, "返回") { closeList() },
+            LinearLayout.LayoutParams(dp(48), dp(48))
+        )
+        listTitle = TextView(this).apply {
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+            setPadding(dp(8), 0, 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        header.addView(listTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        listClear = TextView(this).apply {
+            text = "清空"
+            textSize = 15f
+            setTextColor(BLUE)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), 0, dp(16), 0)
+            background = ripple()
+            setOnClickListener { confirmClearHistory() }
+        }
+        header.addView(listClear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
+        box.addView(header, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(View(this).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(MATCH, dp(1)))
+
+        val frame = FrameLayout(this)
+        listAdapter = PageListAdapter()
+        val list = ListView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            adapter = listAdapter
+            divider = ColorDrawable(DIVIDER)
+            dividerHeight = dp(1)
+            setOnItemClickListener { _, _, position, _ ->
+                listRows.getOrNull(position)?.let { openFromList(it) }
+            }
+        }
+        listEmpty = TextView(this).apply {
+            textSize = 14f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(listEmpty, FrameLayout.LayoutParams(MATCH, MATCH))
+        box.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        return box
+    }
+
+    private fun showList(mode: Int) {
+        val tab = current
+        if (mode == LIST_HISTORY && tab == null) {
+            Toast.makeText(this, "先新建标签", Toast.LENGTH_SHORT).show()
+            return
+        }
+        listMode = mode
+        listEnvId = tab?.envId
+        listRows.clear()
+        if (mode == LIST_BOOKMARKS) {
+            for (b in bookmarks) listRows.add(ListRow(b.title.ifBlank { hostOf(b.url) }, b.url, b))
+        } else {
+            for (e in history.all()) {
+                if (e.envId == listEnvId) listRows.add(ListRow(e.title.ifBlank { hostOf(e.url) }, e.url, e))
+            }
+        }
+        refreshListHeader()
+        listAdapter.notifyDataSetChanged()
+        listPage.visibility = View.VISIBLE
+    }
+
+    private fun refreshListHeader() {
+        if (listMode == LIST_BOOKMARKS) {
+            listTitle.text = "书签 · ${listRows.size}"
+            listClear.visibility = View.GONE
+            listEmpty.text = "还没有书签，在网页的菜单里选“添加书签”"
+        } else {
+            val name = listEnvId?.let { envs[it]?.name } ?: ""
+            listTitle.text = "历史记录 · $name"
+            listClear.visibility = if (listRows.isEmpty()) View.GONE else View.VISIBLE
+            listEmpty.text = "这个账号还没有历史记录"
+        }
+        listEmpty.visibility = if (listRows.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun closeList() {
+        listPage.visibility = View.GONE
+        listMode = LIST_NONE
+        listRows.clear()
+        listAdapter.notifyDataSetChanged()
+    }
+
+    private fun openFromList(row: ListRow) {
+        val tab = current
+        if (tab == null) {
+            Toast.makeText(this, "先新建标签", Toast.LENGTH_SHORT).show()
+            return
+        }
+        closeList()
+        load(tab, row.url)
+    }
+
+    private fun deleteListRow(row: ListRow) {
+        val ref = row.ref
+        if (ref is Bookmark) {
+            bookmarks.remove(ref)
+            bookmarkStore.save(bookmarks)
+        } else if (ref is History.Entry) {
+            history.remove(ref)
+        }
+        listRows.remove(row)
+        refreshListHeader()
+        listAdapter.notifyDataSetChanged()
+    }
+
+    private fun confirmClearHistory() {
+        val envId = listEnvId ?: return
+        AlertDialog.Builder(this)
+            .setTitle("清空历史记录")
+            .setMessage("清空这个账号的全部历史记录？")
+            .setPositiveButton("清空") { _, _ ->
+                history.clear(envId)
+                listRows.clear()
+                refreshListHeader()
+                listAdapter.notifyDataSetChanged()
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun iconButton(kind: Icon.Kind, description: String, onClick: () -> Unit) =
@@ -1716,6 +2237,17 @@ class BrowserActivity : Activity() {
         private const val TABLET_DP = 600
         private const val MENU_REFRESH = 1
         private const val MENU_SETTINGS = 2
+        private const val MENU_DESKTOP = 3
+        private const val MENU_FIND = 4
+        private const val MENU_BOOKMARK = 5
+        private const val MENU_BOOKMARKS = 6
+        private const val MENU_HISTORY = 7
+        private const val LIST_NONE = 0
+        private const val LIST_BOOKMARKS = 1
+        private const val LIST_HISTORY = 2
+        /** 地址栏联想最多显示几条。 */
+        private const val SUGGEST_MAX = 6
+        private const val REQ_NOTIFY = 4712
         private const val STRIP_H = 40
         private const val TAB_W = 176
         private const val TILE_DP = 50

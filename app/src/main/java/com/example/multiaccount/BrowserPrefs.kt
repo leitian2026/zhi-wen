@@ -7,6 +7,7 @@ object BrowserPrefs {
     private const val FILE = "browser_settings"
     private const val KEY_SEARCH = "search_engine"
     private const val KEY_HOME = "open_home"
+    private const val KEY_NOTIFY_ASKED = "notify_asked"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -24,6 +25,16 @@ object BrowserPrefs {
     fun setOpenHome(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_HOME, value).apply()
+    }
+
+    /** 通知权限只在第一次下载时问一次，用户拒绝后不再反复弹。 */
+    fun notifyAsked(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_NOTIFY_ASKED, false)
+
+    fun setNotifyAsked(context: Context) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_NOTIFY_ASKED, true).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {
