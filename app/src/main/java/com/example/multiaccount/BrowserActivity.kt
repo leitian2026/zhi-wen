@@ -64,6 +64,8 @@ class BrowserActivity : Activity() {
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
     private lateinit var progressBar: ProgressBar
+    /** 返回时盖在网页上、很快淡出的一层，让后退有个过渡（不拦截触摸）。 */
+    private lateinit var fadeCover: View
     private lateinit var startPage: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
@@ -161,24 +163,24 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             if (url != BLANK) tab.started = true
             tab.loading = true
-            tab.progress = 0
-            if (tab === current) {
-                progressBar.progress = 0
-                progressBar.visibility = View.VISIBLE
-            }
+            tab.progress = PROGRESS_MIN
+            if (tab === current) showProgress(PROGRESS_MIN)
         }
 
         override fun onProgressChange(session: GeckoSession, progress: Int) {
             if (tab.session !== session) return
-            tab.progress = progress
-            if (tab === current) progressBar.progress = progress
+            // 进度只往前走，并且用动画平滑推进
+            val p = maxOf(progress, tab.progress)
+            tab.progress = p
+            if (tab === current) progressBar.setProgress(p, true)
         }
 
         override fun onPageStop(session: GeckoSession, success: Boolean) {
             if (tab.session !== session) return
             tab.loading = false
+            tab.progress = 100
             if (tab.started) markPainted(tab)
-            if (tab === current) progressBar.visibility = View.GONE
+            if (tab === current) finishProgress()
         }
     }
 
@@ -250,10 +252,11 @@ class BrowserActivity : Activity() {
         val tab = current
         val s = tab?.session
         if (tab != null && s != null && tab.canGoBack) {
+            flashCover()
             s.goBack()
         } else if (tab != null && tab.url != null) {
             // 这个标签的第一个页面：返回到它的起始页，不直接退出应用
-            goHome()
+            goHome(fade = true)
         } else {
             super.onBackPressed()
         }
@@ -537,7 +540,7 @@ class BrowserActivity : Activity() {
             geckoView.visibility = View.INVISIBLE
             setBackEnabled(false)
             setForwardEnabled(false)
-            progressBar.visibility = View.GONE
+            hideProgress()
             return
         }
         val env = envs[tab.envId]
@@ -554,15 +557,64 @@ class BrowserActivity : Activity() {
         updateLocation(tab)
         setBackEnabled(tab.canGoBack)
         setForwardEnabled(tab.canGoForward)
-        progressBar.progress = tab.progress
-        progressBar.visibility = if (tab.loading) View.VISIBLE else View.GONE
+        if (tab.loading) {
+            progressBar.animate().cancel()
+            progressBar.alpha = 1f
+            progressBar.progress = tab.progress
+            progressBar.visibility = View.VISIBLE
+        } else {
+            hideProgress()
+        }
+    }
+
+    // ───────────────────────── 进度条 / 过渡动画（都是一次性的属性动画，播完就结束） ─────────────────────────
+
+    /** 显示进度条并动画推进到 p。 */
+    private fun showProgress(p: Int) {
+        progressBar.animate().cancel()
+        progressBar.alpha = 1f
+        progressBar.visibility = View.VISIBLE
+        if (progressBar.progress > p) progressBar.setProgress(p, false)
+        progressBar.setProgress(p, true)
+    }
+
+    /** 加载结束：走到 100%，停一下再淡出，不是瞬间消失。 */
+    private fun finishProgress() {
+        if (progressBar.visibility != View.VISIBLE) return
+        progressBar.setProgress(100, true)
+        progressBar.animate().alpha(0f).setStartDelay(200).setDuration(250).withEndAction {
+            progressBar.visibility = View.GONE
+            progressBar.alpha = 1f
+            progressBar.progress = 0
+        }.start()
+    }
+
+    private fun hideProgress() {
+        progressBar.animate().cancel()
+        progressBar.alpha = 1f
+        progressBar.visibility = View.GONE
+    }
+
+    /** 后退时让网页上盖一层淡出的底色，作为过渡。 */
+    private fun flashCover() {
+        fadeCover.animate().cancel()
+        fadeCover.alpha = 0.6f
+        fadeCover.visibility = View.VISIBLE
+        fadeCover.animate().alpha(0f).setDuration(240).withEndAction {
+            fadeCover.visibility = View.GONE
+        }.start()
     }
 
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab) {
         val blank = tab.url == null
         // 没有网址，或者第一个网页还没画出来：显示起始页。有网址时 GeckoView 保持可见（盖在起始页下面），这样才能画出第一帧。
-        startPage.visibility = if (blank || !tab.painted) View.VISIBLE else View.GONE
+        val cover = blank || !tab.painted
+        if (cover) {
+            startPage.animate().cancel()
+            startPage.alpha = 1f
+        }
+        startPage.visibility = if (cover) View.VISIBLE else View.GONE
         geckoView.visibility = if (blank) View.INVISIBLE else View.VISIBLE
         if (!urlInput.hasFocus()) urlInput.setText(tab.url ?: "")
     }
@@ -571,7 +623,12 @@ class BrowserActivity : Activity() {
     private fun markPainted(tab: Tab) {
         if (tab.painted) return
         tab.painted = true
-        if (tab === current) updateLocation(tab)
+        if (tab !== current || startPage.visibility != View.VISIBLE) return
+        // 起始页淡出，露出下面的网页
+        startPage.animate().alpha(0f).setDuration(160).withEndAction {
+            startPage.alpha = 1f
+            if (current === tab && tab.painted && tab.url != null) startPage.visibility = View.GONE
+        }.start()
     }
 
     private fun updateTabCount() {
@@ -623,12 +680,17 @@ class BrowserActivity : Activity() {
             progressTintList = ColorStateList.valueOf(BLUE)
             progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
         }
-        browser.addView(progressBar, LinearLayout.LayoutParams(MATCH, dp(2)))
+        browser.addView(progressBar, LinearLayout.LayoutParams(MATCH, dp(3)))
 
         // 中间：网页 / 起始页 / 没有标签时的提示
         pageFrame = FrameLayout(this).apply { isFocusableInTouchMode = true }
         geckoView = GeckoView(this)
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
+        fadeCover = View(this).apply {
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            visibility = View.GONE
+        }
+        pageFrame.addView(fadeCover, FrameLayout.LayoutParams(MATCH, MATCH))
         startPage = buildStartPage()
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
@@ -1197,7 +1259,7 @@ class BrowserActivity : Activity() {
      * 主页：当前标签回到起始页（账号名 + 搜索框 + 快捷方式）。
      * 关掉这个标签的会话（省内存），网址和标题清空；这个标签的后退历史随之丢失，登录状态在存储里，不受影响。
      */
-    private fun goHome() {
+    private fun goHome(fade: Boolean = false) {
         val tab = current ?: return
         if (tab.url == null && tab.session == null) return
         discardSession(tab)
@@ -1205,6 +1267,11 @@ class BrowserActivity : Activity() {
         tab.title = null
         updateStripLabel(tab)
         updateChrome()
+        if (fade) {
+            // 返回手势：起始页淡入，不是硬切
+            startPage.alpha = 0f
+            startPage.animate().alpha(1f).setDuration(160).start()
+        }
     }
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
@@ -1222,6 +1289,7 @@ class BrowserActivity : Activity() {
         if (tab === current) updateLocation(tab)
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
+        if (tab === current) showProgress(PROGRESS_MIN)
         tab.pendingUri = uri
         val choreographer = Choreographer.getInstance()
         choreographer.postFrameCallback {
@@ -1319,6 +1387,8 @@ class BrowserActivity : Activity() {
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
+        /** 开始加载时进度条的起始进度，让人一眼看到“开始了”。 */
+        private const val PROGRESS_MIN = 8
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 
         private val BLUE = Color.rgb(35, 105, 190)
