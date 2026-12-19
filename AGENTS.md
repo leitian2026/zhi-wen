@@ -5,9 +5,10 @@
 ## 构建方式（重要）
 
 - 不能在本地编译。改动的文件上传到 GitHub，由 `.github/workflows/build.yml` 构建，APK 在 Actions 的 Artifacts 里下载。
-- 构建失败时，用户会把 Actions 日志里第一个报错和下面几行贴回来。先找根因，只修这一处，不要推倒重来。
-- 不使用 gradle wrapper。工作流里直接安装 Gradle 9.4.1（AGP 9.2 要求的最低版本）。
-- 工具链：JDK 17，AGP 9.2.0（内置 Kotlin，不要再加 `org.jetbrains.kotlin.android` 插件），compileSdk 37，minSdk 26，targetSdk 36。
+- 构建失败时，先查看对应 Actions 的完整失败日志，找根因，只修已证实的问题，不要推倒重来。
+- 不使用 gradle wrapper。工作流里直接安装 Gradle 9.6.0（AGP 9.4.1 要求的版本）。
+- 工具链：JDK 17、AGP 9.4.1、Kotlin Gradle Plugin 2.5.0、compileSdk 37.2、minSdk 26、targetSdk 36。
+- AGP 9.4.1 用于满足 GeckoView 162 要求的 Android API 37.2；Kotlin Gradle Plugin 2.5.0 用于读取 GeckoView 传递依赖中的 Kotlin 2.4.x metadata。
 - 依赖只有一个：`org.mozilla.geckoview:geckoview-omni:162.0.20261214154921`，定义在 `app/build.gradle.kts`。升级只改这一行；升级后 GeckoView 的 API 可能变，要对照官方 javadoc 逐个核对用到的方法签名。
 - 只打 arm64-v8a。
 - 工作流只能手动触发（Actions 页面 Run workflow），不会随 push 自动构建。
