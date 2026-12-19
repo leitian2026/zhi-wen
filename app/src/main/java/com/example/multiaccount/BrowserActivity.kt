@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
@@ -18,6 +19,7 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -1085,7 +1087,7 @@ class BrowserActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         item.tag = TileViews(badge, label)
-        item.background = ripple()
+        badge.foreground = tileRipple()
         item.setOnClickListener { current?.let { load(it, sc.url) } }
         item.setOnLongClickListener {
             showShortcutMenu(sc, item)
@@ -1108,7 +1110,7 @@ class BrowserActivity : Activity() {
             background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
         }
         val label = tileLabel().apply { text = "添加" }
-        item.background = ripple()
+        badge.foreground = tileRipple()
         item.addView(badge, LinearLayout.LayoutParams(dp(TILE_DP), dp(TILE_DP)))
         item.addView(label, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1213,14 +1215,27 @@ class BrowserActivity : Activity() {
             tab.painted = false
             tab.started = false
         }
-        val s = tab.session ?: createSession(tab)
-        attach(s)
-        s.loadUri(uri)
-        // 地址栏立刻显示目标网址，进度条照常；连得慢或连不上时，界面也有反应
+        // 先更新界面：地址栏立刻显示目标网址，起始页 / 进度条状态先变
         if (old == null || hostOf(old) != hostOf(uri)) tab.title = null
         tab.url = uri
         updateStripLabel(tab)
         if (tab === current) updateLocation(tab)
+        // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
+        // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
+        tab.pendingUri = uri
+        val choreographer = Choreographer.getInstance()
+        choreographer.postFrameCallback {
+            choreographer.postFrameCallback { startLoad(tab, uri) }
+        }
+    }
+
+    private fun startLoad(tab: Tab, uri: String) {
+        if (!tabs.contains(tab)) return
+        if (tab.pendingUri != uri) return // 期间又发起了新的加载，只认最后一次
+        tab.pendingUri = null
+        val s = tab.session ?: createSession(tab)
+        if (tab === current) attach(s)
+        s.loadUri(uri)
     }
 
     private fun focusUrl() {
@@ -1286,6 +1301,11 @@ class BrowserActivity : Activity() {
     }
 
     private fun dp(value: Int) = Ui.dp(this, value)
+
+    /** 快捷方式图标方块上的按下效果：限制在方块内（圆角和方块一致），不向外扩散。 */
+    private fun tileRipple(): Drawable = RippleDrawable(
+        ColorStateList.valueOf(Color.argb(60, 0, 0, 0)), null, rounded(Color.WHITE, 14)
+    )
 
     private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
         setColor(color)

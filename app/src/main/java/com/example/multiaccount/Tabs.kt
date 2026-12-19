@@ -20,6 +20,8 @@ class Tab(val id: String, val envId: String, var url: String?) {
      * painted 默认 true（其他情况不盖）；started 表示这次加载已经真正开始（不是初始的空白页）。都不保存。
      */
     var painted = true
+    /** 已经决定要加载、但会话还没真正开始加载的网址（点击后先让界面反应，下一帧再创建会话）。不保存。 */
+    var pendingUri: String? = null
     var started = false
     var progress = 0
     /** 网页标题（GeckoView 回调给的），没有时界面显示域名。 */

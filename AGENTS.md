@@ -49,6 +49,7 @@
 
 - 标签切换页的卡片没有网页缩略图，也没有标题：卡片上显示账号名、域名和网址。网页标题（`ContentDelegate.onTitleChange`）目前只在平板标签条里显示，没有标题时显示域名。
 - 点主页回到起始页后，该标签原来的后退历史没有了。
+- `load()` 先更新界面，再把重活（创建会话、`loadUri`，第一次还会启动 Gecko 引擎）推迟到两次一次性 `Choreographer` 帧回调之后（`startLoad`，用 `Tab.pendingUri` 只认最后一次）；点快捷方式 / 回车才能立刻有反应。快捷方式图标的按下效果是图标方块上限定范围的 `RippleDrawable`（`tileRipple`），不是整个格子的无边界水波纹。
 - `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
 - 三个点菜单是 `PopupMenu`，锚定在按钮上；账号选择、快捷方式长按仍是对话框。
 - 平板布局下 `applyLayoutMode` 会设置窗口底色和状态栏 / 导航栏颜色；新版 Android（35+）上状态栏颜色由系统决定，应用只能设窗口底色，实际效果要实机看。
