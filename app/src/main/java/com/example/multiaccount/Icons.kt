@@ -7,11 +7,13 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -70,6 +72,35 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
             Kind.CLOSE -> {
                 canvas.drawLine(6f, 6f, 18f, 18f, stroke)
                 canvas.drawLine(18f, 6f, 6f, 18f, stroke)
+            }
+            Kind.STAR -> {
+                // 五角星轮廓：外圈半径 9、内圈半径 3.9，从正上方开始
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) 9f else 3.9f
+                    val a = Math.PI / 5.0 * i - Math.PI / 2.0
+                    val x = 12f + r * cos(a).toFloat()
+                    val y = 12.8f + r * sin(a).toFloat()
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                canvas.drawPath(path, stroke)
+            }
+            Kind.HISTORY -> {
+                canvas.drawCircle(12f, 12f, 8.5f, stroke)
+                path.moveTo(12f, 7f); path.lineTo(12f, 12f); path.lineTo(15.5f, 14f)
+                canvas.drawPath(path, stroke)
+            }
+            Kind.DOWNLOAD -> {
+                canvas.drawLine(12f, 4f, 12f, 15f, stroke)
+                path.moveTo(7.5f, 10.5f); path.lineTo(12f, 15f); path.lineTo(16.5f, 10.5f)
+                canvas.drawPath(path, stroke)
+                canvas.drawLine(5f, 19.5f, 19f, 19.5f, stroke)
+            }
+            Kind.FILE -> {
+                path.moveTo(7f, 3.5f); path.lineTo(14f, 3.5f); path.lineTo(18f, 7.5f)
+                path.lineTo(18f, 20.5f); path.lineTo(7f, 20.5f); path.close()
+                path.moveTo(14f, 3.5f); path.lineTo(14f, 7.5f); path.lineTo(18f, 7.5f)
+                canvas.drawPath(path, stroke)
             }
         }
         canvas.restore()

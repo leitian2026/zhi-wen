@@ -348,6 +348,7 @@ class BrowserActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyLayoutMode()
+        if (::downloadsPage.isInitialized && downloadsPage.isShowing) downloadsPage.relayout()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -1006,7 +1007,12 @@ class BrowserActivity : Activity() {
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
         listPage = buildListPage()
         root.addView(listPage, FrameLayout.LayoutParams(MATCH, MATCH))
-        downloadsPage = DownloadsPage(this)
+        downloadsPage = DownloadsPage(
+            this,
+            anchor = { pageFrame },
+            onBookmarks = { showList(LIST_BOOKMARKS) },
+            onHistory = { showList(LIST_HISTORY) }
+        )
         root.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
         return root
     }

@@ -175,6 +175,7 @@ class DownloadItem(val id: Long, val name: String, val mime: String) {
     var total = -1L
     /** 保存后的内容地址（Android 10+），点击打开用。 */
     var uri: String? = null
+    /** 开始下载的时间；下载页按它分“刚才 / 今天 / 昨天 / 更早”，结束时不改，保证列表顺序和分组一致。 */
     var time = System.currentTimeMillis()
     /** 用户点了取消；下载线程每读一块数据检查一次。 */
     @Volatile var cancelled = false
@@ -301,7 +302,6 @@ object DownloadCenter {
                 item.cancelled -> item.state = DownloadItem.CANCELED
                 else -> item.state = DownloadItem.FAILED
             }
-            item.time = System.currentTimeMillis()
             persist(app)
             listener?.onItemChanged(item)
         }
