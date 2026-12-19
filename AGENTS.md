@@ -1,0 +1,36 @@
+# AGENTS.md
+
+多账号浏览器（Android）。每个“环境”有独立的 Cookie / 本地存储 / 缓存，用来在同一台手机上同时登录同一网站的多个账号。内核是 GeckoView。
+
+## 构建方式（重要）
+
+- 不能在本地编译。改动的文件上传到 GitHub，由 `.github/workflows/build.yml` 构建，APK 在 Actions 的 Artifacts 里下载。
+- 构建失败时，用户会把 Actions 日志里第一个报错和下面几行贴回来。先找根因，只修这一处，不要推倒重来。
+- 不使用 gradle wrapper。工作流里直接安装 Gradle 9.4.1（AGP 9.2 要求的最低版本）。
+- 工具链：JDK 17，AGP 9.2.0（内置 Kotlin，不要再加 `org.jetbrains.kotlin.android` 插件），compileSdk 37，minSdk 26，targetSdk 36。
+- 依赖只有一个：`org.mozilla.geckoview:geckoview-omni:162.0.20261214154921`，定义在 `app/build.gradle.kts`。升级只改这一行；升级后 GeckoView 的 API 可能变，要对照官方 javadoc 逐个核对用到的方法签名。
+- 只打 arm64-v8a。
+- 签名用仓库里固定的 `app/multiaccount.keystore`（个人侧载用，密码写在 `app/build.gradle.kts`），保证新 APK 能覆盖安装、不丢环境数据。不要换掉这个文件。
+
+## 代码结构（包名 `com.example.multiaccount`，路径 `app/src/main/java/com/example/multiaccount/`）
+
+- `MainActivity.kt`：环境列表，新建 / 重命名 / 删除。
+- `BrowserActivity.kt`：打开某个环境，地址栏、前进后退、刷新。会话的 `contextId` = 环境 id，这是存储隔离的唯一依据。
+- `EnvStore.kt`：环境列表存储（SharedPreferences 里一个 JSON）。
+- `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）。
+- `Ui.kt`：边到边适配、dp 换算。
+
+## 约束
+
+- 界面全部用代码创建，只依赖 Android 框架控件，不引入 androidx / Material，减少版本冲突。
+- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。
+- 删除环境必须先 `session.close()` 再调用 `clearDataForSessionContext`（官方文档要求），目前由 `BrowserActivity.onDestroy` 关闭会话。
+- 改动范围最小，不顺手重构。
+- 用到的 GeckoView API 都已对照官方 javadoc 核对过：`GeckoSessionSettings.Builder.contextId`、`StorageController.clearDataForSessionContext`、`GeckoSession.NavigationDelegate` 的 `onLocationChange(session, url, perms, hasUserGesture)` / `onCanGoBack` / `onCanGoForward` / `onNewSession`、`GeckoSession.ProgressDelegate` 的三个回调。
+
+## 已知限制（第一版）
+
+- 没有多标签；`target="_blank"` 和 `window.open` 会在当前页面打开，依赖 `window.opener` 的弹窗登录（部分第三方登录）可能不工作。
+- 没有 PermissionDelegate / PromptDelegate：网站申请摄像头、麦克风、定位会被忽略；JS 的 alert/confirm 和文件选择框不会弹出。
+- 没有下载处理。
+- 不做指纹伪造和代理。
