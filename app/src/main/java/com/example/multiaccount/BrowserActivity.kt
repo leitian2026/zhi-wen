@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -23,6 +24,8 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -61,10 +64,34 @@ class BrowserActivity : Activity() {
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
-    private lateinit var tabCountText: TextView
+    private val tabCountTexts = ArrayList<TextView>()
     private lateinit var switcher: View
     private lateinit var switcherTitle: TextView
     private lateinit var switcherList: LinearLayout
+
+    // 平板布局（屏幕宽度 >= TABLET_DP）：顶部标签条 + 单行工具栏，不显示底栏
+    private lateinit var rootFrame: FrameLayout
+    private lateinit var topBar: LinearLayout
+    private lateinit var tabStrip: LinearLayout
+    private lateinit var tabsScroll: HorizontalScrollView
+    private lateinit var tabsRow: LinearLayout
+    private lateinit var tabletBack: ImageView
+    private lateinit var tabletForward: ImageView
+    /** 只在平板布局下显示的工具栏按钮。 */
+    private val tabletOnly = ArrayList<View>()
+    private val tabViews = HashMap<String, StripTab>()
+    /** 标签条的视图只在第一次进入平板布局时才创建。 */
+    private var stripBuilt = false
+    private var tablet = false
+
+    // 起始页快捷方式（所有账号共用一份；点开时用的是当前标签自己的账号会话）
+    private lateinit var shortcutStore: ShortcutStore
+    private lateinit var startSearch: View
+    private lateinit var shortcutGrid: GridLayout
+    private val shortcuts = ArrayList<Shortcut>()
+
+    private class StripTab(val root: View, val label: TextView)
+    private class TileViews(val badge: TextView, val label: TextView)
 
     private var envs: Map<String, Env> = emptyMap()
     private val tabs = ArrayList<Tab>()
@@ -81,20 +108,25 @@ class BrowserActivity : Activity() {
             hasUserGesture: Boolean
         ) {
             if (tab.session !== session) return
-            tab.url = if (url == null || url == BLANK) null else url
+            val old = tab.url
+            val next = if (url == null || url == BLANK) null else url
+            // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调
+            if (old == null || next == null || hostOf(old) != hostOf(next)) tab.title = null
+            tab.url = next
+            updateStripLabel(tab)
             if (tab === current) updateLocation(tab)
         }
 
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
             if (tab.session !== session) return
             tab.canGoBack = canGoBack
-            if (tab === current) setNavEnabled(backButton, canGoBack)
+            if (tab === current) setBackEnabled(canGoBack)
         }
 
         override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
             if (tab.session !== session) return
             tab.canGoForward = canGoForward
-            if (tab === current) setNavEnabled(forwardButton, canGoForward)
+            if (tab === current) setForwardEnabled(canGoForward)
         }
 
         // target="_blank" / window.open：在同一个账号下开新标签。
@@ -102,6 +134,16 @@ class BrowserActivity : Activity() {
         override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
             if (tab === current && tab.session === session) openTab(tab.envId, uri)
             return null
+        }
+    }
+
+    private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
+        override fun onTitleChange(session: GeckoSession, title: String?) {
+            if (tab.session !== session) return
+            val t = title?.takeIf { it.isNotBlank() }
+            if (t == tab.title) return
+            tab.title = t
+            updateStripLabel(tab)
         }
     }
 
@@ -133,6 +175,8 @@ class BrowserActivity : Activity() {
         super.onCreate(savedInstanceState)
         envStore = EnvStore(this)
         tabStore = TabStore(this)
+        shortcutStore = ShortcutStore(this)
+        shortcuts.addAll(shortcutStore.load())
 
         setContentView(buildUi())
         Ui.darkSystemBarIcons(window)
@@ -141,6 +185,7 @@ class BrowserActivity : Activity() {
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
         val first = restoreTabs()
         clearDeletedData()
+        applyLayoutMode()
         val requestedTab = requestedEnvId?.let { id -> tabs.firstOrNull { it.envId == id } }
         when {
             requestedTab != null -> selectTab(requestedTab)
@@ -177,6 +222,12 @@ class BrowserActivity : Activity() {
             t.session = null
         }
         super.onDestroy()
+    }
+
+    /** 旋转 / 折叠屏展开 / 分屏改变宽度时，按宽度在手机布局和平板布局之间切换（只切换显示，不重建界面）。 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLayoutMode()
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
@@ -229,6 +280,9 @@ class BrowserActivity : Activity() {
         } else if (s != null) {
             attach(s)
         }
+        if (prev != null && prev !== tab) styleStripTab(prev)
+        styleStripTab(tab)
+        scrollStripTo(tab)
         updateChrome()
         trimBackground()
     }
@@ -236,6 +290,7 @@ class BrowserActivity : Activity() {
     private fun openTab(envId: String, url: String?) {
         val tab = Tab(TabStore.newId(), envId, url)
         tabs.add(tab)
+        if (stripBuilt) addStripTab(tab)
         switcher.visibility = View.GONE
         selectTab(tab)
     }
@@ -245,6 +300,7 @@ class BrowserActivity : Activity() {
         if (tab === current) current = null
         discardSession(tab)
         tabs.remove(tab)
+        removeStripTab(tab)
         switcherList.removeView(card)
         switcherTitle.text = "标签页 · ${tabs.size}"
         if (tabs.isEmpty()) switcherList.addView(emptyHint())
@@ -256,6 +312,7 @@ class BrowserActivity : Activity() {
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
+        s.setContentDelegate(ContentDel(tab))
         tab.session = s
         s.open(Gecko.runtime(this))
         return s
@@ -301,6 +358,7 @@ class BrowserActivity : Activity() {
             if (t === current) currentGone = true
             discardSession(t)
             tabs.remove(t)
+            removeStripTab(t)
         }
         clearDeletedData()
         if (currentGone) {
@@ -463,8 +521,8 @@ class BrowserActivity : Activity() {
             startPage.visibility = View.GONE
             emptyPage.visibility = View.VISIBLE
             geckoView.visibility = View.INVISIBLE
-            setNavEnabled(backButton, false)
-            setNavEnabled(forwardButton, false)
+            setBackEnabled(false)
+            setForwardEnabled(false)
             progressBar.visibility = View.GONE
             return
         }
@@ -480,8 +538,8 @@ class BrowserActivity : Activity() {
         emptyPage.visibility = View.GONE
         if (urlInput.hasFocus()) releaseUrlFocus()
         updateLocation(tab)
-        setNavEnabled(backButton, tab.canGoBack)
-        setNavEnabled(forwardButton, tab.canGoForward)
+        setBackEnabled(tab.canGoBack)
+        setForwardEnabled(tab.canGoForward)
         progressBar.progress = tab.progress
         progressBar.visibility = if (tab.loading) View.VISIBLE else View.GONE
     }
@@ -496,8 +554,12 @@ class BrowserActivity : Activity() {
 
     private fun updateTabCount() {
         val n = tabs.size
-        tabCountText.text = if (n > 99) "99+" else n.toString()
-        tabCountText.textSize = if (n > 99) 9f else if (n > 9) 11f else 12f
+        val text = if (n > 99) "99+" else n.toString()
+        val size = if (n > 99) 9f else if (n > 9) 11f else 12f
+        for (t in tabCountTexts) {
+            t.text = text
+            t.textSize = size
+        }
     }
 
     private fun bindChip(env: Env) {
@@ -505,6 +567,16 @@ class BrowserActivity : Activity() {
         chip.setTextColor(env.color)
         chip.setCompoundDrawablesWithIntrinsicBounds(Ui.dot(this, env.color, 8), null, null, null)
         chip.background = rounded(Ui.tint(env.color, 0.14f), 18)
+    }
+
+    private fun setBackEnabled(enabled: Boolean) {
+        setNavEnabled(backButton, enabled)
+        setNavEnabled(tabletBack, enabled)
+    }
+
+    private fun setForwardEnabled(enabled: Boolean) {
+        setNavEnabled(forwardButton, enabled)
+        setNavEnabled(tabletForward, enabled)
     }
 
     private fun setNavEnabled(button: View, enabled: Boolean) {
@@ -516,9 +588,11 @@ class BrowserActivity : Activity() {
 
     private fun buildUi(): View {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+        rootFrame = root
         Ui.applyInsets(root)
 
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
@@ -554,6 +628,7 @@ class BrowserActivity : Activity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setBackgroundColor(Color.WHITE)
         }
+        topBar = bar
         // 左侧：当前标签的账号名 + 颜色，同时登录多个账号时一眼看出是哪个
         chip = TextView(this).apply {
             textSize = 13f
@@ -567,6 +642,18 @@ class BrowserActivity : Activity() {
             visibility = View.GONE
         }
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+
+        // 平板：后退 前进 主页（手机上隐藏，手机用底栏）
+        tabletBack = iconButton(Icon.Kind.BACK, "后退") { goBack() }
+        tabletForward = iconButton(Icon.Kind.FORWARD, "前进") { goForward() }
+        setNavEnabled(tabletBack, false)
+        setNavEnabled(tabletForward, false)
+        val home = iconButton(Icon.Kind.HOME, "主页") { goHome() }
+        for (b in listOf(tabletBack, tabletForward, home)) {
+            bar.addView(b, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+            b.visibility = View.GONE
+            tabletOnly.add(b)
+        }
 
         urlInput = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -585,12 +672,22 @@ class BrowserActivity : Activity() {
                     true
                 } else false
             }
-            // 输入网址时收起底栏，让出空间；失去焦点后恢复
+            // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
-                bottomBar.visibility = if (hasFocus) View.GONE else View.VISIBLE
+                bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
             }
         }
         bar.addView(urlInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+
+        // 平板：刷新 标签数 菜单
+        val refresh = iconButton(Icon.Kind.REFRESH, "刷新") { current?.session?.reload() }
+        val count = tabCountButton()
+        val menu = iconButton(Icon.Kind.MORE, "菜单") { showBrowserMenu() }
+        for (v in listOf(refresh, count, menu)) {
+            bar.addView(v, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+            v.visibility = View.GONE
+            tabletOnly.add(v)
+        }
         return bar
     }
 
@@ -620,14 +717,14 @@ class BrowserActivity : Activity() {
         return bottomBar
     }
 
-    /** 标签数量按钮：圆角方框里写数字，点一下进入标签切换页。 */
+    /** 标签数量按钮：圆角方框里写数字，点一下进入标签切换页。手机底栏和平板工具栏各有一个。 */
     private fun tabCountButton(): View {
         val cell = FrameLayout(this).apply {
             contentDescription = "标签页"
             background = ripple()
             setOnClickListener { showSwitcher() }
         }
-        tabCountText = TextView(this).apply {
+        val countText = TextView(this).apply {
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
@@ -638,7 +735,8 @@ class BrowserActivity : Activity() {
                 cornerRadius = dp(6).toFloat()
             }
         }
-        cell.addView(tabCountText, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        tabCountTexts.add(countText)
+        cell.addView(countText, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
         return cell
     }
 
@@ -687,9 +785,7 @@ class BrowserActivity : Activity() {
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(245, 247, 250))
             setPadding(dp(24), 0, dp(24), dp(56))
-            visibility = View.GONE
         }
         startTitle = TextView(this).apply {
             textSize = 26f
@@ -722,21 +818,26 @@ class BrowserActivity : Activity() {
             background = rounded(Color.WHITE, 26).apply { setStroke(dp(1), DIVIDER) }
             setOnClickListener { focusUrl() }
         }
+        startSearch = search
         page.addView(search, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(32) })
 
-        val shortcuts = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        shortcuts.addView(shortcut("AI", "Claude", Color.rgb(204, 120, 92)) {
-            current?.let { load(it, "https://claude.ai") }
-        })
-        page.addView(shortcuts, LinearLayout.LayoutParams(
+        // 快捷方式网格：所有账号共用一份名称 + 网址。点开时加载到当前标签，用的是当前标签自己的账号会话。
+        shortcutGrid = GridLayout(this).apply { columnCount = SHORTCUT_COLUMNS }
+        for (sc in shortcuts) shortcutGrid.addView(shortcutTile(sc), tileParams())
+        shortcutGrid.addView(addShortcutTile(), tileParams())
+        page.addView(shortcutGrid, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(32) })
-        return page
+
+        // 快捷方式多、屏幕矮（横屏）时可以滚动；内容少时 fillViewport 让它仍然居中
+        return ScrollView(this).apply {
+            setBackgroundColor(Color.rgb(245, 247, 250))
+            isFillViewport = true
+            visibility = View.GONE
+            addView(page, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
     }
 
     /** 所有标签都关掉之后显示的页面。 */
@@ -766,29 +867,284 @@ class BrowserActivity : Activity() {
         return page
     }
 
-    private fun shortcut(symbol: String, label: String, color: Int, action: () -> Unit): View {
-        val item = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), 0)
-            setOnClickListener { action() }
+    // ───────────────────────── 平板布局：标签条 ─────────────────────────
+
+    private fun buildTabStrip(): View {
+        tabStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+            setBackgroundColor(STRIP)
+            visibility = View.GONE
         }
-        item.addView(TextView(this).apply {
-            text = symbol
-            textSize = 20f
+        tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM
+        }
+        tabsScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MATCH))
+        }
+        tabStrip.addView(tabsScroll, LinearLayout.LayoutParams(0, MATCH, 1f))
+        tabStrip.addView(
+            iconButton(Icon.Kind.ADD, "新建标签") { newTab() },
+            LinearLayout.LayoutParams(dp(44), dp(STRIP_H))
+        )
+        return tabStrip
+    }
+
+    /** 按屏幕宽度切换手机 / 平板布局。只改显示状态；标签条的视图第一次变宽时才创建。 */
+    private fun applyLayoutMode() {
+        val wide = resources.configuration.screenWidthDp >= TABLET_DP
+        tablet = wide
+        val vis = if (wide) View.VISIBLE else View.GONE
+        tabStrip.visibility = vis
+        for (v in tabletOnly) v.visibility = vis
+        rootFrame.setBackgroundColor(if (wide) STRIP else Color.WHITE)
+        topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
+        bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
+        setViewWidth(startSearch, if (wide) dp(520) else MATCH)
+        setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
+        if (wide) ensureStrip()
+    }
+
+    private fun setViewWidth(v: View, width: Int) {
+        val lp = v.layoutParams
+        if (lp.width != width) {
+            lp.width = width
+            v.layoutParams = lp
+        }
+    }
+
+    private fun ensureStrip() {
+        if (stripBuilt) return
+        stripBuilt = true
+        for (t in tabs) addStripTab(t)
+        current?.let { scrollStripTo(it) }
+    }
+
+    private fun tabLabel(tab: Tab): String =
+        tab.title ?: tab.url?.let { hostOf(it) } ?: "新标签页"
+
+    /** 在标签条末尾加一个标签（只加这一个）。 */
+    private fun addStripTab(tab: Tab) {
+        val color = envs[tab.envId]?.color ?: BLUE
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(2), 0)
+            setOnClickListener { if (tab !== current) selectTab(tab) }
+        }
+        root.addView(View(this).apply { background = Ui.dot(context, color, 8) },
+            LinearLayout.LayoutParams(dp(8), dp(8)))
+        val label = TextView(this).apply {
+            text = tabLabel(tab)
+            textSize = 13f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(4), 0)
+        }
+        root.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val close = ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "关闭标签"
+            background = ripple()
+            setOnClickListener { closeTabFromStrip(tab) }
+        }
+        root.addView(close, LinearLayout.LayoutParams(dp(30), dp(30)))
+        tabsRow.addView(root, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 6)).apply {
+            leftMargin = dp(2)
+        })
+        tabViews[tab.id] = StripTab(root, label)
+        styleStripTab(tab)
+    }
+
+    private fun removeStripTab(tab: Tab) {
+        val c = tabViews.remove(tab.id) ?: return
+        tabsRow.removeView(c.root)
+    }
+
+    /** 只更新这一个标签的文字。 */
+    private fun updateStripLabel(tab: Tab) {
+        val c = tabViews[tab.id] ?: return
+        c.label.text = tabLabel(tab)
+    }
+
+    /** 当前标签：和工具栏同色、上面两个圆角，像连在一起；其他标签：透明。 */
+    private fun styleStripTab(tab: Tab) {
+        val c = tabViews[tab.id] ?: return
+        val active = tab === current
+        c.root.background = if (active) {
+            val r = dp(10).toFloat()
+            GradientDrawable().apply {
+                setColor(TOOLBAR)
+                setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
+            }
+        } else null
+        c.label.setTextColor(if (active) INK else MUTED)
+        c.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+    }
+
+    /** 标签条里这个标签没完全露出来时，滚到能看见。 */
+    private fun scrollStripTo(tab: Tab) {
+        val c = tabViews[tab.id] ?: return
+        tabsScroll.post {
+            val l = c.root.left
+            val r = c.root.right
+            val x = tabsScroll.scrollX
+            val w = tabsScroll.width
+            if (l < x) {
+                tabsScroll.smoothScrollTo(l, 0)
+            } else if (r > x + w) {
+                tabsScroll.smoothScrollTo(r - w, 0)
+            }
+        }
+    }
+
+    /** 标签条上关闭标签：关的是当前标签就立刻切到旁边的标签，没有标签了显示空页面。 */
+    private fun closeTabFromStrip(tab: Tab) {
+        val wasCurrent = tab === current
+        val index = tabs.indexOf(tab)
+        if (wasCurrent) current = null
+        discardSession(tab)
+        tabs.remove(tab)
+        removeStripTab(tab)
+        if (wasCurrent) {
+            val next = tabs.getOrNull(minOf(index, tabs.size - 1))
+            if (next != null) selectTab(next) else updateChrome()
+        } else {
+            updateTabCount()
+        }
+    }
+
+    // ───────────────────────── 起始页快捷方式 ─────────────────────────
+
+    private fun tileParams() = GridLayout.LayoutParams(
+        GridLayout.spec(GridLayout.UNDEFINED),
+        GridLayout.spec(GridLayout.UNDEFINED, 1f)
+    ).apply { width = 0 }
+
+    private fun tileItem(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(2), 0, dp(2), dp(16))
+    }
+
+    private fun tileLabel(): TextView = TextView(this).apply {
+        textSize = 12f
+        gravity = Gravity.CENTER
+        setTextColor(MUTED)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(0, dp(7), 0, 0)
+    }
+
+    private fun shortcutTile(sc: Shortcut): View {
+        val item = tileItem()
+        val badge = TextView(this).apply {
+            textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = rounded(color, 16)
-        }, LinearLayout.LayoutParams(dp(56), dp(56)))
-        item.addView(TextView(this).apply {
-            text = label
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setTextColor(MUTED)
-            setPadding(0, dp(7), 0, 0)
-        })
+        }
+        val label = tileLabel()
+        bindTile(badge, label, sc)
+        item.addView(badge, LinearLayout.LayoutParams(dp(TILE_DP), dp(TILE_DP)))
+        item.addView(label, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        item.tag = TileViews(badge, label)
+        item.setOnClickListener { current?.let { load(it, sc.url) } }
+        item.setOnLongClickListener {
+            showShortcutMenu(sc, item)
+            true
+        }
         return item
+    }
+
+    private fun bindTile(badge: TextView, label: TextView, sc: Shortcut) {
+        badge.text = sc.name.take(1).uppercase()
+        badge.background = rounded(SHORTCUT_COLORS[(sc.name.hashCode() and 0x7fffffff) % SHORTCUT_COLORS.size], 14)
+        label.text = sc.name
+    }
+
+    private fun addShortcutTile(): View {
+        val item = tileItem()
+        val badge = ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.ADD, ICON, dp(24)))
+            scaleType = ImageView.ScaleType.CENTER
+            background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
+        }
+        val label = tileLabel().apply { text = "添加" }
+        item.addView(badge, LinearLayout.LayoutParams(dp(TILE_DP), dp(TILE_DP)))
+        item.addView(label, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        item.setOnClickListener {
+            showShortcutDialog(null) { name, url ->
+                val sc = Shortcut(name, url)
+                shortcuts.add(sc)
+                // 插在“添加”前面，只新增这一块
+                shortcutGrid.addView(shortcutTile(sc), shortcutGrid.childCount - 1, tileParams())
+                shortcutStore.save(shortcuts)
+            }
+        }
+        return item
+    }
+
+    private fun showShortcutMenu(sc: Shortcut, item: View) {
+        AlertDialog.Builder(this)
+            .setTitle(sc.name)
+            .setItems(arrayOf("编辑", "删除")) { _, which ->
+                if (which == 0) {
+                    showShortcutDialog(sc) { name, url ->
+                        sc.name = name
+                        sc.url = url
+                        val h = item.tag as TileViews
+                        bindTile(h.badge, h.label, sc)
+                        shortcutStore.save(shortcuts)
+                    }
+                } else {
+                    shortcuts.remove(sc)
+                    shortcutGrid.removeView(item)
+                    shortcutStore.save(shortcuts)
+                }
+            }.show()
+    }
+
+    /** 添加 / 编辑快捷方式的对话框。网址没写协议时补 https://；名称留空时用域名。 */
+    private fun showShortcutDialog(initial: Shortcut?, onOk: (String, String) -> Unit) {
+        val nameInput = EditText(this).apply {
+            hint = "名称"
+            setSingleLine(true)
+            setText(initial?.name ?: "")
+        }
+        val siteInput = EditText(this).apply {
+            hint = "网址，例如 claude.ai"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setText(initial?.url ?: "")
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+        }
+        box.addView(nameInput, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(siteInput, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        AlertDialog.Builder(this)
+            .setTitle(if (initial == null) "添加快捷方式" else "编辑快捷方式")
+            .setView(box)
+            .setPositiveButton("确定") { _, _ ->
+                val typed = siteInput.text.toString().trim()
+                if (typed.isNotEmpty()) {
+                    val url = if (typed.contains("://")) typed else "https://$typed"
+                    val name = nameInput.text.toString().trim().ifEmpty { hostOf(url) }
+                    onOk(name, url)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     // ───────────────────────── 用户操作 ─────────────────────────
@@ -801,6 +1157,12 @@ class BrowserActivity : Activity() {
     private fun goForward() {
         val tab = current ?: return
         if (tab.canGoForward) tab.session?.goForward()
+    }
+
+    /** 主页：在当前标签里加载设置里选的搜索引擎首页。 */
+    private fun goHome() {
+        val tab = current ?: return
+        load(tab, BrowserPrefs.homeUrl(this))
     }
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
@@ -889,5 +1251,19 @@ class BrowserActivity : Activity() {
         private val ICON = Color.rgb(55, 65, 80)
         private val FIELD = Color.rgb(238, 241, 245)
         private val DIVIDER = Color.rgb(228, 232, 237)
+
+        /** 屏幕宽度达到这个 dp 就用平板布局。 */
+        private const val TABLET_DP = 600
+        private const val STRIP_H = 40
+        private const val TAB_W = 176
+        private const val TILE_DP = 50
+        private const val SHORTCUT_COLUMNS = 5
+        private val STRIP = Color.rgb(222, 224, 228)
+        private val TOOLBAR = Color.rgb(245, 246, 248)
+        private val SHORTCUT_COLORS = intArrayOf(
+            Color.rgb(204, 120, 92), Color.rgb(35, 105, 190), Color.rgb(46, 139, 87),
+            Color.rgb(142, 84, 180), Color.rgb(214, 90, 90), Color.rgb(48, 140, 160),
+            Color.rgb(196, 140, 40), Color.rgb(90, 100, 120)
+        )
     }
 }

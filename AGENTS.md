@@ -23,8 +23,10 @@
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
   - 标签列表只在 `onStop` 写一次（`TabStore`）；启动时恢复，只给当前标签创建会话。
   - `target="_blank"` / `window.open`：在同一账号下开新标签（只响应当前标签），`onNewSession` 返回 null，所以 `window.opener` 不可用。
-  - 平板布局（顶部标签条 + 宽屏工具栏，约 600dp 为界）还没做，是下一步。
-- `Tabs.kt`：`Tab`（标签状态：账号 id、网址、会话、能否后退前进、加载进度、最近使用序号）和 `TabStore`（标签列表的 JSON 持久化）。
+  - **平板布局**：屏幕宽度 `screenWidthDp >= 600`（`TABLET_DP`）时，顶部是标签条（每个标签：账号色圆点 + 标题 + ×，当前标签与工具栏同色，最右 ＋），下面是单行工具栏「账号名 后退 前进 主页 地址栏 刷新 标签数 菜单」，不显示底栏；起始页搜索框和快捷方式限宽 520dp。手机布局不变。手机 / 平板两套控件都在 `buildUi` 里创建，`applyLayoutMode()` 只切换显示（`onCreate` 和 `onConfigurationChanged` 调用，Manifest 已声明 configChanges，不会重建 Activity）。标签条的视图在第一次进入平板布局时才创建（`ensureStrip`），之后随标签增删 / 切换只增删 / 刷新对应的那一项（`addStripTab` / `removeStripTab` / `styleStripTab` / `updateStripLabel`）。标签条上关闭标签用 `closeTabFromStrip`（关当前标签立刻切到旁边的）；切换页里关闭仍用 `closeTab`。主页按钮加载设置里选的搜索引擎首页。
+  - **起始页快捷方式**：5 列网格（`GridLayout`），最后一格是“添加”；点击在当前标签里加载网址，长按编辑 / 删除。列表在 `Shortcuts.kt`，所有账号共用一份，只有名称和网址，不含登录信息；点开时用的是当前标签自己的会话（`contextId`），所以账号之间仍然隔离。没有网站图标（要联网拉取），用名称首字母 + 颜色方块代替。第一次启动写入一组默认快捷方式，用户可改可删。
+- `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
+- `Shortcuts.kt`：`Shortcut`（名称 + 网址）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
 - `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 删除）、默认搜索引擎、新标签的起始页。
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
@@ -35,15 +37,16 @@
 ## 约束
 
 - 界面全部用代码创建，只依赖 Android 框架控件，不引入 androidx / Material，减少版本冲突。
-- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。
+- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。
 - 删除账号必须先 `session.close()` 再调用 `clearDataForSessionContext`（官方文档要求）。设置页只调用 `EnvStore.remove`（记入待清数据）；`BrowserActivity` 在 `onStart`（从设置页回来）和 `onCreate` 里，先关闭该账号所有标签的会话并移除标签，再 `takePendingClear()` 逐个清数据。
 - 改动范围最小，不顺手重构。
 - 用到的 GeckoView API 都已对照官方 javadoc 核对过：`GeckoSessionSettings.Builder.contextId`、`StorageController.clearDataForSessionContext`、`GeckoSession.NavigationDelegate` 的 `onLocationChange(session, url, perms, hasUserGesture)` / `onCanGoBack` / `onCanGoForward` / `onNewSession`、`GeckoSession.ProgressDelegate` 的三个回调。
+- `GeckoSession.ContentDelegate.onTitleChange(session, title)`（`title` 可空）和 `setContentDelegate`：已对照 mozilla-central（164）javadoc 核对，不是 162 的；升级 GeckoView 后若构建报错，以对应版本的 javadoc 为准。
 - 多标签新增用到的 API，已对照 gecko-dev 主干源码核对（不是 162 的 javadoc）：`GeckoView.setSession` / `releaseSession` / `getSession`（源码注释要求已有会话时先 `releaseSession` 再 `setSession`，代码里照做）、`GeckoSession.close` / `setActive` / `open` / `loadUri` / `reload` / `goBack` / `goForward`。升级 GeckoView 后若构建报错，以对应版本的 javadoc 为准。
 
 ## 已知限制
 
-- 标签卡片没有网页缩略图，也没有网页标题：卡片上显示账号名、域名和网址。要显示标题需要 `ContentDelegate.onTitleChange`，用之前先对照 162 的 javadoc。
+- 标签切换页的卡片没有网页缩略图，也没有标题：卡片上显示账号名、域名和网址。网页标题（`ContentDelegate.onTitleChange`）目前只在平板标签条里显示，没有标题时显示域名。
 - `window.open` 的页面拿不到 `window.opener`（`onNewSession` 返回 null），依赖它的弹窗登录（部分第三方登录）可能不工作。
 - 没有 PermissionDelegate / PromptDelegate：网站申请摄像头、麦克风、定位会被忽略；JS 的 alert/confirm 和文件选择框不会弹出。
 - 没有下载处理。

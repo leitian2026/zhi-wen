@@ -16,6 +16,8 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var canGoForward = false
     var loading = false
     var progress = 0
+    /** 网页标题（GeckoView 回调给的），没有时界面显示域名。 */
+    var title: String? = null
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
 }
@@ -38,7 +40,9 @@ class TabStore(context: Context) {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val url = o.optString("url", "")
-                list.add(Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null }))
+                val tab = Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null })
+                tab.title = o.optString("title", "").ifEmpty { null }
+                list.add(tab)
             }
             Saved(list, root.optString("current", "").ifEmpty { null })
         } catch (e: Exception) {
@@ -53,6 +57,7 @@ class TabStore(context: Context) {
             o.put("id", t.id)
             o.put("env", t.envId)
             o.put("url", t.url?.takeUnless { it.startsWith("about:") } ?: "")
+            o.put("title", t.title ?: "")
             arr.put(o)
         }
         val root = JSONObject()
