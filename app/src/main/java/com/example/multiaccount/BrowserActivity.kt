@@ -183,7 +183,7 @@ class BrowserActivity : Activity() {
         session.setProgressDelegate(progressDelegate)
         session.open(Gecko.runtime(this))
         geckoView.setSession(session)
-        session.loadUri(savedUrl ?: BLANK)
+        session.loadUri(savedUrl ?: if (BrowserPrefs.openHome(this)) BrowserPrefs.homeUrl(this) else BLANK)
     }
 
     override fun onStart() {
@@ -235,7 +235,7 @@ class BrowserActivity : Activity() {
     private fun normalize(input: String): String {
         if (input.contains("://") || input.startsWith("about:")) return input
         if (!input.contains(' ') && input.contains('.')) return "https://$input"
-        return "https://www.bing.com/search?q=" + Uri.encode(input)
+        return BrowserPrefs.searchUrl(this, input)
     }
 
     private fun toolButton(label: String, onClick: () -> Unit): Button =
