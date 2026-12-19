@@ -171,7 +171,7 @@ class BrowserActivity : Activity() {
             setTextColor(Color.rgb(35, 35, 35))
             setHintTextColor(Color.rgb(105, 105, 105))
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 12), 0)
             background = rounded(Color.WHITE, 28)
             setOnEditorActionListener { _, actionId, _ ->
@@ -334,7 +334,7 @@ class BrowserActivity : Activity() {
         val search = EditText(this).apply {
             hint = "搜索或键入 URL"
             textSize = 15f
-            singleLine = true
+            setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_GO
             inputType = InputType.TYPE_CLASS_TEXT
             setTextColor(Color.rgb(45, 45, 45))
