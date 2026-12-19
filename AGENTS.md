@@ -10,6 +10,8 @@
 - 工具链：JDK 17，AGP 9.2.0（内置 Kotlin，不要再加 `org.jetbrains.kotlin.android` 插件），compileSdk 37，minSdk 26，targetSdk 36。
 - 依赖只有一个：`org.mozilla.geckoview:geckoview-omni:162.0.20261214154921`，定义在 `app/build.gradle.kts`。升级只改这一行；升级后 GeckoView 的 API 可能变，要对照官方 javadoc 逐个核对用到的方法签名。
 - 只打 arm64-v8a。
+- 工作流只能手动触发（Actions 页面 Run workflow），不会随 push 自动构建。
+- release 已开启 R8（`isMinifyEnabled = true`），规则在 `app/proguard-rules.pro`。AGP 9 不允许用 `proguard-android.txt`，必须用 `proguard-android-optimize.txt`。构建报 R8 的 Missing classes 时，按日志建议的规则补进 `proguard-rules.pro`；混淆后才出现的运行时崩溃，需要用户贴 logcat。
 - 签名用仓库里固定的 `app/multiaccount.keystore`（个人侧载用，密码写在 `app/build.gradle.kts`），保证新 APK 能覆盖安装、不丢环境数据。不要换掉这个文件。
 
 ## 代码结构（包名 `com.example.multiaccount`，路径 `app/src/main/java/com/example/multiaccount/`）

@@ -10,7 +10,7 @@
 
 ## 构建
 
-把整个仓库上传到 GitHub，`.github/workflows/build.yml` 会自动构建。到 Actions 页面打开最新一次运行，在 Artifacts 里下载 `MultiAccountBrowser-v版本号.apk`，安装即可。也可以在 Actions 页面手动运行（Run workflow）。
+把整个仓库上传到 GitHub，到 Actions 页面选 “Build APK”，点 Run workflow 手动构建（不会随上传自动构建）。构建完成后打开这次运行，在 Artifacts 里下载 `MultiAccountBrowser-v版本号.apk`，安装即可。
 
 APK 用仓库里固定的签名，新版本可以直接覆盖安装，环境数据不会丢。
 
