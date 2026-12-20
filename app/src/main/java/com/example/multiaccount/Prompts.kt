@@ -271,10 +271,14 @@ class Prompts(private val activity: Activity) {
                 val options = request.options
                 val labels = Array(options.size) { i ->
                     val login = options[i].value
-                    if (login.username.isBlank()) login.origin else "${login.username} · ${login.origin}"
+                    val user = login.username.ifBlank { "未识别用户名" }
+                    val host = try { java.net.URI(login.origin).host ?: login.origin } catch (_: Exception) { login.origin }
+                    val realm = login.httpRealm?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                    "$user · $host$realm"
                 }
                 AlertDialog.Builder(activity)
                     .setTitle("选择要填入的账号")
+                    .setMessage("此网站保存了多组登录信息。选择后会同时填入对应的用户名和密码。")
                     .setItems(labels) { _, which -> reply.send { request.confirm(options[which]) } }
                     .setNegativeButton("取消") { _, _ -> reply.send { request.dismiss() } }
                     .setOnCancelListener { reply.send { request.dismiss() } }
