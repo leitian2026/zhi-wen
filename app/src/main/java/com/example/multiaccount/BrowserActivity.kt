@@ -294,7 +294,7 @@ class BrowserActivity : Activity() {
                 switcher.visibility = View.GONE
                 selectTab(tab)
             } else {
-                session.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
+                session.setActive(BrowserPrefs.keepBackgroundMedia(this@BrowserActivity) && isStarted)
                 updateTabCount()
             }
             return GeckoResult.fromValue(session)
@@ -2960,7 +2960,8 @@ class BrowserActivity : Activity() {
             popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
             popup.menu.add(0, MENU_TRANSLATE, 3, "翻译")
-            if (!tab.desktop && youtubeLiveChatUrl(tab.url) != null) {
+            val currentUrl = tab.url
+            if (!tab.desktop && currentUrl != null && youtubeLiveChatUrl(currentUrl) != null) {
                 popup.menu.add(0, MENU_YOUTUBE_CHAT, 4, "YouTube 实时聊天（新标签）")
                 popup.menu.add(
                     0, MENU_YOUTUBE_CHAT_INLINE, 5,
