@@ -222,6 +222,8 @@ class BrowserActivity : Activity() {
     /** 诊断模式开着时记录的关键事件（只在主线程读写，最多 DIAG_EVENT_MAX 条，进程结束就没了）。 */
     private val diagEvents = ArrayList<String>()
     private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    /** 每次导航从用户点击开始的单调时钟基准；只在诊断模式下记录。 */
+    private val diagLoadStarted = HashMap<String, Long>()
     /** 已经生成、正等用户在系统“保存到”界面选位置的日志全文。 */
     private var pendingDiagText: String? = null
     private var needExtensionRefresh = false
@@ -381,6 +383,7 @@ class BrowserActivity : Activity() {
 
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
+            diagLoadEvent(tab, "首次内容绘制 FCP")
             tab.hadContent = true
             if (tab.started) markPainted(tab)
         }
@@ -400,6 +403,7 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
+            diagLoadEvent(tab, "Gecko onPageStart")
             tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
@@ -413,6 +417,10 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             sessionOpened(tab, session)
             if (!tab.started) return
+            // 只记录首次进度和关键进度点，避免诊断日志被高频回调刷满。
+            if (tab.progress < 1 && progress >= 1) diagLoadEvent(tab, "首次收到页面进度")
+            if (tab.progress < 10 && progress >= 10) diagLoadEvent(tab, "页面进度达到 10%")
+            if (tab.progress < 50 && progress >= 50) diagLoadEvent(tab, "页面进度达到 50%")
             // 进度只往前走，并且用动画平滑推进
             val p = maxOf(progress, tab.progress)
             tab.progress = p
@@ -424,6 +432,8 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             // 还没有真正开始过加载（只是空白页的结束）：忽略
             if (!tab.started) return
+            diagLoadEvent(tab, "Gecko onPageStop success=$success")
+            diagLoadStarted.remove(tab.id)
             tab.loading = false
             tab.progress = 100
             if (success) recordHistory(tab)
@@ -798,10 +808,15 @@ class BrowserActivity : Activity() {
     }
 
     private fun createSession(tab: Tab): GeckoSession {
+        diagLoadEvent(tab, "开始创建 GeckoSession")
         val s = newSession(tab)
         tab.session = s
         tab.started = false // 新会话：等它真正开始加载网页后再算
-        s.open(Gecko.runtime(this))
+        diagLoadEvent(tab, "开始获取 GeckoRuntime")
+        val runtime = Gecko.runtime(this)
+        diagLoadEvent(tab, "GeckoRuntime 已就绪，开始 session.open")
+        s.open(runtime)
+        diagLoadEvent(tab, "session.open 已返回")
         return s
     }
 
@@ -2123,7 +2138,10 @@ class BrowserActivity : Activity() {
         item.tag = TileViews(badge, label)
         badge.foreground = tileRipple()
         item.setOnClickListener {
-            current?.let { load(it, sc.url) }
+            current?.let { tab ->
+                diagLoadBegin(tab, "点击起始页快捷方式", sc.url)
+                load(tab, sc.url)
+            }
             ensureIcon(sc, item)
         }
         item.setOnLongClickListener {
@@ -2311,6 +2329,7 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        diagLoadEvent(tab, "进入 load() host=${hostOf(uri)}")
         val old = tab.url
         // 从起始页打开第一个网页：网页画出来之前起始页继续盖着（见 updateLocation / markPainted）
         if (old == null) {
@@ -2331,24 +2350,41 @@ class BrowserActivity : Activity() {
             showProgress(PROGRESS_MIN)
         }
         tab.pendingUri = uri
+        diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
         val choreographer = Choreographer.getInstance()
         choreographer.postFrameCallback {
-            choreographer.postFrameCallback { startLoad(tab, uri) }
+            diagLoadEvent(tab, "第一次帧回调执行")
+            choreographer.postFrameCallback {
+                diagLoadEvent(tab, "第二次帧回调执行，准备 startLoad")
+                startLoad(tab, uri)
+            }
         }
     }
 
     private fun startLoad(tab: Tab, uri: String) {
-        if (!tabs.contains(tab)) return
-        if (tab.pendingUri != uri) return // 期间又发起了新的加载，只认最后一次
+        diagLoadEvent(tab, "进入 startLoad")
+        if (!tabs.contains(tab)) {
+            diagLoadEvent(tab, "startLoad 取消：标签已不存在")
+            return
+        }
+        if (tab.pendingUri != uri) {
+            diagLoadEvent(tab, "startLoad 取消：pendingUri 已变化")
+            return // 期间又发起了新的加载，只认最后一次
+        }
         tab.pendingUri = null
+        val hadSession = tab.session != null
         val s = tab.session ?: createSession(tab)
+        diagLoadEvent(tab, if (hadSession) "复用已有 GeckoSession" else "新 GeckoSession 创建完成")
         if (tab === current) {
             attach(s)
+            diagLoadEvent(tab, "GeckoSession 已挂载到 GeckoView")
             // 从起始页第一次加载网页时才创建会话：这里也要告诉扩展“这是活动标签”，否则扩展弹窗打不开
             extensionController.setTabActive(s, true)
             diagEvent("startLoad：已把新会话设为扩展活动标签")
         }
+        diagLoadEvent(tab, "调用 GeckoSession.loadUri")
         s.loadUri(uri)
+        diagLoadEvent(tab, "GeckoSession.loadUri 已返回")
     }
 
     private fun focusUrl() {
@@ -3080,7 +3116,21 @@ class BrowserActivity : Activity() {
     private fun diagEvent(msg: String) {
         if (!diagOn) return
         if (diagEvents.size >= DIAG_EVENT_MAX) diagEvents.removeAt(0)
-        diagEvents.add(diagEventTime.format(Date()) + " " + msg)
+        diagEvents.add(diagEventTime.format(Date()) + " [elapsed=" + android.os.SystemClock.elapsedRealtime() + "ms] " + msg)
+    }
+
+    /** 以用户触发导航的时刻为零点，记录每个加载阶段的累计耗时。 */
+    private fun diagLoadBegin(tab: Tab, stage: String, uri: String) {
+        if (!diagOn) return
+        diagLoadStarted[tab.id] = android.os.SystemClock.elapsedRealtime()
+        diagLoadEvent(tab, stage + " host=${hostOf(uri)}")
+    }
+
+    private fun diagLoadEvent(tab: Tab, stage: String) {
+        if (!diagOn) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val start = diagLoadStarted.getOrPut(tab.id) { now }
+        diagEvent("导航 ${tab.id.take(8)} +${now - start}ms $stage")
     }
 
     /**
