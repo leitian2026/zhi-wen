@@ -84,6 +84,7 @@ class BrowserActivity : Activity() {
 
     private lateinit var envStore: EnvStore
     private lateinit var tabStore: TabStore
+    private lateinit var closedTabStore: ClosedTabStore
     private lateinit var prompts: Prompts
     /** 切换页里每个标签卡片的缩略图视图（每次打开切换页重建）。 */
     private val thumbViews = HashMap<String, ImageView>()
@@ -433,6 +434,7 @@ class BrowserActivity : Activity() {
         super.onCreate(savedInstanceState)
         envStore = EnvStore(this)
         tabStore = TabStore(this)
+        closedTabStore = ClosedTabStore(this)
         prompts = Prompts(this)
         shortcutStore = ShortcutStore(this)
         shortcuts.addAll(shortcutStore.load())
@@ -707,6 +709,7 @@ class BrowserActivity : Activity() {
 
     /** 只在标签切换页里调用。关闭的是当前标签时，等离开切换页再决定显示哪一个。 */
     private fun closeTab(tab: Tab, card: View) {
+        rememberClosedTab(tab)
         if (tab === current) current = null
         discardSession(tab)
         tabs.remove(tab)
@@ -718,6 +721,45 @@ class BrowserActivity : Activity() {
         updateTabCount()
     }
 
+    /** 用户关闭网页标签时记录可恢复信息；起始页和内部页面不进入列表。 */
+    private fun rememberClosedTab(tab: Tab) {
+        if (envs.containsKey(tab.envId)) closedTabStore.add(tab)
+    }
+
+    /** 从最近关闭列表恢复：使用原账号和原来的桌面 / 手机版模式重新打开网址。 */
+    private fun restoreClosedTab(item: ClosedTab) {
+        if (!envs.containsKey(item.envId)) {
+            closedTabStore.remove(item.id)
+            return
+        }
+        closedTabStore.remove(item.id)
+        val tab = Tab(TabStore.newId(), item.envId, item.url)
+        tab.title = item.title
+        tab.desktop = item.desktop
+        tabs.add(tab)
+        if (stripBuilt) addStripTab(tab)
+        switcher.visibility = View.GONE
+        selectTab(tab)
+    }
+
+    private fun showRecentlyClosed() {
+        val items = closedTabStore.load().filter { envs.containsKey(it.envId) }
+        if (items.isEmpty()) {
+            Toast.makeText(this, "没有最近关闭的标签页", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = items.map { item ->
+            val account = envs[item.envId]?.name ?: "已删除账号"
+            val title = item.title?.takeIf { it.isNotBlank() } ?: hostOf(item.url)
+            "$title\\n$account · ${hostOf(item.url)}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("最近关闭的标签页")
+            .setItems(labels) { _, which -> items.getOrNull(which)?.let { restoreClosedTab(it) } }
+            .setNeutralButton("清空记录") { _, _ -> closedTabStore.clear() }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
     /** 建一个会话并装好各种回调，但不打开。 */
     private fun newSession(tab: Tab): GeckoSession {
         val settings = GeckoSessionSettings.Builder()
@@ -833,7 +875,7 @@ class BrowserActivity : Activity() {
 
     /** 下一帧再关标签（不在 GeckoView 的回调里直接动会话）。keepSession：先不 close 它的会话。 */
     private fun closeTabLater(tab: Tab, keepSession: Boolean) {
-        geckoView.post { if (tabs.contains(tab)) closeTabFromStrip(tab, keepSession) }
+        geckoView.post { if (tabs.contains(tab)) closeTabFromStrip(tab, keepSession, false) }
     }
 
     private fun closeQuietly(response: WebResponse) {
@@ -1909,7 +1951,8 @@ class BrowserActivity : Activity() {
     }
 
     /** 标签条上关闭标签：关的是当前标签就立刻切到旁边的标签，没有标签了显示空页面。 */
-    private fun closeTabFromStrip(tab: Tab, keepSession: Boolean = false) {
+    private fun closeTabFromStrip(tab: Tab, keepSession: Boolean = false, rememberClosed: Boolean = true) {
+        if (rememberClosed) rememberClosedTab(tab)
         val wasCurrent = tab === current
         val index = tabs.indexOf(tab)
         val opener = tabs.firstOrNull { it.id == tab.openerId }
@@ -2846,6 +2889,7 @@ class BrowserActivity : Activity() {
         popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
         popup.menu.add(0, MENU_HISTORY, 7, "历史记录")
         popup.menu.add(0, MENU_DOWNLOADS, 8, "下载")
+        popup.menu.add(0, MENU_RECENT_CLOSED, 9, "最近关闭的标签页")
         if (tab != null) popup.menu.add(0, MENU_PASSWORDS, 9, "密码管理")
         // 收进主菜单的扩展：和“下载”同一个 order，按添加顺序排在它后面、扩展管理前面
         for ((i, entry) in extensionMenuActions.withIndex()) {
@@ -2866,6 +2910,7 @@ class BrowserActivity : Activity() {
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
                 MENU_DOWNLOADS -> downloadsPage.show()
+                MENU_RECENT_CLOSED -> showRecentlyClosed()
                 MENU_PASSWORDS -> current?.envId?.let { id ->
                     startActivity(Intent(this, PasswordsActivity::class.java).putExtra(PasswordsActivity.EXTRA_ACCOUNT_ID, id))
                 }
@@ -4262,6 +4307,7 @@ class BrowserActivity : Activity() {
         private const val MENU_DIAG = 10
         private const val MENU_TRANSLATE = 11
         private const val MENU_PASSWORDS = 12
+        private const val MENU_RECENT_CLOSED = 13
         private const val MENU_EXT_BASE = 1000
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
