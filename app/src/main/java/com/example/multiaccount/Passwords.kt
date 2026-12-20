@@ -66,21 +66,34 @@ object PasswordVault {
     private fun host(value:String):String?=try{URI(value).host?.lowercase()}catch(_:Exception){null}
     fun list(context:Context,accountId:String):List<SavedLogin>{
         val out=ArrayList<SavedLogin>()
-        Helper(context.applicationContext).readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid"),
-            "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
-            while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7)))}catch(_:Exception){}
-        };return out
+        val helper=Helper(context.applicationContext)
+        try {
+            helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid"),
+                "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
+                while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7)))}catch(_:Exception){}
+            }
+        } finally { helper.close() }
+        return out
     }
     fun save(context:Context,accountId:String,site:String,user:String,pass:String,guid:String=UUID.randomUUID().toString(),action:String?=null,realm:String?=null){
         require(accountId.isNotBlank()&&user.isNotBlank()&&pass.isNotEmpty())
         val normalized=origin(site)?:throw IllegalArgumentException("Invalid website origin")
         val now=System.currentTimeMillis()
         val v=ContentValues().apply{put("id",UUID.randomUUID().toString());put("account_id",accountId);put("origin",normalized);put("form_action_origin",action);put("http_realm",realm);put("username",user);put("password",encrypt(pass));put("guid",guid);put("created_at",now);put("updated_at",now)}
-        val db=Helper(context.applicationContext).writableDatabase;db.beginTransaction()
-        try{db.delete("logins","account_id=? AND guid=?",arrayOf(accountId,guid));db.insertOrThrow("logins",null,v);db.setTransactionSuccessful()}finally{db.endTransaction()}
+        val helper=Helper(context.applicationContext)
+        val db=helper.writableDatabase
+        db.beginTransaction()
+        try{db.delete("logins","account_id=? AND guid=?",arrayOf(accountId,guid));db.insertOrThrow("logins",null,v);db.setTransactionSuccessful()}
+        finally{db.endTransaction();helper.close()}
     }
-    fun delete(context:Context,accountId:String,id:String){Helper(context.applicationContext).writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}
-    fun removeAccount(context:Context,accountId:String){Helper(context.applicationContext).writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}
+    fun delete(context:Context,accountId:String,id:String){
+        val helper=Helper(context.applicationContext)
+        try{helper.writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}finally{helper.close()}
+    }
+    fun removeAccount(context:Context,accountId:String){
+        val helper=Helper(context.applicationContext)
+        try{helper.writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}finally{helper.close()}
+    }
     private fun toGecko(x:SavedLogin)=Autocomplete.LoginEntry.Builder().guid(x.guid).origin(x.origin).formActionOrigin(x.formActionOrigin).httpRealm(x.httpRealm).username(x.username).password(x.password).build()
     val storageDelegate=object:Autocomplete.StorageDelegate{
         override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
