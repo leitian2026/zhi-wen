@@ -99,6 +99,8 @@ class BrowserActivity : Activity() {
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
     private lateinit var refreshButton: ImageView
+    /** 诊断模式开启时常驻显示在地址栏工具栏，手机和平板都可见。 */
+    private lateinit var diagnosticStatus: FrameLayout
     private var starState = -1
     private lateinit var chip: TextView
     private lateinit var backButton: ImageView
@@ -479,6 +481,7 @@ class BrowserActivity : Activity() {
         extensionController = BrowserExtensions.controller(this)
         ensureTranslationExtension()
         diagOn = BrowserPrefs.diagnostics(this)
+        updateDiagnosticStatus()
         loadInstalledExtensions()
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
         // 别的应用点链接打开：只在全新启动时处理（进程被杀后系统恢复界面时 intent 还是旧的，不能再开一次）
@@ -557,6 +560,7 @@ class BrowserActivity : Activity() {
             diagOn = diag
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
         }
+        updateDiagnosticStatus()
         if (consumeRestoreRefresh()) {
             reloadAfterRestore()
         } else if (needEnvRefresh) {
@@ -1473,6 +1477,12 @@ class BrowserActivity : Activity() {
         progressStage = 0
     }
 
+    /** 诊断模式状态只在开启时显示；不增加计时器或后台任务。 */
+    private fun updateDiagnosticStatus() {
+        if (!::diagnosticStatus.isInitialized) return
+        diagnosticStatus.visibility = if (diagOn) View.VISIBLE else View.GONE
+    }
+
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab) {
         val blank = tab.url == null
@@ -1750,6 +1760,31 @@ class BrowserActivity : Activity() {
         bar.addView(refreshButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
         refreshButton.visibility = View.GONE
         tabletOnly.add(refreshButton)
+
+        // 诊断状态紧跟刷新按钮；不依赖设置页，浏览网页时也始终可见。
+        diagnosticStatus = FrameLayout(this).apply {
+            contentDescription = "诊断模式已开启，正在记录"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            visibility = View.GONE
+        }
+        val diagnosticIcon = ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.DIAGNOSTIC, Color.rgb(34, 145, 92), dp(22)))
+            scaleType = ImageView.ScaleType.CENTER
+        }
+        diagnosticStatus.addView(diagnosticIcon, FrameLayout.LayoutParams(MATCH, MATCH))
+        diagnosticStatus.addView(View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(34, 170, 95))
+                setStroke(dp(1), Color.WHITE)
+            }
+        }, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(7)
+            rightMargin = dp(7)
+        })
+        bar.addView(diagnosticStatus, LinearLayout.LayoutParams(dp(34), dp(40)).apply {
+            leftMargin = dp(1)
+        })
 
         extensionActionBar = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
