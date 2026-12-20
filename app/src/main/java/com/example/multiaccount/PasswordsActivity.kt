@@ -192,7 +192,9 @@ class PasswordsActivity : Activity() {
                 setBackgroundColor(Color.rgb(255, 238, 235))
             })
         }
-        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }.sortedWith(compareBy<SavedLogin> { it.origin.lowercase(Locale.ROOT) }.thenByDescending { it.updatedAt })
+        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }.sortedWith(compareBy<SavedLogin> {
+            try { java.net.URI(it.origin).host?.lowercase(Locale.ROOT) ?: it.origin.lowercase(Locale.ROOT) } catch (_: Exception) { it.origin.lowercase(Locale.ROOT) }
+        }.thenByDescending { it.updatedAt })
         if (data.isNotEmpty() && cachedAuditText.isNotEmpty()) {
             rows.addView(text(cachedAuditText, 13f, cachedAuditColor).apply {
                 setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
