@@ -18,6 +18,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".ExtensionsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".BrowserActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale"
             android:exported="true"

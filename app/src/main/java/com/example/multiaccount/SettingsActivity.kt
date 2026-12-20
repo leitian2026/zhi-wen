@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
@@ -63,6 +64,13 @@ class SettingsActivity : Activity() {
         downloadValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) {
             chooseDownloadAsk()
+        })
+        content.addView(settingRow(
+            "扩展管理",
+            "安装、启用、禁用和卸载 Firefox 扩展",
+            itemText("打开扩展管理", 13f, Color.rgb(120, 130, 142))
+        ) {
+            startActivity(Intent(this, ExtensionsActivity::class.java))
         })
         content.addView(sectionTitle("隐私与隔离"))
         content.addView(infoCard(

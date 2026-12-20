@@ -33,6 +33,7 @@
 - `Shortcuts.kt`：`Shortcut`（名称 + 网址；`icon` 只在内存里）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
 - `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 删除）、默认搜索引擎、新标签的起始页。
+- `ExtensionsActivity.kt`：Firefox WebExtension 管理页。仅在用户打开该页时读取扩展列表；XPI 导入、HTTPS 安装、权限确认、启用 / 禁用、手动更新和卸载均由用户操作触发。
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
 - `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）。
 - `Ui.kt`：边到边适配、dp 换算、系统栏图标深浅色、账号颜色淡色 / 圆点、起名对话框。
@@ -42,7 +43,7 @@
 ## 约束
 
 - 界面全部用代码创建，只依赖 Android 框架控件，不引入 androidx / Material，减少版本冲突。
-- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展本身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
+- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。 扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展自身可能运行后台脚本，其额外功耗由用户安装的扩展决定。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展本身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
 - 删除账号必须先 `session.close()` 再调用 `clearDataForSessionContext`（官方文档要求）。设置页只调用 `EnvStore.remove`（记入待清数据）；`BrowserActivity` 在 `onStart`（从设置页回来）和 `onCreate` 里，先关闭该账号所有标签的会话并移除标签，再 `takePendingClear()` 逐个清数据。
 - 改动范围最小，不顺手重构。
 - 用到的 GeckoView API 都已对照官方 javadoc 核对过：`GeckoSessionSettings.Builder.contextId`、`StorageController.clearDataForSessionContext`、`GeckoSession.NavigationDelegate` 的 `onLocationChange(session, url, perms, hasUserGesture)` / `onCanGoBack` / `onCanGoForward` / `onNewSession`、`GeckoSession.ProgressDelegate` 的三个回调。
