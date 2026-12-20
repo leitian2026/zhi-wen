@@ -450,7 +450,8 @@ class BackupActivity : Activity() {
             .setPositiveButton("替换并恢复") { _, _ ->
                 try {
                     LocalBackup.restore(this, bytes, password)
-                    Toast.makeText(this, "恢复完成，请重新打开浏览器", Toast.LENGTH_LONG).show()
+                    BrowserActivity.markRestoreApplied()
+                    Toast.makeText(this, "恢复完成，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
                 } catch (e: Exception) {
                     Toast.makeText(this, "恢复失败：" + (e.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
                 } finally {
