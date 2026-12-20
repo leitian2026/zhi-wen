@@ -2130,7 +2130,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 图标独立更新：只有扩展真正换了图标资源时才解码并替换 ImageView。 */
-    private fun updateExtensionActionIcon(button: FrameLayout, icon: WebExtension.Icon) {
+    private fun updateExtensionActionIcon(button: FrameLayout, icon: Image) {
         val iconView = (button.getChildAt(0) as? ImageView) ?: ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
