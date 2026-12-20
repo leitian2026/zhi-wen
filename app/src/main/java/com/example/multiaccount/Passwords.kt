@@ -1,0 +1,99 @@
+package com.example.multiaccount
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.mozilla.geckoview.Autocomplete
+import org.mozilla.geckoview.GeckoResult
+import java.net.URI
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+data class SavedLogin(val id:String,val accountId:String,val origin:String,val formActionOrigin:String?,val httpRealm:String?,val username:String,val password:String,val guid:String)
+
+/** 按浏览器账号隔离的本地密码库；密码字段使用 Android Keystore AES-GCM 加密。 */
+object PasswordVault {
+    @Volatile var activeAccountId:String? = null
+    @Volatile private var appContext:Context? = null
+    fun initialize(context:Context) { appContext=context.applicationContext }
+    private const val ALIAS="zhiwen.passwords.aes"
+    private const val DB="passwords.db"
+
+    private class Helper(c:Context):SQLiteOpenHelper(c,DB,null,1) {
+        override fun onCreate(db:SQLiteDatabase) {
+            db.execSQL("CREATE TABLE logins(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,origin TEXT NOT NULL,form_action_origin TEXT,http_realm TEXT,username TEXT NOT NULL,password TEXT NOT NULL,guid TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX login_account_origin ON logins(account_id,origin)")
+            db.execSQL("CREATE UNIQUE INDEX login_account_guid ON logins(account_id,guid)")
+        }
+        override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {}
+    }
+    private fun key():SecretKey {
+        val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(ALIAS,null) as? SecretKey)?.let { return it }
+        val gen=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
+        gen.init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
+        return gen.generateKey()
+    }
+    private fun encrypt(s:String):String {
+        val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key())
+        return Base64.encodeToString(c.iv+c.doFinal(s.toByteArray(Charsets.UTF_8)),Base64.NO_WRAP)
+    }
+    private fun decrypt(s:String):String {
+        val b=Base64.decode(s,Base64.NO_WRAP);require(b.size>12)
+        val c=Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,b.copyOfRange(0,12)))
+        return String(c.doFinal(b.copyOfRange(12,b.size)),Charsets.UTF_8)
+    }
+    private fun origin(value:String):String?=try {
+        val u=URI(if(value.contains("://"))value else "https://"+value)
+        val scheme=u.scheme?.lowercase();val host=u.host?.lowercase()
+        if((scheme!="http"&&scheme!="https")||host.isNullOrBlank())null
+        else scheme+"://"+host+(if(u.port>=0)":"+u.port else "")
+    }catch(_:Exception){null}
+    private fun host(value:String):String?=try{URI(value).host?.lowercase()}catch(_:Exception){null}
+    fun list(context:Context,accountId:String):List<SavedLogin>{
+        val out=ArrayList<SavedLogin>()
+        Helper(context.applicationContext).readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid"),
+            "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
+            while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7)))}catch(_:Exception){}
+        };return out
+    }
+    fun save(context:Context,accountId:String,site:String,user:String,pass:String,guid:String=UUID.randomUUID().toString(),action:String?=null,realm:String?=null){
+        require(accountId.isNotBlank()&&user.isNotBlank()&&pass.isNotEmpty())
+        val normalized=origin(site)?:throw IllegalArgumentException("Invalid website origin")
+        val now=System.currentTimeMillis()
+        val v=ContentValues().apply{put("id",UUID.randomUUID().toString());put("account_id",accountId);put("origin",normalized);put("form_action_origin",action);put("http_realm",realm);put("username",user);put("password",encrypt(pass));put("guid",guid);put("created_at",now);put("updated_at",now)}
+        val db=Helper(context.applicationContext).writableDatabase;db.beginTransaction()
+        try{db.delete("logins","account_id=? AND guid=?",arrayOf(accountId,guid));db.insertOrThrow("logins",null,v);db.setTransactionSuccessful()}finally{db.endTransaction()}
+    }
+    fun delete(context:Context,accountId:String,id:String){Helper(context.applicationContext).writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}
+    fun removeAccount(context:Context,accountId:String){Helper(context.applicationContext).writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}
+    private fun toGecko(x:SavedLogin)=Autocomplete.LoginEntry.Builder().guid(x.guid).origin(x.origin).formActionOrigin(x.formActionOrigin).httpRealm(x.httpRealm).username(x.username).password(x.password).build()
+    val storageDelegate=object:Autocomplete.StorageDelegate{
+        override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
+            val id=activeAccountId;val ctx=appContext
+            if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
+            val hostName=domain.lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/')
+            return GeckoResult.fromValue(list(ctx,id).filter{host(it.origin)==hostName}.map{toGecko(it)}.toTypedArray())
+        }
+        override fun onLoginFetch():GeckoResult<Array<Autocomplete.LoginEntry>>{
+            val id=activeAccountId;val ctx=appContext
+            if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
+            return GeckoResult.fromValue(list(ctx,id).map{toGecko(it)}.toTypedArray())
+        }
+        override fun onLoginSave(login:Autocomplete.LoginEntry){
+            val id=activeAccountId?:return;val ctx=appContext?:return
+            try{save(ctx,id,login.origin,login.username,login.password,login.guid?:UUID.randomUUID().toString(),login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
+        }
+    }
+}
