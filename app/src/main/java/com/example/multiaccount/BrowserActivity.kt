@@ -842,7 +842,7 @@ class BrowserActivity : Activity() {
 
     private fun coloredName(env: Env): CharSequence {
         val text = SpannableString("●  ${env.name}")
-        text.setSpan(ForegroundColorSpan(env.color), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(ForegroundColorSpan(env.color), 0, text.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return text
     }
 
@@ -1132,15 +1132,23 @@ class BrowserActivity : Activity() {
     private fun updateTabCount() {
         val n = tabs.size
         val text = if (n > 99) "99+" else n.toString()
-        val size = if (n > 99) 9f else if (n > 9) 11f else 12f
+        val size = if (n > 99) 8f else if (n > 9) 10f else 11f
         for (t in tabCountTexts) {
             t.text = text
             t.textSize = size
         }
     }
 
+    /** 左上角账号名的显示：默认名“账号 N”只显示数字，自己起的名字最多 4 个字，超出加省略号（账号名本身不变）。 */
+    private fun chipName(name: String): String {
+        val m = DEFAULT_ENV_NAME.matchEntire(name.trim())
+        if (m != null) return m.groupValues[1]
+        return if (name.length > 4) name.take(4) + "…" else name
+    }
+
     private fun bindChip(env: Env) {
-        chip.text = env.name
+        chip.text = chipName(env.name)
+        chip.contentDescription = "${env.name}，新建标签"
         chip.setTextColor(env.color)
         chip.setCompoundDrawablesWithIntrinsicBounds(Ui.dot(this, env.color, 8), null, null, null)
         chip.background = rounded(Ui.tint(env.color, 0.14f), 18)
@@ -1241,10 +1249,13 @@ class BrowserActivity : Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             maxWidth = dp(120)
+            minWidth = dp(40)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(14), 0)
-            compoundDrawablePadding = dp(6)
+            setPadding(dp(10), 0, dp(12), 0)
+            compoundDrawablePadding = dp(5)
             visibility = View.GONE
+            // 点一下：用当前标签的账号新开一个标签
+            setOnClickListener { current?.let { openTab(it.envId, startUrl()) } }
         }
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
@@ -1377,18 +1388,19 @@ class BrowserActivity : Activity() {
             setOnClickListener { showSwitcher() }
         }
         val countText = TextView(this).apply {
-            textSize = 12f
+            textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
             gravity = Gravity.CENTER
+            includeFontPadding = false
             background = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
                 setStroke(dp(2), ICON)
-                cornerRadius = dp(6).toFloat()
+                cornerRadius = dp(5).toFloat()
             }
         }
         tabCountTexts.add(countText)
-        cell.addView(countText, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+        cell.addView(countText, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
         return cell
     }
 
@@ -1645,7 +1657,8 @@ class BrowserActivity : Activity() {
                 setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
             }
         } else null
-        c.label.setTextColor(if (active) INK else MUTED)
+        // 文字用账号色，和前面的圆点一致
+        c.label.setTextColor(envs[tab.envId]?.color ?: (if (active) INK else MUTED))
         c.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
     }
 
@@ -2148,9 +2161,8 @@ class BrowserActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
         }.also {
-            // 图标 + 角标整体限定在 26dp 方框内（和标签数方框一样大）：按钮 40dp，四边各留 7dp；图标 20dp 放左下
-            button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.START).apply {
-                bottomMargin = dp(7)
+            // 图标 20dp：左边留 7dp，垂直居中（和刷新按钮的图标中心对齐）；角标在 26dp 范围的右上角
+            button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER_VERTICAL or Gravity.START).apply {
                 marginStart = dp(7)
             })
         }
@@ -3525,6 +3537,7 @@ class BrowserActivity : Activity() {
         private const val MENU_DOWNLOADS = 8
         private const val MENU_EXTENSIONS = 9
         private const val MENU_EXT_BASE = 1000
+        private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2

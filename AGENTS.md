@@ -116,3 +116,9 @@
 - 安装 / 更新失败：`showError` 把 `WebExtension.InstallException.code` 翻成中文（`installErrorText`，只用较老的错误码常量，其余沿用原始报错）；用户取消只弹 toast。
 - 工具栏显示：`BrowserPrefs.extensionHidden` 存“收进主菜单”的扩展 id（默认空 = 全部显示在工具栏），只在用户点菜单项时写。`BrowserActivity.loadInstalledExtensions` 读一次到 `extensionHidden`，`renderExtensionActions` 把这些扩展的动作放进 `extensionMenuActions`（不再画工具栏按钮），`showBrowserMenu` 在“下载”后、“扩展管理”前为每一项加一行（有角标时名称后面带括号数字），点击时以菜单按钮为锚点调用 `action.click()`，弹窗走原来的 `toggleExtensionPopup`。没有新增后台工作。
 - 扩展弹出窗口的会话不再设置 `contextId`：扩展自己的页面不属于任何账号（扩展数据本来就是全浏览器共用）。
+
+## 顶栏小约定
+
+- 左上角账号名（`chip`）：点一下用当前标签的账号新开标签（`openTab(envId, startUrl())`，不弹选账号窗）。显示名由 `chipName` 决定：默认名“账号 N”只显示数字，自己起的名字最多 4 个字加省略号；账号名本身不改。
+- 标签条上标签的文字颜色用账号色（`styleStripTab`），当前标签加粗；新建标签的“选择账号”窗口里账号名整个用账号色（`coloredName`）。
+- 标签数方框 18dp（和刷新图标画出来的大小一致）；扩展图标 20dp 垂直居中，角标在 26dp 范围的右上角。
