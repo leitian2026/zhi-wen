@@ -62,7 +62,9 @@ object AmoStore {
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
                 val addon = parseAddon(item)
-                if (addon.slug.isNotBlank() && addon.guid.isNotBlank()) add(addon)
+                if (addon.slug.isNotBlank() && addon.guid.isNotBlank() &&
+                    addon.name.isNotBlank() && !addon.name.equals("null", ignoreCase = true)
+                ) add(addon)
             }
         }
         if (!wantsAdGuard || found.any { it.slug == "adguard-adblocker" }) return found
@@ -85,44 +87,44 @@ object AmoStore {
         if (files != null) {
             for (i in 0 until files.length()) {
                 val file = files.optJSONObject(i) ?: continue
-                val candidate = file.optString("url").takeIf { it.isNotBlank() } ?: continue
+                val candidate = jsonString(file, "url").takeIf { it.isNotBlank() } ?: continue
                 rawUrl = candidate
                 break
             }
         }
         if (rawUrl.isNullOrBlank()) {
-            rawUrl = version?.optJSONObject("file")?.optString("url")?.takeIf { it.isNotBlank() }
+            rawUrl = version?.optJSONObject("file")?.let { jsonString(it, "url") }?.takeIf { it.isNotBlank() }
         }
         val installUrl = rawUrl?.let { safeXpiUrl(it) }
         return addon.copy(
             description = localized(json.opt("description")).ifBlank { addon.summary },
-            version = version?.optString("version")?.takeIf { it.isNotBlank() } ?: addon.version,
-            pageUrl = json.optString("url").takeIf { it.startsWith("https://addons.mozilla.org/") }
+            version = version?.let { jsonString(it, "version") }.orEmpty().ifBlank { addon.version },
+            pageUrl = jsonString(json, "url").takeIf { it.startsWith("https://addons.mozilla.org/") }
                 ?: "https://addons.mozilla.org/android/addon/${addon.slug}/",
             downloadUrl = installUrl
         )
     }
 
     private fun parseAddon(json: JSONObject): AmoAddon {
-        val slug = json.optString("slug")
+        val slug = jsonString(json, "slug")
         val name = localized(json.opt("name")).ifBlank { slug }
         val summary = localized(json.opt("summary"))
         val ratings = json.optJSONObject("ratings")
-        val version = json.optJSONObject("current_version")?.optString("version").orEmpty()
+        val version = json.optJSONObject("current_version")?.let { jsonString(it, "version") }.orEmpty()
         val icons = json.optJSONObject("icons")
-        val iconUrl = icons?.optString("64")?.takeIf { it.isNotBlank() }
-            ?: icons?.optString("128")?.takeIf { it.isNotBlank() }
-            ?: json.optString("icon_url").takeIf { it.isNotBlank() }
+        val iconUrl = icons?.let { jsonString(it, "64") }?.takeIf { it.isNotBlank() }
+            ?: icons?.let { jsonString(it, "128") }?.takeIf { it.isNotBlank() }
+            ?: jsonString(json, "icon_url").takeIf { it.isNotBlank() }
         return AmoAddon(
             slug = slug,
-            guid = json.optString("guid"),
+            guid = jsonString(json, "guid"),
             name = name,
             summary = summary,
             description = "",
             version = version,
             rating = ratings?.optDouble("average", 0.0) ?: 0.0,
             users = json.optInt("average_daily_users", 0),
-            pageUrl = json.optString("url").takeIf { it.startsWith("https://addons.mozilla.org/") }
+            pageUrl = jsonString(json, "url").takeIf { it.startsWith("https://addons.mozilla.org/") }
                 ?: "https://addons.mozilla.org/android/addon/$slug/",
             downloadUrl = null,
             iconUrl = iconUrl
@@ -189,17 +191,23 @@ object AmoStore {
         }
     }
 
+    /** JSON null、空字符串和字面量 "null" 都不能作为扩展元数据展示。 */
+    private fun cleanText(value: Any?): String {
+        val text = (value as? String)?.trim().orEmpty()
+        return text.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }.orEmpty()
+    }
+
+    private fun jsonString(json: JSONObject, key: String): String = cleanText(json.opt(key))
+
     private fun localized(value: Any?): String {
-        if (value is String) return value
+        cleanText(value).takeIf { it.isNotBlank() }?.let { return it }
         if (value !is JSONObject) return ""
         for (key in arrayOf("zh-CN", "zh-TW", "zh", "en-US")) {
-            val text = value.optString(key).takeIf { it.isNotBlank() }
-            if (text != null) return text
+            cleanText(value.opt(key)).takeIf { it.isNotBlank() }?.let { return it }
         }
         val keys = value.keys()
         while (keys.hasNext()) {
-            val text = value.optString(keys.next()).takeIf { it.isNotBlank() }
-            if (text != null) return text
+            cleanText(value.opt(keys.next())).takeIf { it.isNotBlank() }?.let { return it }
         }
         return ""
     }
