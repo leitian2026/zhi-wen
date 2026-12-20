@@ -191,6 +191,8 @@ class BrowserActivity : Activity() {
     private var translationExtensionReady = false
     private var pendingTranslationTab: Tab? = null
     private val translationPorts = HashMap<String, WebExtension.Port>()
+    /** 当前标签已展开直播下方实时聊天的标签 ID。 */
+    private val youtubeChatExpandedTabs = HashSet<String>()
     /** 翻译栏：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
     private val translateBarTabs = HashSet<String>()
     private val translateState = HashMap<String, Int>()
@@ -318,6 +320,7 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
+            if (old != next) youtubeChatExpandedTabs.remove(tab.id)
             // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
             // 已经有网址时别把网址和标题清掉，否则地址栏和标签文字会闪一下
             if (next == null && old != null) return
@@ -925,6 +928,7 @@ class BrowserActivity : Activity() {
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
         val s = tab.session ?: return
         extensionSessionActions.remove(s)
@@ -1240,6 +1244,29 @@ class BrowserActivity : Activity() {
             .appendQueryParameter("v", videoId)
             .build()
             .toString()
+    }
+
+    /** 在当前 YouTube 直播页内展开 / 收起实时聊天；聊天由页面脚本插入播放器之后。 */
+    private fun toggleYoutubeLiveChatBelow(tab: Tab) {
+        val pageUrl = tab.url ?: return
+        val chatUrl = youtubeLiveChatUrl(pageUrl) ?: return
+        val videoId = Uri.parse(chatUrl).getQueryParameter("v") ?: return
+        val port = translationPorts[tab.id]
+        if (port == null) {
+            Toast.makeText(this, "网页组件尚未就绪，请稍后再试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val expanded = tab.id !in youtubeChatExpandedTabs
+        try {
+            port.postMessage(
+                JSONObject()
+                    .put("type", "youtubeChatToggle")
+                    .put("expanded", expanded)
+                    .put("videoId", videoId)
+            )
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show()
+        }
     }
 
     // ───────────────────────── 界面刷新（只更新用到的那一块） ─────────────────────────
@@ -2418,6 +2445,27 @@ class BrowserActivity : Activity() {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                         val data = message as? JSONObject ?: return
                         when (data.optString("type")) {
+                            "youtubeChatResult" -> runOnUiThread {
+                                if (isDestroyed || translationPorts[tab.id] !== port) return@runOnUiThread
+                                val expanded = data.optBoolean("expanded")
+                                if (data.optBoolean("success")) {
+                                    if (expanded) youtubeChatExpandedTabs.add(tab.id)
+                                    else youtubeChatExpandedTabs.remove(tab.id)
+                                    if (tab === current) {
+                                        Toast.makeText(
+                                            this@BrowserActivity,
+                                            if (expanded) "已在直播下方展开实时聊天" else "已收起直播实时聊天",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } else if (tab === current) {
+                                    Toast.makeText(
+                                        this@BrowserActivity,
+                                        data.optString("error", "无法展开直播实时聊天"),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
                             "batch" -> {
                                 val textsJson = data.optJSONArray("texts") ?: return
                                 if (textsJson.length() == 0 || textsJson.length() > 20) return
@@ -2913,9 +2961,13 @@ class BrowserActivity : Activity() {
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
             popup.menu.add(0, MENU_TRANSLATE, 3, "翻译")
             if (!tab.desktop && youtubeLiveChatUrl(tab.url) != null) {
-                popup.menu.add(0, MENU_YOUTUBE_CHAT, 4, "YouTube 实时聊天")
+                popup.menu.add(0, MENU_YOUTUBE_CHAT, 4, "YouTube 实时聊天（新标签）")
+                popup.menu.add(
+                    0, MENU_YOUTUBE_CHAT_INLINE, 5,
+                    if (tab.id in youtubeChatExpandedTabs) "收起直播下方实时聊天" else "直播下方展开实时聊天"
+                )
             }
-            popup.menu.add(0, MENU_BOOKMARK, 5, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
+            popup.menu.add(0, MENU_BOOKMARK, 6, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
         }
         popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
         popup.menu.add(0, MENU_HISTORY, 7, "历史记录")
@@ -2941,6 +2993,7 @@ class BrowserActivity : Activity() {
                     val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
                     if (chatUrl != null) openTab(tab.envId, chatUrl)
                 }
+                MENU_YOUTUBE_CHAT_INLINE -> current?.let { toggleYoutubeLiveChatBelow(it) }
                 MENU_BOOKMARK -> toggleBookmark()
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
@@ -4344,6 +4397,7 @@ class BrowserActivity : Activity() {
         private const val MENU_PASSWORDS = 12
         private const val MENU_RECENT_CLOSED = 13
         private const val MENU_YOUTUBE_CHAT = 14
+        private const val MENU_YOUTUBE_CHAT_INLINE = 15
         private const val MENU_EXT_BASE = 1000
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
