@@ -559,7 +559,7 @@ class BrowserActivity : Activity() {
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
         }
-        s?.let { extensionController.setTabActive(it, true) }
+        if (s != null && !tab.awaitingOpen) extensionController.setTabActive(s, true)
         renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
         styleStripTab(tab)
