@@ -348,7 +348,7 @@ class BackupActivity : Activity() {
             Ui.dp(this, contentWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ))
-        scroll.addView(frame, android.widget.ScrollView.LayoutParams(
+        scroll.addView(frame, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         setContentView(scroll)
