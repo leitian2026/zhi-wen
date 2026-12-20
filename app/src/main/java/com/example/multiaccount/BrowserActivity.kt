@@ -751,7 +751,7 @@ class BrowserActivity : Activity() {
         val labels = items.map { item ->
             val account = envs[item.envId]?.name ?: "已删除账号"
             val title = item.title?.takeIf { it.isNotBlank() } ?: hostOf(item.url)
-            "$title\\n$account · ${hostOf(item.url)}"
+            "$title\n$account · ${hostOf(item.url)}"
         }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("最近关闭的标签页")
