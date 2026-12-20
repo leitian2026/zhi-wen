@@ -1229,7 +1229,7 @@ class BrowserActivity : Activity() {
                 updateStripLock(tab)
                 Toast.makeText(this@BrowserActivity, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
                 switcherList.removeAllViews()
-                for (item in tabs) switcherList.addView(buildTabCard(item), cardParams())
+                for (item in tabs) switcherList.addView(tabCard(item), cardParams())
                 switcherTitle.text = "标签页 · ${tabs.size}"
                 true
             }
