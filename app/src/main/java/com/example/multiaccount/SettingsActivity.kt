@@ -270,7 +270,7 @@ class SettingsActivity : Activity() {
             val knownUrls = saved.items.mapTo(HashSet()) { it.url }
             val folderIds = saved.folders.associate { it.name to it.id }.toMutableMap()
             val now = System.currentTimeMillis()
-            var imported = 0
+            val newBookmarks = ArrayList<Bookmark>()
             for (entry in entries) {
                 if (!knownUrls.add(entry.url)) continue
                 val folderId = entry.folderPath?.let { path ->
@@ -280,10 +280,13 @@ class SettingsActivity : Activity() {
                         }
                     }
                 }
-                saved.items.add(0, Bookmark(entry.title, entry.url, folderId, now))
-                imported++
+                newBookmarks.add(Bookmark(entry.title, entry.url, folderId, now))
             }
-            if (imported > 0) bookmarkStore.save(saved.items, saved.folders)
+            val imported = newBookmarks.size
+            if (imported > 0) {
+                saved.items.addAll(0, newBookmarks)
+                bookmarkStore.save(saved.items, saved.folders)
+            }
             val message = if (imported > 0) "成功导入 $imported 个书签，跳过 ${entries.size - imported} 个重复网址" else "书签已存在，没有新增内容"
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
