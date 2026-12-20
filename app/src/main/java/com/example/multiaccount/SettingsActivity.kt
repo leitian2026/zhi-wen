@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
@@ -81,6 +82,11 @@ class SettingsActivity : Activity() {
             diagValue
         ) { chooseDiagnostics() })
         content.addView(sectionTitle("数据管理"))
+        content.addView(settingRow(
+            "导入 Edge 收藏夹",
+            "选择 Edge 导出的 HTML 收藏夹文件；合并到现有书签，自动跳过重复网址。",
+            itemText("选择 HTML 文件", 13f, Color.rgb(35, 105, 190))
+        ) { chooseEdgeBookmarks() })
         content.addView(settingRow(
             "本地备份与恢复",
             "加密导出或恢复账号、设置、书签、历史记录和密码库；不包含网站登录状态。",
@@ -229,6 +235,64 @@ class SettingsActivity : Activity() {
                 dialog.dismiss()
                 refreshValues()
             }.setNegativeButton("取消", null).show()
+    }
+
+    private fun chooseEdgeBookmarks() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/html"
+        }
+        try {
+            startActivityForResult(intent, REQ_EDGE_BOOKMARKS)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "找不到文件选择器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_EDGE_BOOKMARKS || resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        try {
+            val html = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                val text = it.readText()
+                if (text.length > 10 * 1024 * 1024) throw IllegalArgumentException("文件超过 10 MB")
+                text
+            } ?: throw IllegalArgumentException("无法读取文件")
+            val entries = EdgeBookmarkImporter.parse(html)
+            if (entries.isEmpty()) {
+                Toast.makeText(this, "没有找到可导入的 HTTP/HTTPS 书签", Toast.LENGTH_LONG).show()
+                return
+            }
+            val bookmarkStore = BookmarkStore(this)
+            val saved = bookmarkStore.load()
+            val knownUrls = saved.items.mapTo(HashSet()) { it.url }
+            val folderIds = saved.folders.associate { it.name to it.id }.toMutableMap()
+            val now = System.currentTimeMillis()
+            var imported = 0
+            for (entry in entries) {
+                if (!knownUrls.add(entry.url)) continue
+                val folderId = entry.folderPath?.let { path ->
+                    folderIds.getOrPut(path) {
+                        BookmarkFolder.newId().also { id ->
+                            saved.folders.add(BookmarkFolder(id, path, now))
+                        }
+                    }
+                }
+                saved.items.add(0, Bookmark(entry.title, entry.url, folderId, now))
+                imported++
+            }
+            if (imported > 0) bookmarkStore.save(saved.items, saved.folders)
+            val message = if (imported > 0) "成功导入 $imported 个书签，跳过 ${entries.size - imported} 个重复网址" else "书签已存在，没有新增内容"
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "导入失败：${e.message ?: "文件格式无效"}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private companion object {
+        const val REQ_EDGE_BOOKMARKS = 4713
     }
 
     private fun openDefaultAppsSettings() {
