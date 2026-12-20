@@ -639,6 +639,7 @@ class BrowserActivity : Activity() {
 
     /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
     private fun selectTab(tab: Tab) {
+        PasswordVault.activeAccountId = tab.envId
         if (!translationExtensionReady) {
             current = tab
             pendingTranslationTab = tab
@@ -914,7 +915,10 @@ class BrowserActivity : Activity() {
         val ids = envStore.takePendingClear()
         if (ids.isNotEmpty()) {
             val storage = Gecko.runtime(this).storageController
-            for (id in ids) storage.clearDataForSessionContext(id)
+            for (id in ids) {
+                storage.clearDataForSessionContext(id)
+                PasswordVault.removeAccount(this, id)
+            }
             history.removeEnvs(ids)
         }
         wipePendingData()
@@ -2730,6 +2734,7 @@ class BrowserActivity : Activity() {
         popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
         popup.menu.add(0, MENU_HISTORY, 7, "历史记录")
         popup.menu.add(0, MENU_DOWNLOADS, 8, "下载")
+        if (tab != null) popup.menu.add(0, MENU_PASSWORDS, 9, "密码管理")
         // 收进主菜单的扩展：和“下载”同一个 order，按添加顺序排在它后面、扩展管理前面
         for ((i, entry) in extensionMenuActions.withIndex()) {
             val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
@@ -2749,6 +2754,9 @@ class BrowserActivity : Activity() {
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
                 MENU_DOWNLOADS -> downloadsPage.show()
+                MENU_PASSWORDS -> current?.envId?.let { id ->
+                    startActivity(Intent(this, PasswordsActivity::class.java).putExtra(PasswordsActivity.EXTRA_ACCOUNT_ID, id))
+                }
                 MENU_EXTENSIONS -> {
                     needEnvRefresh = true
                     needExtensionRefresh = true
@@ -4129,6 +4137,7 @@ class BrowserActivity : Activity() {
         private const val MENU_EXTENSIONS = 9
         private const val MENU_DIAG = 10
         private const val MENU_TRANSLATE = 11
+        private const val MENU_PASSWORDS = 12
         private const val MENU_EXT_BASE = 1000
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
