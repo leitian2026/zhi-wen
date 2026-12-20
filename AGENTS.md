@@ -39,7 +39,7 @@
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
 - `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）；同时注册唯一的 `Autocomplete.StorageDelegate`，负责登录信息读取 / 保存，并启用单条候选自动填充。
 - `Passwords.kt`：`PasswordVault` / `SavedLogin`。密码库用 SQLite 保存，按 `account_id` 隔离；密码使用 Android Keystore AES-GCM 加密，GeckoView 登录表单自动保存 / 填充通过 Autocomplete API 接入。运行时读取只返回当前活动标签所属账号的凭据；保存确认时再把来源标签的账号 ID 绑定到该条记录。 浏览器进入前台时恢复当前账号范围，离开前台时立即清空活动账号，避免后台延迟回调继续访问密码库。
-- `PasswordsActivity.kt`：当前账号的密码管理页，可查看、复制、添加、编辑和删除登录信息；由浏览器菜单“密码管理”打开。
+- `PasswordsActivity.kt`：当前账号的密码管理页，支持按网站地址 / 用户名搜索，并可查看、复制用户名或密码、添加、编辑和删除登录信息；每条记录直接显示常用操作；由浏览器菜单“密码管理”打开。
 - `Ui.kt`：边到边适配、dp 换算、系统栏图标深浅色、账号颜色淡色 / 圆点、起名对话框。
 - 应用图标：自适应图标，全矢量（`res/drawable/ic_launcher_background.xml`、`ic_launcher_foreground.xml`、`ic_launcher_monochrome.xml`，入口 `res/mipmap-anydpi-v26/ic_launcher.xml`），蓝底白色地球线圈 + 三个账号色圆点；monochrome 供 Android 13+ 主题图标。Manifest 的 `icon` / `roundIcon` 指向 `@mipmap/ic_launcher`。
 - `Icons.kt`：用 Canvas 画的线条图标（后退、前进、起始页、刷新、更多（竖三点）、搜索、加号、关闭、星标、历史（时钟）、下载、文件、文件夹、排序、新建文件夹、对勾），不依赖字体和图片资源。
