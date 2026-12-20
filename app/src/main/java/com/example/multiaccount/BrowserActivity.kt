@@ -894,6 +894,7 @@ class BrowserActivity : Activity() {
 
     /** 恢复覆盖了磁盘数据后，丢弃旧会话与内存快照，再从持久化存储完整重载。 */
     private fun reloadAfterRestore() {
+        needEnvRefresh = false
         if (listPage.visibility == View.VISIBLE) closeList()
         if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
         downloadsPage.hide()
