@@ -36,6 +36,8 @@ object AmoStore {
 
     /** 空关键词浏览 Mozilla 推荐扩展；非空关键词按相关度搜索 Android 扩展。 */
     fun search(query: String, page: Int): List<AmoAddon> {
+        val wantsAdGuard = query.filter { it.isLetterOrDigit() }
+            .contains("adguard", ignoreCase = true)
         val params = buildString {
             append("app=android&type=extension&page_size=$PAGE_SIZE&page=$page&lang=zh-CN")
             if (query.isBlank()) {
@@ -44,7 +46,17 @@ object AmoStore {
                 append("&q=").append(encode(query.take(100)))
             }
         }
-        val json = request("$API/addons/search/?$params")
+        val json = try {
+            request("$API/addons/search/?$params")
+        } catch (error: Exception) {
+            if (wantsAdGuard) {
+                val direct = runCatching { detail("adguard-adblocker") }
+                    .getOrNull()
+                    ?.takeIf { it.guid.isNotBlank() }
+                if (direct != null) return listOf(direct)
+            }
+            throw error
+        }
         val results = json.optJSONArray("results") ?: JSONArray()
         val found = buildList {
             for (i in 0 until results.length()) {
@@ -53,9 +65,7 @@ object AmoStore {
                 if (addon.slug.isNotBlank() && addon.guid.isNotBlank()) add(addon)
             }
         }
-        if (query.isBlank() || !query.contains("adguard", ignoreCase = true) ||
-            found.any { it.slug == "adguard-adblocker" }
-        ) return found
+        if (!wantsAdGuard || found.any { it.slug == "adguard-adblocker" }) return found
 
         // AdGuard AdBlocker is listed as Android-compatible on AMO. Resolve its canonical slug
         // when the search index omits it, while preserving any other matching results.
