@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -26,8 +26,15 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
         style = Paint.Style.FILL
         this.color = color
     }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        this.color = color
+        textAlign = Paint.Align.CENTER
+        textSize = 11f
+    }
     private val path = Path()
     private val arcBox = RectF(5f, 5f, 19f, 19f)
+    private val box = RectF()
 
     override fun draw(canvas: Canvas) {
         val b = bounds
@@ -118,6 +125,53 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                 path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f)
                 canvas.drawPath(path, stroke)
             }
+            Kind.GEAR -> {
+                canvas.drawCircle(12f, 12f, 6f, stroke)
+                canvas.drawCircle(12f, 12f, 2.3f, stroke)
+                for (i in 0 until 8) {
+                    val a = Math.PI / 4.0 * i
+                    val c = cos(a).toFloat()
+                    val sn = sin(a).toFloat()
+                    canvas.drawLine(12f + 6f * c, 12f + 6f * sn, 12f + 9.2f * c, 12f + 9.2f * sn, stroke)
+                }
+            }
+            Kind.DESKTOP -> {
+                box.set(3f, 4.5f, 21f, 16f)
+                canvas.drawRoundRect(box, 2f, 2f, stroke)
+                canvas.drawLine(12f, 16f, 12f, 19.5f, stroke)
+                canvas.drawLine(8f, 19.5f, 16f, 19.5f, stroke)
+            }
+            Kind.TRANSLATE -> {
+                canvas.drawText("文", 8.5f, 11.5f, textPaint)
+                canvas.drawText("A", 16f, 19.5f, textPaint)
+            }
+            Kind.CHAT -> {
+                path.moveTo(4f, 5f); path.lineTo(20f, 5f); path.lineTo(20f, 16f); path.lineTo(11f, 16f)
+                path.lineTo(7f, 20f); path.lineTo(7f, 16f); path.lineTo(4f, 16f); path.close()
+                canvas.drawPath(path, stroke)
+                canvas.drawLine(8f, 9f, 16f, 9f, stroke)
+                canvas.drawLine(8f, 12.5f, 13f, 12.5f, stroke)
+            }
+            Kind.UNDO -> {
+                canvas.save()
+                canvas.scale(-1f, 1f, 12f, 12f)
+                canvas.drawArc(arcBox, 30f, 300f, false, stroke)
+                path.moveTo(19.7f, 11.3f); path.lineTo(20.6f, 6.1f); path.lineTo(14.7f, 9.5f); path.close()
+                canvas.drawPath(path, fill)
+                canvas.restore()
+            }
+            Kind.KEY -> {
+                canvas.drawCircle(8f, 12f, 4f, stroke)
+                canvas.drawLine(12f, 12f, 20.5f, 12f, stroke)
+                canvas.drawLine(17f, 12f, 17f, 15.5f, stroke)
+                canvas.drawLine(20f, 12f, 20f, 14.5f, stroke)
+            }
+            Kind.PUZZLE -> {
+                box.set(5f, 9f, 19f, 20f)
+                canvas.drawRoundRect(box, 1.5f, 1.5f, stroke)
+                canvas.drawCircle(12f, 6.5f, 2.5f, stroke)
+                canvas.drawCircle(21f, 14.5f, 1.8f, stroke)
+            }
             Kind.FILE -> {
                 path.moveTo(7f, 3.5f); path.lineTo(14f, 3.5f); path.lineTo(18f, 7.5f)
                 path.lineTo(18f, 20.5f); path.lineTo(7f, 20.5f); path.close()
@@ -134,12 +188,14 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
     override fun setAlpha(alpha: Int) {
         stroke.alpha = alpha
         fill.alpha = alpha
+        textPaint.alpha = alpha
         invalidateSelf()
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
         stroke.colorFilter = colorFilter
         fill.colorFilter = colorFilter
+        textPaint.colorFilter = colorFilter
         invalidateSelf()
     }
 

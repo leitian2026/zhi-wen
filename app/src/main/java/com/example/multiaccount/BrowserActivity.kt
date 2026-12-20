@@ -3072,78 +3072,150 @@ class BrowserActivity : Activity() {
         return GeckoResult.fromValue(session)
     }
 
-    /** 菜单：锚定在三个点按钮上的下拉菜单（平板在右上角向下展开，手机在底栏向上展开）。 */
+    /** 主菜单里的一个格子：图标 + 文字。 */
+    private class MenuCell(val id: Int, val label: String, val icon: Icon.Kind, val tint: Int)
+
+    /**
+     * 菜单：锚定在三个点按钮上的面板（平板在右上角向下展开，手机在底栏向上展开）。
+     * 第一排四个常用入口（书签 / 历史 / 下载 / 设置），分隔线下面是四列网格，每个格子图标在上、文字在下。
+     * 每次点开时按当前标签状态重新生成，选中后先收起再执行。没有定时器，只由点击触发。
+     */
     private fun showBrowserMenu(anchor: View) {
-        val popup = PopupMenu(this, anchor, Gravity.END)
         val tab = current
+        val topCells = listOf(
+            MenuCell(MENU_BOOKMARKS, "书签", Icon.Kind.STAR_FILLED, BLUE),
+            MenuCell(MENU_HISTORY, "历史记录", Icon.Kind.HISTORY, BLUE),
+            MenuCell(MENU_DOWNLOADS, "下载", Icon.Kind.DOWNLOAD, BLUE),
+            MenuCell(MENU_SETTINGS, "设置", Icon.Kind.GEAR, BLUE)
+        )
+        val cells = ArrayList<MenuCell>()
         // 平板工具栏地址栏旁边已经有刷新按钮，菜单里只在手机布局放
-        if (!tablet) popup.menu.add(0, MENU_REFRESH, 0, if (tab?.loading == true) "停止加载" else "刷新")
+        if (!tablet) {
+            val loading = tab?.loading == true
+            cells.add(MenuCell(MENU_REFRESH, if (loading) "停止加载" else "刷新", if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, INK))
+        }
         if (tab != null && tab.url != null) {
-            popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
-            popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
-            popup.menu.add(0, MENU_TRANSLATE, 3, "翻译")
+            val saved = bookmarks.any { it.url == tab.url }
+            cells.add(MenuCell(MENU_BOOKMARK, if (saved) "移除书签" else "添加书签", if (saved) Icon.Kind.STAR_FILLED else Icon.Kind.STAR, INK))
+            cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
+            cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
+            cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
             val currentUrl = tab.url
             if (!tab.desktop && currentUrl != null && youtubeLiveChatUrl(currentUrl) != null) {
-                popup.menu.add(0, MENU_YOUTUBE_CHAT, 4, "YouTube 实时聊天（新标签）")
-                popup.menu.add(
-                    0, MENU_YOUTUBE_CHAT_INLINE, 5,
-                    if (tab.id in youtubeChatExpandedTabs) "收起直播下方实时聊天" else "直播下方展开实时聊天"
+                cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
+                cells.add(
+                    MenuCell(
+                        MENU_YOUTUBE_CHAT_INLINE,
+                        if (tab.id in youtubeChatExpandedTabs) "收起下方聊天" else "下方展开聊天",
+                        Icon.Kind.CHAT, INK
+                    )
                 )
             }
-            popup.menu.add(0, MENU_BOOKMARK, 6, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
         }
-        popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
-        popup.menu.add(0, MENU_HISTORY, 7, "历史记录")
-        popup.menu.add(0, MENU_DOWNLOADS, 8, "下载")
-        popup.menu.add(0, MENU_RECENT_CLOSED, 9, "最近关闭的标签页")
-        if (tab != null) popup.menu.add(0, MENU_PASSWORDS, 9, "密码管理")
-        // 收进主菜单的扩展：和“下载”同一个 order，按添加顺序排在它后面、扩展管理前面
+        cells.add(MenuCell(MENU_RECENT_CLOSED, "最近关闭的标签页", Icon.Kind.UNDO, INK))
+        if (tab != null) cells.add(MenuCell(MENU_PASSWORDS, "密码管理", Icon.Kind.KEY, INK))
+        // 收进主菜单的扩展：排在扩展管理前面
         for ((i, entry) in extensionMenuActions.withIndex()) {
             val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
             val name = entry.first.metaData.name ?: entry.first.id
-            popup.menu.add(0, MENU_EXT_BASE + i, 9, if (badgeText != null) "$name（$badgeText）" else name)
+            cells.add(MenuCell(MENU_EXT_BASE + i, if (badgeText != null) "$name（$badgeText）" else name, Icon.Kind.PUZZLE, INK))
         }
-        popup.menu.add(0, MENU_EXTENSIONS, 10, "扩展管理")
-        popup.menu.add(0, MENU_SETTINGS, 11, "设置")
-        if (diagOn) popup.menu.add(0, MENU_DIAG, 12, "导出诊断日志")
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                MENU_REFRESH -> current?.let { stopOrReload(it) }
-                MENU_DESKTOP -> toggleDesktop()
-                MENU_FIND -> openFind()
-                MENU_TRANSLATE -> openTranslateBar()
-                MENU_YOUTUBE_CHAT -> current?.let { tab ->
-                    val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
-                    if (chatUrl != null) openTab(tab.envId, chatUrl)
-                }
-                MENU_YOUTUBE_CHAT_INLINE -> current?.let { toggleYoutubeLiveChatBelow(it) }
-                MENU_BOOKMARK -> toggleBookmark()
-                MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
-                MENU_HISTORY -> showList(LIST_HISTORY)
-                MENU_DOWNLOADS -> downloadsPage.show()
-                MENU_RECENT_CLOSED -> showRecentlyClosed()
-                MENU_PASSWORDS -> current?.envId?.let { id ->
-                    startActivity(Intent(this, PasswordsActivity::class.java).putExtra(PasswordsActivity.EXTRA_ACCOUNT_ID, id))
-                }
-                MENU_EXTENSIONS -> {
-                    needEnvRefresh = true
-                    needExtensionRefresh = true
-                    startActivity(Intent(this, ExtensionsActivity::class.java))
-                }
-                MENU_DIAG -> exportDiagnosticLog()
-                MENU_SETTINGS -> {
-                    needEnvRefresh = true
-                    needExtensionRefresh = true
-                    startActivity(Intent(this, SettingsActivity::class.java))
-                }
-                else -> extensionMenuActions.getOrNull(item.itemId - MENU_EXT_BASE)?.let { entry ->
-                    // 弹窗锚定在三个点按钮上；点击只触发这一个扩展动作
-                    clickExtensionAction(anchor, entry.first, entry.second)
-                }
+        cells.add(MenuCell(MENU_EXTENSIONS, "扩展管理", Icon.Kind.PUZZLE, INK))
+        if (diagOn) cells.add(MenuCell(MENU_DIAG, "导出诊断日志", Icon.Kind.FILE, INK))
+
+        var popup: PopupWindow? = null
+        val pick: (Int) -> Unit = { id ->
+            popup?.dismiss()
+            onBrowserMenuPick(id, anchor)
+        }
+        fun cellView(c: MenuCell): View = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            minimumHeight = dp(84)
+            background = rowRipple()
+            setOnClickListener { pick(c.id) }
+            addView(ImageView(this@BrowserActivity).apply {
+                setImageDrawable(Icon(c.icon, c.tint, dp(24)))
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            addView(TextView(this@BrowserActivity).apply {
+                text = c.label
+                textSize = 12f
+                setTextColor(INK)
+                gravity = Gravity.CENTER
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+        fun rowOf(items: List<MenuCell>): View = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (i in 0 until MENU_COLUMNS) {
+                val child = if (i < items.size) cellView(items[i]) else View(this@BrowserActivity)
+                addView(child, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             }
-            true
         }
-        popup.show()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        box.addView(rowOf(topCells), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(View(this).apply { setBackgroundColor(Color.rgb(229, 229, 229)) },
+            LinearLayout.LayoutParams(MATCH, dp(1)).apply { setMargins(dp(8), dp(4), dp(8), dp(4)) })
+        for (chunk in cells.chunked(MENU_COLUMNS)) {
+            box.addView(rowOf(chunk), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val scroll = ScrollView(this).apply { addView(box) }
+
+        val metrics = resources.displayMetrics
+        val width = minOf(dp(344), metrics.widthPixels - dp(16))
+        // 内容太高（手机小屏）时限制高度，里面可以滚动
+        scroll.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val height = minOf(scroll.measuredHeight, metrics.heightPixels - dp(120))
+        val p = PopupWindow(scroll, width, height, true)
+        p.setBackgroundDrawable(rounded(Color.WHITE, 20))
+        p.elevation = dp(10).toFloat()
+        popup = p
+        p.showAsDropDown(anchor, 0, 0, Gravity.END)
+    }
+
+    private fun onBrowserMenuPick(id: Int, anchor: View) {
+        when (id) {
+            MENU_REFRESH -> current?.let { stopOrReload(it) }
+            MENU_DESKTOP -> toggleDesktop()
+            MENU_FIND -> openFind()
+            MENU_TRANSLATE -> openTranslateBar()
+            MENU_YOUTUBE_CHAT -> current?.let { tab ->
+                val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
+                if (chatUrl != null) openTab(tab.envId, chatUrl)
+            }
+            MENU_YOUTUBE_CHAT_INLINE -> current?.let { toggleYoutubeLiveChatBelow(it) }
+            MENU_BOOKMARK -> toggleBookmark()
+            MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
+            MENU_HISTORY -> showList(LIST_HISTORY)
+            MENU_DOWNLOADS -> downloadsPage.show()
+            MENU_RECENT_CLOSED -> showRecentlyClosed()
+            MENU_PASSWORDS -> current?.envId?.let { envId ->
+                startActivity(Intent(this, PasswordsActivity::class.java).putExtra(PasswordsActivity.EXTRA_ACCOUNT_ID, envId))
+            }
+            MENU_EXTENSIONS -> {
+                needEnvRefresh = true
+                needExtensionRefresh = true
+                startActivity(Intent(this, ExtensionsActivity::class.java))
+            }
+            MENU_DIAG -> exportDiagnosticLog()
+            MENU_SETTINGS -> {
+                needEnvRefresh = true
+                needExtensionRefresh = true
+                startActivity(Intent(this, SettingsActivity::class.java))
+            }
+            else -> extensionMenuActions.getOrNull(id - MENU_EXT_BASE)?.let { entry ->
+                // 弹窗锚定在三个点按钮上；点击只触发这一个扩展动作
+                clickExtensionAction(anchor, entry.first, entry.second)
+            }
+        }
     }
 
     // ───────────────────────── 诊断日志 ─────────────────────────
@@ -4537,6 +4609,7 @@ class BrowserActivity : Activity() {
         private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
         private const val MENU_EXT_BASE = 1000
+        private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
         private const val TRANSLATION_NATIVE_APP = "browser"
