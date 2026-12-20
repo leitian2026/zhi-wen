@@ -4623,6 +4623,8 @@ class BrowserActivity : Activity() {
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
+        /** Tab 内部进度记录的起始值，不用于视觉填充。 */
+        private const val PROGRESS_MIN = 8
         /** 连接阶段浅色细线；开始加载后切换为 BLUE 实色。 */
         private val PROGRESS_CONNECTING = Color.rgb(170, 195, 220)
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
