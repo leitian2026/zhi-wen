@@ -557,17 +557,18 @@ class BrowserActivity : Activity() {
             diagOn = diag
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
         }
-        // 设置页可能导入了书签；回到前台时同步一次共享书签数据。
-        val latestBookmarks = bookmarkStore.load()
-        bookmarks.clear()
-        bookmarks.addAll(latestBookmarks.items)
-        bookmarkFolders.clear()
-        bookmarkFolders.addAll(latestBookmarks.folders)
-        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
         if (consumeRestoreRefresh()) {
             reloadAfterRestore()
         } else if (needEnvRefresh) {
+            // 只有从设置 / 扩展管理页返回时才重新读取可能被外部修改的共享数据；
+            // 普通前后台切换不重复解析整份书签 JSON。
             needEnvRefresh = false
+            val latestBookmarks = bookmarkStore.load()
+            bookmarks.clear()
+            bookmarks.addAll(latestBookmarks.items)
+            bookmarkFolders.clear()
+            bookmarkFolders.addAll(latestBookmarks.folders)
+            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
             reconcileEnvs()
         }
         if (needExtensionRefresh) {
@@ -721,9 +722,13 @@ class BrowserActivity : Activity() {
         if (s == null && url != null) {
             tab.loading = true
             tab.progress = PROGRESS_MIN
+            // 如果用户在 load() 的帧回调执行前切回这个标签，直接消费待加载地址。
+            // 随后到达的旧帧回调会因 pendingUri 已清空而退出，避免重复创建 / 重复加载。
+            val pending = tab.pendingUri
+            tab.pendingUri = null
             s = createSession(tab)
             attach(s)
-            s.loadUri(url)
+            s.loadUri(pending ?: url)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
         }
