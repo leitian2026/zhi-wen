@@ -3,6 +3,7 @@ package com.example.multiaccount
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -13,6 +14,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
@@ -23,6 +26,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Firefox WebExtension 管理页。所有网络操作都由用户明确触发。 */
@@ -44,6 +48,10 @@ class ExtensionsActivity : Activity() {
     private var storeLoading = false
     private var storeLoaded = false
     private var storeRequestId = 0
+    private var storePendingSearch = false
+    private val iconExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "amo-addon-icons").apply { isDaemon = true }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -500,7 +508,10 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun loadStorePage(reset: Boolean) {
-        if (storeLoading) return
+        if (storeLoading) {
+            if (reset) storePendingSearch = true
+            return
+        }
         if (reset) {
             storeQuery = storeSearch.text.toString().trim()
             storePage = 1
@@ -533,6 +544,10 @@ class ExtensionsActivity : Activity() {
                     storeStatus.text = "商店加载失败：${error.message ?: error.javaClass.simpleName}"
                     storeLoadMore.isEnabled = true
                 }
+                if (storePendingSearch) {
+                    storePendingSearch = false
+                    loadStorePage(reset = true)
+                }
             }
         }.start()
     }
@@ -544,11 +559,38 @@ class ExtensionsActivity : Activity() {
         background = rounded(Color.WHITE, 14)
         elevation = Ui.dp(context, 1).toFloat()
 
-        val first = addon.name.firstOrNull()?.uppercaseChar()?.toString() ?: "＋"
-        addView(text(first, 20f, BLUE, true).apply {
-            gravity = Gravity.CENTER
+        val iconBox = FrameLayout(context).apply {
             background = rounded(Color.rgb(235, 241, 249), 8)
-        }, LinearLayout.LayoutParams(Ui.dp(context, 42), Ui.dp(context, 42)))
+        }
+        val first = addon.name.firstOrNull()?.uppercaseChar()?.toString() ?: "＋"
+        val fallback = text(first, 20f, BLUE, true).apply {
+            gravity = Gravity.CENTER
+        }
+        val icon = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            contentDescription = "${addon.name} 图标"
+            tag = addon.slug
+        }
+        iconBox.addView(fallback, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        iconBox.addView(icon, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        addView(iconBox, LinearLayout.LayoutParams(Ui.dp(context, 42), Ui.dp(context, 42)))
+        if (!addon.iconUrl.isNullOrBlank()) {
+            iconExecutor.execute {
+                val bitmap = AmoStore.loadIcon(applicationContext, addon)
+                if (bitmap != null) runOnUiThread {
+                    if (!isFinishing && !isDestroyed && icon.tag == addon.slug) {
+                        icon.setImageBitmap(bitmap)
+                        icon.visibility = View.VISIBLE
+                        fallback.visibility = View.GONE
+                    }
+                }
+            }
+        }
 
         val details = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -649,6 +691,7 @@ class ExtensionsActivity : Activity() {
     override fun onDestroy() {
         cancelPendingPrompt?.invoke()
         controller.setPromptDelegate(null)
+        iconExecutor.shutdownNow()
         super.onDestroy()
     }
 
