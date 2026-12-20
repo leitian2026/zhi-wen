@@ -54,7 +54,7 @@ object PasswordVault {
         databaseHelper?.let{return it}
         synchronized(databaseLock) {
             databaseHelper?.let{return it}
-            return helper(context).also{databaseHelper=it}
+            return Helper(context.applicationContext).also{databaseHelper=it}
         }
     }
 
