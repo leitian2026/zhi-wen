@@ -66,7 +66,7 @@ class Prompts(private val activity: Activity) {
         prompt.title?.takeIf { it.isNotBlank() } ?: fallback
 
     /** titleOf：没有标题时对话框用的标题（一般是当前网站的域名）。 */
-    fun delegate(fallbackTitle: () -> String): GeckoSession.PromptDelegate =
+    fun delegate(fallbackTitle: () -> String, accountId: () -> String): GeckoSession.PromptDelegate =
         object : GeckoSession.PromptDelegate {
 
             override fun onAlertPrompt(
@@ -224,10 +224,16 @@ class Prompts(private val activity: Activity) {
                     .setMessage("是否将这个网站的登录信息加密保存在当前浏览器账号中？")
                     .setOnCancelListener { reply.send { request.dismiss() } }
                 if (options.size == 1) {
-                    builder.setPositiveButton("保存") { _, _ -> reply.send { request.confirm(options[0]) } }
+                    builder.setPositiveButton("保存") { _, _ ->
+                        PasswordVault.associateSaveAccount(options[0].value.guid, accountId())
+                        reply.send { request.confirm(options[0]) }
+                    }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
                 } else {
-                    builder.setItems(labels) { _, which -> reply.send { request.confirm(options[which]) } }
+                    builder.setItems(labels) { _, which ->
+                        PasswordVault.associateSaveAccount(options[which].value.guid, accountId())
+                        reply.send { request.confirm(options[which]) }
+                    }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
                 }
                 builder.show()
