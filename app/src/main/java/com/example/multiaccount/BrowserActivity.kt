@@ -197,6 +197,7 @@ class BrowserActivity : Activity() {
     private var extensionPopupSession: GeckoSession? = null
     private var extensionPopupId: String? = null
     private var extensionPopupAnchor: View? = null
+    private var extensionPopupView: GeckoView? = null
     private var needExtensionRefresh = false
     // 被用户“收进主菜单”的扩展 id；只在 loadInstalledExtensions 时从本地设置读一次
     private var extensionHidden: Set<String> = emptySet()
@@ -1306,7 +1307,7 @@ class BrowserActivity : Activity() {
         starButton = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
             contentDescription = "书签"
-            background = ripple()
+            background = ripple(22)
             setOnClickListener { toggleBookmark() }
         }
         val urlBox = FrameLayout(this)
@@ -1345,7 +1346,9 @@ class BrowserActivity : Activity() {
         val menu = iconButton(Icon.Kind.MORE, "菜单") {}
         menu.setOnClickListener { showBrowserMenu(it) }
         for (v in listOf(count, menu)) {
-            bar.addView(v, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+            // 标签数方框 18dp，格子 32dp（两边各留 7dp）；菜单按钮 40dp
+            val cellWidth = if (v === count) dp(32) else dp(40)
+            bar.addView(v, LinearLayout.LayoutParams(cellWidth, dp(40)).apply { leftMargin = dp(2) })
             v.visibility = View.GONE
             tabletOnly.add(v)
         }
@@ -1384,7 +1387,7 @@ class BrowserActivity : Activity() {
     private fun tabCountButton(): View {
         val cell = FrameLayout(this).apply {
             contentDescription = "标签页"
-            background = ripple()
+            background = ripple(18)
             setOnClickListener { showSwitcher() }
         }
         val countText = TextView(this).apply {
@@ -2116,7 +2119,7 @@ class BrowserActivity : Activity() {
                     it.clipChildren = false
                     it.clipToPadding = false
                     it.background = ripple(20)
-                    extensionActionRow.addView(it, LinearLayout.LayoutParams(dp(40), dp(40)))
+                    extensionActionRow.addView(it, LinearLayout.LayoutParams(dp(36), dp(40)))
                 }
             }
             val (extension, action, browserAction) = item
@@ -2161,10 +2164,8 @@ class BrowserActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
         }.also {
-            // 图标 20dp：左边留 7dp，垂直居中（和刷新按钮的图标中心对齐）；角标在 26dp 范围的右上角
-            button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER_VERTICAL or Gravity.START).apply {
-                marginStart = dp(7)
-            })
+            // 格子 36dp，图标 20dp 水平垂直居中（两边各留 8dp，和刷新按钮的图标中心对齐）；角标贴在格子右上角
+            button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
         }
         if (iconView.tag == icon) return
         iconView.tag = icon
@@ -2208,7 +2209,7 @@ class BrowserActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
             ).apply {
                 topMargin = dp(7)
-                marginEnd = dp(7)
+                marginEnd = dp(2)
             })
         }
         val shownText = badgeText.take(4)
@@ -2221,12 +2222,31 @@ class BrowserActivity : Activity() {
         if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
     }
 
+    /** 扩展弹窗收尾：清掉状态、释放视图和会话。弹窗被关掉、显示失败、残留状态都走这里。 */
+    private fun releaseExtensionPopup(session: GeckoSession) {
+        if (extensionPopupSession !== session) return
+        val view = extensionPopupView
+        extensionPopup = null
+        extensionPopupSession = null
+        extensionPopupId = null
+        extensionPopupAnchor = null
+        extensionPopupView = null
+        try { view?.releaseSession() } catch (_: Exception) { }
+        try { session.close() } catch (_: Exception) { }
+    }
+
     private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {
         val existing = extensionPopupSession
         if (existing != null) {
-            if (force && extensionPopupId == extension.id) return GeckoResult.fromValue(existing)
-            extensionPopup?.dismiss()
-            if (!force) return null
+            if (extensionPopup?.isShowing == true) {
+                if (force && extensionPopupId == extension.id) return GeckoResult.fromValue(existing)
+                extensionPopup?.dismiss()
+                if (!force) return null
+            } else {
+                // 上一次没有真正显示出来（显示失败或已被系统收掉）留下的残留：清掉，当作没有弹窗，
+                // 否则之后每次点击都会被当成“关闭弹窗”而什么也不显示
+                releaseExtensionPopup(existing)
+            }
         }
         if (current == null) return null
         val session = GeckoSession()
@@ -2237,16 +2257,7 @@ class BrowserActivity : Activity() {
             setBackgroundDrawable(ColorDrawable(Color.WHITE))
             elevation = dp(12).toFloat()
             isOutsideTouchable = true
-            setOnDismissListener {
-                if (extensionPopupSession === session) {
-                    extensionPopup = null
-                    extensionPopupSession = null
-                    extensionPopupId = null
-                    extensionPopupAnchor = null
-                    try { view.releaseSession() } catch (_: Exception) { }
-                    try { session.close() } catch (_: Exception) { }
-                }
-            }
+            setOnDismissListener { releaseExtensionPopup(session) }
         }
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) {
@@ -2257,12 +2268,22 @@ class BrowserActivity : Activity() {
         view.setSession(session)
         extensionPopup = popup
         extensionPopupSession = session
+        extensionPopupView = view
         extensionPopupId = extension.id
         val anchor = extensionPopupAnchor?.takeIf { it.isAttachedToWindow }
-            ?: extensionActionAnchors[extension.id]
+            ?: extensionActionAnchors[extension.id]?.takeIf { it.isAttachedToWindow }
             ?: urlInput
-        try { popup.showAsDropDown(anchor) } catch (_: Exception) {
-            popup.dismiss()
+        extensionPopupAnchor = anchor
+        var shown = try { popup.showAsDropDown(anchor); true } catch (_: Exception) { false }
+        if (!shown) {
+            // 锚点按钮不可用（刚被重建、窗口还没准备好等）：改贴在窗口右上角
+            shown = try {
+                popup.showAtLocation(window.decorView, Gravity.TOP or Gravity.END, dp(8), dp(72))
+                true
+            } catch (_: Exception) { false }
+        }
+        if (!shown) {
+            releaseExtensionPopup(session)
             Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
             return null
         }
@@ -3480,13 +3501,11 @@ class BrowserActivity : Activity() {
         }
 
     /**
-     * 图标按钮的点按反馈：以控件中心为圆心、半径固定的小圆。
+     * 图标按钮的点按反馈：控件正中一个圆，直径 = 图标自己的大小（iconDp），水纹波被遮罩限制在这个圆里，不会超出图标。
      * 不用主题自带的无边界水纹波：它的半径跟着控件大小走，大按钮和整行上会特别大。
      */
-    private fun ripple(radiusDp: Int = 20): Drawable =
-        RippleDrawable(ColorStateList.valueOf(Color.argb(48, 0, 0, 0)), null, null).apply {
-            radius = dp(radiusDp)
-        }
+    private fun ripple(iconDp: Int = 24): Drawable =
+        RippleDrawable(ColorStateList.valueOf(Color.argb(48, 0, 0, 0)), null, CircleMask(dp(iconDp)))
 
     /** 整行 / 文字按钮的点按反馈：限制在控件自己的范围内，不向外扩散。 */
     private fun rowRipple(): Drawable =

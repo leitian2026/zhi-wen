@@ -522,8 +522,9 @@ class DownloadsPage(
 
     private fun dp(v: Int) = Ui.dp(activity, v)
 
+    /** 图标按钮的点按反馈：圆形、直径等于图标大小（24dp），不超出图标。 */
     private fun ripple() =
-        RippleDrawable(ColorStateList.valueOf(Color.argb(48, 0, 0, 0)), null, null).apply { radius = dp(20) }
+        RippleDrawable(ColorStateList.valueOf(Color.argb(48, 0, 0, 0)), null, CircleMask(dp(24)))
 
     private fun rowRipple() =
         RippleDrawable(ColorStateList.valueOf(Color.argb(30, 0, 0, 0)), null, ColorDrawable(Color.WHITE))

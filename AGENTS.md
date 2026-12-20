@@ -55,7 +55,7 @@
 - 标签切换页的卡片：左边是缩略图，右边是账号名、网页标题（没有时域名）和网址。缩略图只在内存里，不保存：每次打开切换页时给**当前标签**用 `GeckoView.capturePixels()` 截一张（缩到 240px 宽），其他标签用它们上一次被截的图；从没截过的显示账号色底。重启应用后缩略图都没有。
 - 点主页回到起始页后，该标签原来的后退历史没有了。
 - `load()` 先更新界面，再把重活（创建会话、`loadUri`，第一次还会启动 Gecko 引擎）推迟到两次一次性 `Choreographer` 帧回调之后（`startLoad`，用 `Tab.pendingUri` 只认最后一次）；点快捷方式 / 回车才能立刻有反应。快捷方式图标的按下效果是图标方块上限定范围的 `RippleDrawable`（`tileRipple`），不是整个格子的无边界水波纹。
-- 水纹波：不用主题自带的无边界水纹（半径跟着控件大小，大按钮和整行上会很大）。`ripple(radiusDp)`：无遮罩、半径固定的圆（图标按钮 20dp，标签上的 × 14dp）；`rowRipple()`：遮罩是控件自己的矩形，限制在范围内（联想行、“清空”）；`tileRipple()`：快捷方式图标方块。
+- 水纹波：不用主题自带的无边界水纹（半径跟着控件大小，大按钮和整行上会很大）。`ripple(iconDp)`：有遮罩的水纹波，遮罩是控件正中一个直径 = 图标大小的圆（`Ui.kt` 的 `CircleMask`；图标按钮 24dp、星星 22dp、标签数方框 18dp、扩展图标 20dp、标签上的 × 14dp），水纹波不会超出图标；`DownloadsPage` 自己的 `ripple()` 同理（24dp）；`rowRipple()`：遮罩是控件自己的矩形，限制在范围内（联想行、“清空”）；`tileRipple()`：快捷方式图标方块。
 - 防闪烁的约定：① `onLocationChange` 收到空白页（`about:blank`，会话刚打开时一定会先来一次）且标签已有网址时直接忽略，不清网址和标题；② `onPageStart` / `onProgressChange` / `onPageStop` 对空白页和“还没真正开始加载”（`Tab.started=false`，`createSession` 会重置）的事件一律忽略，进度条不会被空白页的开始 / 结束牵动；③ GeckoView 始终保持 VISIBLE，由不透明的起始页 / 空页面盖住它，不再切 INVISIBLE（SurfaceView 显示 / 隐藏会露出一帧黑色）；④ 回起始页（`goHome`）立刻不透明地盖上，不做从透明开始的淡入；后退时不再盖半透明底色（原来的 `flashCover` 已删除）；⑤ 地址栏和标签文字内容没变就不 `setText`。
 - 进度条 / 过渡：进度条是盖在页面顶端的 3dp 条（`pageFrame` 的子视图，不占布局空间，显示 / 隐藏时页面不会跳动）。`load()` 一调用就 `showProgress(PROGRESS_MIN)`（起始 8%，不等 `onPageStart`），但**延迟 `PROGRESS_DELAY_MS`（300ms）才淡入**：加载在这之前结束（`finishProgress` 发现还在 `progressPending`）就根本不显示。之后进度只往前走并用 `setProgress(p, true)` 动画推进；`onPageStop` 走到 100% 再淡出。起始页被撤掉时淡出 160ms（`markPainted`）。全是一次性属性动画，没有定时器。如果 `load()` 发起的加载最终没有触发 `onPageStart`（比如被拒绝），进度条会停在 8% 直到切换标签。
 - `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
@@ -121,4 +121,5 @@
 
 - 左上角账号名（`chip`）：点一下用当前标签的账号新开标签（`openTab(envId, startUrl())`，不弹选账号窗）。显示名由 `chipName` 决定：默认名“账号 N”只显示数字，自己起的名字最多 4 个字加省略号；账号名本身不改。
 - 标签条上标签的文字颜色用账号色（`styleStripTab`），当前标签加粗；新建标签的“选择账号”窗口里账号名整个用账号色（`coloredName`）。
-- 标签数方框 18dp（和刷新图标画出来的大小一致）；扩展图标 20dp 垂直居中，角标在 26dp 范围的右上角。
+- 标签数方框 18dp（和刷新图标画出来的大小一致），平板工具栏里它的格子宽 32dp（方框两边各留 7dp，手机底栏不变）；扩展图标 20dp，格子宽 36dp、图标水平垂直居中（两边各留 8dp），数字角标贴在格子右上角（`marginEnd` 2dp）。
+- 扩展弹窗（`toggleExtensionPopup`）：显示失败时必须调用 `releaseExtensionPopup` 清掉残留状态；上一次残留的弹窗（`isShowing == false`）在下一次点击时先清掉，否则之后每次点击都会被当成“关闭”。锚点按钮不可用时退回贴在窗口右上角。

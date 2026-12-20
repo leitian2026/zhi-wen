@@ -3,7 +3,12 @@ package com.example.multiaccount
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.View
@@ -89,4 +94,25 @@ object Ui {
                 window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         }
     }
+}
+
+/**
+ * 水纹波的遮罩：控件正中一个固定直径的圆（直径不超过控件自己的宽高）。
+ * 有遮罩的水纹波只在遮罩范围内扩散，所以反馈不会超出图标本身的大小。
+ */
+class CircleMask(private val diameter: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val r = minOf(diameter, b.width(), b.height()) / 2f
+        canvas.drawCircle(b.exactCenterX(), b.exactCenterY(), r, paint)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
