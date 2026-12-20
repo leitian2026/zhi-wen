@@ -2,6 +2,9 @@ name: Build APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
   build:
@@ -27,6 +30,9 @@ jobs:
           curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-9.6.0-bin.zip
           sudo unzip -q /tmp/gradle.zip -d /opt
           echo "/opt/gradle-9.6.0/bin" >> "$GITHUB_PATH"
+
+      # Cache Gradle distributions and dependency artifacts between workflow runs.
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Build release APK
         run: gradle --no-daemon assembleRelease
