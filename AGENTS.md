@@ -100,6 +100,15 @@
 - 删除浏览器账号时，在关闭该账号会话并清理 Gecko 网站数据的同一清理流程中删除该账号密码；仅清除网站 Cookie / 缓存时保留密码。
 - `Autocomplete.StorageDelegate` 是 Runtime 级接口且 fetch 回调不携带 session 参数；当前实现只在唯一活动标签切换时更新活动账号，并在保存确认时通过来源标签绑定账号。修改会话激活模型时必须重新审查账号隔离。
 
+## 本地备份与恢复约束
+
+- 本地备份由 `Backup.kt` 实现，使用系统 Storage Access Framework 选择单个文件；不申请存储权限、不使用云同步或后台任务。
+- 备份仅收集明确列出的 SharedPreferences（`envs`、`tabs`、`bookmarks`、`history`、`shortcuts`、`browser_settings`）和 `PasswordVault` 的登录记录；不要把 GeckoView 网站数据、Cookie、缓存或下载文件混入备份。
+- 备份整体使用 PBKDF2-HMAC-SHA256 派生密钥和 AES-256-GCM 加密；密码记录恢复时必须通过当前设备 Android Keystore 重新加密，禁止导出 Keystore 原始密钥。
+- 修改备份格式时递增版本并保留明确的版本校验；恢复前先验证文件格式、版本和认证标签，不能在密码错误或文件损坏时写入数据。
+- 恢复是覆盖操作，必须明确告知用户备份范围和不包含的网站登录态；恢复后重新打开浏览器。不要声称 Cookie 或网站登录态可以恢复。
+- 不增加自动备份、定时器、轮询、常驻服务或网络同步。
+
 ## WebExtensions 全局作用域约束
 
 - 应用进程只创建一个 `GeckoRuntime`；`BrowserExtensions.controller(context)` 是全浏览器唯一的 `WebExtensionController` 入口。禁止按账号 / `contextId` 创建独立扩展管理器。
