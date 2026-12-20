@@ -17,6 +17,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 当前浏览器账号的密码管理页。 */
 class PasswordsActivity : Activity() {
@@ -27,6 +30,10 @@ class PasswordsActivity : Activity() {
     private var authInProgress = false
     private var copiedClipLabel: String? = null
     private var copiedClipManager: ClipboardManager? = null
+    private var cachedLogins: List<SavedLogin>? = null
+    private var cachedUnreadableCount = 0
+    private var cachedAuditText = ""
+    private var cachedAuditColor = Color.GRAY
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,13 +99,14 @@ class PasswordsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!unlocked && !authInProgress) requestDeviceAuthentication()
-        if (unlocked && ::rows.isInitialized) refresh()
+        if (unlocked && ::rows.isInitialized) { if (cachedLogins == null) reloadData() else refresh() }
     }
 
     override fun onPause() {
         if (!authInProgress) {
             unlocked = false
             if (::rows.isInitialized) rows.removeAllViews()
+            clearMemoryCache()
         }
         clearCopiedPassword()
         super.onPause()
@@ -133,7 +141,7 @@ class PasswordsActivity : Activity() {
         authInProgress = false
         if (resultCode == RESULT_OK) {
             unlocked = true
-            refresh()
+            reloadData()
         } else {
             finish()
         }
@@ -150,84 +158,70 @@ class PasswordsActivity : Activity() {
         copiedClipManager = null
     }
 
+    private fun clearMemoryCache() {
+        cachedLogins = null
+        cachedUnreadableCount = 0
+        cachedAuditText = ""
+        cachedAuditColor = Color.GRAY
+    }
+
+    private fun reloadData() {
+        if (!unlocked) return
+        cachedUnreadableCount = PasswordVault.unreadableCount(this, accountId)
+        cachedLogins = PasswordVault.list(this, accountId)
+        val data = cachedLogins.orEmpty()
+        val weakCount = data.count { isWeakPassword(it.password) }
+        val duplicateCount = data.map { it.password }.let { it.size - it.toSet().size }
+        cachedAuditText = when {
+            data.isEmpty() -> ""
+            weakCount == 0 && duplicateCount == 0 -> "安全检查：未发现明显的弱密码或重复密码"
+            else -> "安全检查：$weakCount 条弱密码，$duplicateCount 条重复密码。建议修改为不同的强密码。"
+        }
+        cachedAuditColor = if (weakCount == 0 && duplicateCount == 0) Color.rgb(45, 125, 75) else Color.rgb(180, 90, 35)
+        refresh()
+    }
+
     private fun refresh() {
         if (!unlocked) return
         rows.removeAllViews()
         val query = if (::searchInput.isInitialized) searchInput.text.toString().trim() else ""
-        val unreadableCount = PasswordVault.unreadableCount(this, accountId)
-        if (unreadableCount > 0) {
-            rows.addView(text(
-                "密码库异常：有 $unreadableCount 条记录无法解密，已暂时隐藏。请勿清除应用数据或卸载应用；如果有此前的加密备份，请保留并通过备份恢复。当前备份也会因这些记录而被阻止，避免生成不完整文件。",
-                13f,
-                Color.rgb(175, 55, 45)
-            ).apply {
+        if (cachedUnreadableCount > 0) {
+            rows.addView(text("密码库异常：有 $cachedUnreadableCount 条记录无法解密，已暂时隐藏。请勿清除应用数据或卸载应用；如果有此前的加密备份，请保留并通过备份恢复。当前备份也会因这些记录而被阻止，避免生成不完整文件。", 13f, Color.rgb(175, 55, 45)).apply {
                 setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
                 setBackgroundColor(Color.rgb(255, 238, 235))
             })
         }
-        val data = PasswordVault.list(this, accountId).filter {
-            query.isBlank() ||
-                it.origin.contains(query, ignoreCase = true) ||
-                it.username.contains(query, ignoreCase = true)
-        }
-
-        if (data.isNotEmpty()) {
-            val passwords = data.map { it.password }
-            val weakCount = data.count { isWeakPassword(it.password) }
-            val duplicateCount = passwords.size - passwords.toSet().size
-            val audit = if (weakCount == 0 && duplicateCount == 0) {
-                "安全检查：未发现明显的弱密码或重复密码"
-            } else {
-                "安全检查：$weakCount 条弱密码，$duplicateCount 条重复密码。建议修改为不同的强密码。"
-            }
-            rows.addView(text(audit, 13f, if (weakCount == 0 && duplicateCount == 0) Color.rgb(45, 125, 75) else Color.rgb(180, 90, 35)).apply {
+        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }
+        if (data.isNotEmpty() && cachedAuditText.isNotEmpty()) {
+            rows.addView(text(cachedAuditText, 13f, cachedAuditColor).apply {
                 setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
             })
         }
-
         if (data.isEmpty()) {
-            val message = if (query.isBlank()) {
-                "暂无密码。登录网站并确认保存后，密码会显示在这里。"
-            } else {
-                "没有找到匹配的登录信息。"
-            }
-            rows.addView(text(message, 14f, Color.GRAY).apply {
-                setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 12))
-            })
+            val message = if (query.isBlank()) "暂无密码。登录网站并确认保存后，密码会显示在这里。" else "没有找到匹配的登录信息。"
+            rows.addView(text(message, 14f, Color.GRAY).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 12)) })
             return
         }
-
+        var previousHost = ""
         for (item in data) {
-            val host = try {
-                java.net.URI(item.origin).host ?: item.origin
-            } catch (_: Exception) {
-                item.origin
+            val host = try { java.net.URI(item.origin).host ?: item.origin } catch (_: Exception) { item.origin }
+            if (host != previousHost) {
+                rows.addView(text(host, 14f, Color.rgb(35, 105, 190), true).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 6)) })
+                previousHost = host
             }
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 10))
-                setBackgroundColor(Color.WHITE)
-            }
-            card.addView(text(host, 15f, Color.rgb(35, 45, 58), true))
-            card.addView(text(item.username, 13f, Color.GRAY).apply {
-                setPadding(0, Ui.dp(context, 3), 0, Ui.dp(context, 8))
-            })
-
-            val actions = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            }
+            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(context, 14), Ui.dp(context, 10), Ui.dp(context, 14), Ui.dp(context, 8)); setBackgroundColor(Color.WHITE) }
+            card.addView(text(item.username, 14f, Color.rgb(35, 45, 58), true))
+            val modified = if (item.updatedAt > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(item.updatedAt)) else "时间未知"
+            card.addView(text("最近修改：" + modified, 12f, Color.GRAY).apply { setPadding(0, Ui.dp(context, 3), 0, Ui.dp(context, 6)) })
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END or Gravity.CENTER_VERTICAL }
             actions.addView(actionText("查看") { showDetails(item) })
             actions.addView(actionText("复制密码") { copy("password", item.password, "密码已复制") })
             actions.addView(actionText("编辑") { edit(item) })
             actions.addView(actionText("删除") { confirmDelete(item) })
             card.addView(actions)
-            rows.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = Ui.dp(this@PasswordsActivity, 8)
-            })
+            rows.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@PasswordsActivity, 5) })
         }
     }
-
     private fun showDetails(item: SavedLogin) {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -331,7 +325,7 @@ class PasswordsActivity : Activity() {
                         pass.text.toString(),
                         item?.guid ?: java.util.UUID.randomUUID().toString()
                     )
-                    refresh()
+                    reloadData()
                 } catch (_: Exception) {
                     Toast.makeText(this, "保存失败，请检查网站地址、用户名和密码", Toast.LENGTH_LONG).show()
                 }
@@ -347,7 +341,7 @@ class PasswordsActivity : Activity() {
             .setMessage("删除 " + item.origin + " 的登录信息？")
             .setPositiveButton("删除") { _, _ ->
                 PasswordVault.delete(this, accountId, item.id)
-                refresh()
+                reloadData()
             }
             .setNegativeButton("取消", null)
             .show()
