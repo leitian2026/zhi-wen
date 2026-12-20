@@ -226,17 +226,17 @@ class Prompts(private val activity: Activity) {
                         val login = options[0].value
                         buildString {
                             append("网站：").append(login.origin)
-                            append("\\n账号：").append(login.username.ifBlank { "未识别" })
+                            append("\n账号：").append(login.username.ifBlank { "未识别" })
                             if (PasswordVault.hasGuid(activity, saveAccountId, login.guid)) {
-                                append("\\n确认后将更新该账号已保存的密码。")
+                                append("\n确认后将更新该账号已保存的密码。")
                             } else {
-                                append("\\n是否将登录信息加密保存在当前浏览器账号中？")
+                                append("\n是否将登录信息加密保存在当前浏览器账号中？")
                             }
                             if (options[0].hint == Autocomplete.SaveOption.Hint.LOW_CONFIDENCE) {
-                                append("\\n注意：此表单可能不是登录表单，请确认账号信息无误。")
+                                append("\n注意：此表单可能不是登录表单，请确认账号信息无误。")
                             }
                             if (options[0].hint == Autocomplete.SaveOption.Hint.GENERATED) {
-                                append("\\n这是网站生成的密码，请确认后保存。")
+                                append("\n这是网站生成的密码，请确认后保存。")
                             }
                         }
                     } else {
