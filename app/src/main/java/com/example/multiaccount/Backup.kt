@@ -110,27 +110,41 @@ object LocalBackup {
         val prefs = root.getJSONObject("preferences")
         val replacements = LinkedHashMap<String, Map<String, Any>>()
         for (name in preferenceFiles) {
-            val values = prefs.optJSONObject(name) ?: JSONObject()
+            require(prefs.has(name) && !prefs.isNull(name)) { "备份缺少设置数据：$name" }
+            val values = prefs.getJSONObject(name)
             val map = LinkedHashMap<String, Any>()
             val keys = values.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
                 val item = values.getJSONObject(key)
-                when (item.optString("type")) {
-                    "string" -> map[key] = item.getString("value")
-                    "boolean" -> map[key] = item.getBoolean("value")
-                    "int" -> map[key] = item.getInt("value")
-                    "long" -> map[key] = item.getLong("value")
-                    "float" -> map[key] = item.getDouble("value").toFloat()
+                val value: Any = when (item.getString("type")) {
+                    "string" -> item.getString("value")
+                    "boolean" -> item.getBoolean("value")
+                    "int" -> item.getInt("value")
+                    "long" -> item.getLong("value")
+                    "float" -> item.getDouble("value").toFloat().also { require(it.isFinite()) }
                     "string_set" -> {
                         val array = item.getJSONArray("value")
                         val set = LinkedHashSet<String>()
                         for (i in 0 until array.length()) set.add(array.getString(i))
-                        map[key] = set
+                        set
                     }
+                    else -> error("备份包含不支持的设置类型：$name/$key")
                 }
+                map[key] = value
             }
             replacements[name] = map
+        }
+
+        val accountText = replacements["envs"]?.get("list") as? String
+            ?: error("备份缺少浏览器账号列表")
+        val accountArray = JSONArray(accountText)
+        val accountIds = LinkedHashSet<String>()
+        for (i in 0 until accountArray.length()) {
+            val account = accountArray.getJSONObject(i)
+            val id = account.getString("id")
+            require(id.isNotBlank() && accountIds.add(id)) { "备份中的账号标识为空或重复" }
+            require(account.getString("name").isNotBlank()) { "备份中存在无名称的账号" }
         }
 
         val logins = ArrayList<SavedLogin>()
@@ -148,23 +162,72 @@ object LocalBackup {
                 guid = item.optString("guid")
             ))
         }
+        PasswordVault.validateForRestore(logins, accountIds)
 
-        // 先完成格式和密码校验，再写入；偏好设置按文件整体替换，避免旧数据混入。
-        for ((name, values) in replacements) {
-            val editor = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear()
-            for ((key, value) in values) {
+        // 先完整保存当前状态。SharedPreferences 与 SQLite 没有共同事务，
+        // 因此任何一步失败都显式恢复全部原数据。
+        require(PasswordVault.unreadableCount(context) == 0) { "当前密码库存在无法解密的记录，无法安全执行覆盖恢复" }
+        val oldPreferences = LinkedHashMap<String, Map<String, Any>>()
+        for (name in preferenceFiles) {
+            val old = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).all
+            val copy = LinkedHashMap<String, Any>()
+            for ((key, value) in old) {
                 when (value) {
-                    is String -> editor.putString(key, value)
-                    is Boolean -> editor.putBoolean(key, value)
-                    is Int -> editor.putInt(key, value)
-                    is Long -> editor.putLong(key, value)
-                    is Float -> editor.putFloat(key, value)
-                    is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                    is String, is Boolean, is Int, is Long, is Float -> copy[key] = value
+                    is Set<*> -> {
+                        require(value.all { it is String }) { "当前设置包含无法备份的类型：$name/$key" }
+                        copy[key] = LinkedHashSet(value.filterIsInstance<String>())
+                    }
+                    else -> error("当前设置包含无法备份的类型：$name/$key")
                 }
             }
-            check(editor.commit()) { "恢复设置失败：$name" }
+            oldPreferences[name] = copy
         }
-        PasswordVault.replaceAll(context, logins)
+        val oldLogins = PasswordVault.listAll(context)
+
+        try {
+            for ((name, values) in replacements) writePreferences(context, name, values)
+            PasswordVault.replaceAll(context, logins)
+        } catch (failure: Throwable) {
+            var rollbackFailure: Throwable? = null
+            for ((name, values) in oldPreferences) {
+                try {
+                    writePreferences(context, name, values)
+                } catch (e: Throwable) {
+                    if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
+                }
+            }
+            try {
+                PasswordVault.replaceAll(context, oldLogins)
+            } catch (e: Throwable) {
+                if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
+            }
+            if (rollbackFailure != null) {
+                failure.addSuppressed(rollbackFailure)
+                throw IllegalStateException("恢复失败，且原数据回滚也未能完整完成；请勿清除应用数据。", failure)
+            }
+            throw failure
+        }
+    }
+
+    private fun writePreferences(
+        context: android.content.Context,
+        name: String,
+        values: Map<String, Any>
+    ) {
+        val editor = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear()
+        for ((key, value) in values) {
+            when (value) {
+                is String -> editor.putString(key, value)
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+                else -> error("不支持的设置类型：$name/$key")
+            }
+        }
+        check(editor.commit()) { "恢复设置失败：$name" }
     }
 
     private fun encrypt(plain: ByteArray, password: CharArray): ByteArray {
