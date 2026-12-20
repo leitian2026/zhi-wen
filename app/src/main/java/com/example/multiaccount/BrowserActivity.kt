@@ -2181,9 +2181,9 @@ class BrowserActivity : Activity() {
             val textColor = action.badgeTextColor ?: Color.WHITE
             if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
             val backgroundColor = action.badgeBackgroundColor ?: BLUE
-            if (badge.tag != backgroundColor) {
+            val currentBackgroundColor = (badge.background as? GradientDrawable)?.color?.defaultColor
+            if (currentBackgroundColor != backgroundColor) {
                 badge.background = rounded(backgroundColor, 10)
-                badge.tag = backgroundColor
             }
             if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
         }
