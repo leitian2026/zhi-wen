@@ -64,6 +64,8 @@ class DownloadsPage(
     private val empty: TextView
     private val list: ListView
     private val adapter = Adapter()
+    private val blueTint = ColorStateList.valueOf(BLUE)
+    private val mutedTint = ColorStateList.valueOf(MUTED)
     /** 列表的展开形式：String = 分组标题，DownloadItem = 一条下载。 */
     private val rows = ArrayList<Any>()
     private var totalSpace = -1L
@@ -138,7 +140,10 @@ class DownloadsPage(
             divider = null
             dividerHeight = 0
             setOnItemClickListener { _, _, position, _ ->
-                (rows.getOrNull(position) as? DownloadItem)?.let { open(it) }
+                (rows.getOrNull(position) as? DownloadItem)?.let {
+                    // 下载中：单击暂停 / 继续；已完成：打开
+                    if (it.state == DownloadItem.RUNNING) togglePause(it) else open(it)
+                }
             }
         }
         empty = TextView(activity).apply {
@@ -239,7 +244,12 @@ class DownloadsPage(
 
     override fun onItemChanged(item: DownloadItem) {
         if (!isShowing) return
-        // 只刷新看得见的、对应这一条的那一行
+        refreshRow(item)
+        if (item.state != DownloadItem.RUNNING) refreshHeader()
+    }
+
+    /** 只刷新看得见的、对应这一条的那一行。 */
+    private fun refreshRow(item: DownloadItem) {
         for (i in 0 until list.childCount) {
             val h = list.getChildAt(i).tag as? Holder ?: continue
             if (h.item === item) {
@@ -247,7 +257,11 @@ class DownloadsPage(
                 break
             }
         }
-        if (item.state != DownloadItem.RUNNING) refreshHeader()
+    }
+
+    private fun togglePause(item: DownloadItem) {
+        item.setPaused(!item.paused)
+        refreshRow(item)
     }
 
     override fun onListChanged() {
@@ -387,8 +401,11 @@ class DownloadsPage(
                 val p = item.percent
                 h.bar.visibility = View.VISIBLE
                 h.bar.progress = maxOf(p, 0)
-                text = if (p >= 0) "$p%  ·  ${size(item.done)} / ${size(item.total)}"
+                val base = if (p >= 0) "$p%  ·  ${size(item.done)} / ${size(item.total)}"
                 else "已下载 ${size(item.done)}"
+                text = if (item.paused) "已暂停  ·  $base" else base
+                val tint = if (item.paused) mutedTint else blueTint
+                if (h.bar.progressTintList !== tint) h.bar.progressTintList = tint
                 h.status.setTextColor(MUTED)
             }
             DownloadItem.DONE -> {
@@ -415,21 +432,27 @@ class DownloadsPage(
     private fun showMenu(anchorView: View, item: DownloadItem) {
         val popup = PopupMenu(activity, anchorView, Gravity.END)
         if (item.state == DownloadItem.RUNNING) {
-            popup.menu.add(0, M_CANCEL, 0, "取消下载")
+            popup.menu.add(0, M_PAUSE, 0, if (item.paused) "继续" else "暂停")
+            popup.menu.add(0, M_CANCEL, 1, "取消下载")
         } else {
             if (item.state == DownloadItem.DONE) {
                 popup.menu.add(0, M_OPEN, 0, "打开")
-                if (item.uri != null) popup.menu.add(0, M_SHARE, 1, "分享")
+                if (item.uri != null) {
+                    popup.menu.add(0, M_SHARE, 1, "分享")
+                    popup.menu.add(0, M_RENAME, 2, "重命名")
+                }
             }
-            popup.menu.add(0, M_REMOVE, 2, "删除记录")
+            popup.menu.add(0, M_REMOVE, 3, "删除记录")
             if (item.state == DownloadItem.DONE && item.uri != null) {
-                popup.menu.add(0, M_REMOVE_FILE, 3, "删除记录和文件")
+                popup.menu.add(0, M_REMOVE_FILE, 4, "删除记录和文件")
             }
         }
         popup.setOnMenuItemClickListener { m ->
             val app = activity.applicationContext
             when (m.itemId) {
-                M_CANCEL -> item.cancelled = true // 下载线程读下一块数据时发现，中断并删掉半截文件
+                M_PAUSE -> togglePause(item)
+                M_CANCEL -> item.cancel() // 下载线程读下一块数据时发现（暂停中的会被唤醒），中断并删掉半截文件
+                M_RENAME -> rename(item)
                 M_OPEN -> open(item)
                 M_SHARE -> share(item)
                 M_REMOVE -> DownloadCenter.remove(app, item, false)
@@ -456,6 +479,23 @@ class DownloadsPage(
             Toast.makeText(activity, "没有能打开这个文件的应用", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(activity, "打不开，文件可能已被删除", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 给已下载的文件改名：先查有没有同名文件，再改系统里的文件名，成功后同步记录。 */
+    private fun rename(item: DownloadItem) {
+        val uri = item.uri ?: return
+        DownloadDialogs.askRename(activity, item.name) { raw ->
+            val app = activity.applicationContext
+            val newName = Downloads.cleanName(raw, item.name)
+            if (newName == item.name) return@askRename
+            if (Downloads.exists(app, newName)) {
+                Toast.makeText(activity, "已有同名文件", Toast.LENGTH_SHORT).show()
+            } else if (Downloads.rename(app, uri, newName)) {
+                DownloadCenter.rename(app, item, newName)
+            } else {
+                Toast.makeText(activity, "重命名失败，文件可能已被删除", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -500,6 +540,8 @@ class DownloadsPage(
         const val M_SHARE = 3
         const val M_REMOVE = 4
         const val M_REMOVE_FILE = 5
+        const val M_PAUSE = 6
+        const val M_RENAME = 7
         val BLUE = Color.rgb(35, 105, 190)
         val INK = Color.rgb(35, 45, 58)
         val MUTED = Color.rgb(125, 135, 148)

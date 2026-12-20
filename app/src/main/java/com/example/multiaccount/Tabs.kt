@@ -37,6 +37,8 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var thumb: Bitmap? = null
     /** 这个标签用桌面版网站（桌面 UA + 桌面视口）。会话重建时照此创建；随标签列表保存。 */
     var desktop = false
+    /** 这个标签里画出过网页内容（onFirstContentfulPaint 来过）。网页新开的标签只触发了下载、从没画过内容时，是“空白页”。不保存。 */
+    var hadContent = false
 }
 
 /** 标签列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在 Activity 退到后台时写一次。 */

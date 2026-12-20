@@ -18,6 +18,7 @@ class SettingsActivity : Activity() {
     private lateinit var accountsBox: LinearLayout
     private lateinit var searchValue: TextView
     private lateinit var homeValue: TextView
+    private lateinit var downloadValue: TextView
     private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +59,10 @@ class SettingsActivity : Activity() {
         homeValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow("新标签的起始页", "新建标签时显示的页面", homeValue) {
             chooseHome()
+        })
+        downloadValue = itemText("", 13f, Color.rgb(120, 130, 142))
+        content.addView(settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) {
+            chooseDownloadAsk()
         })
         content.addView(sectionTitle("隐私与隔离"))
         content.addView(infoCard(
@@ -160,6 +165,18 @@ class SettingsActivity : Activity() {
             else -> "Bing"
         }
         homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
+        downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
+    }
+
+    private fun chooseDownloadAsk() {
+        val labels = arrayOf("每次询问", "直接下载")
+        val selected = if (BrowserPrefs.askDownload(this)) 0 else 1
+        AlertDialog.Builder(this).setTitle("下载前确认")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setAskDownload(this, which == 0)
+                dialog.dismiss()
+                refreshValues()
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun chooseSearchEngine() {

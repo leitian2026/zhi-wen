@@ -8,6 +8,7 @@ object BrowserPrefs {
     private const val KEY_SEARCH = "search_engine"
     private const val KEY_HOME = "open_home"
     private const val KEY_NOTIFY_ASKED = "notify_asked"
+    private const val KEY_ASK_DOWNLOAD = "ask_download"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -35,6 +36,16 @@ object BrowserPrefs {
     fun setNotifyAsked(context: Context) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_NOTIFY_ASKED, true).apply()
+    }
+
+    /** 下载前是否弹出确认窗口（默认弹；弹窗里勾“不再显示”后变成 false，设置里可以改回来）。 */
+    fun askDownload(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ASK_DOWNLOAD, true)
+
+    fun setAskDownload(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ASK_DOWNLOAD, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {

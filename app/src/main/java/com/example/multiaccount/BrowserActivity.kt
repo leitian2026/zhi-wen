@@ -221,7 +221,7 @@ class BrowserActivity : Activity() {
                 try { response.body?.close() } catch (e: Exception) { }
                 return
             }
-            handleDownload(response)
+            handleDownload(tab, response)
         }
 
         // 网页自己 window.close()：关掉这个标签（下一帧再做，不在回调里直接关会话）
@@ -232,6 +232,7 @@ class BrowserActivity : Activity() {
 
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
+            tab.hadContent = true
             if (tab.started) markPainted(tab)
         }
 
@@ -523,19 +524,42 @@ class BrowserActivity : Activity() {
 
     // ───────────────────────── 下载 ─────────────────────────
 
-    private fun handleDownload(response: WebResponse) {
+    private fun handleDownload(tab: Tab, response: WebResponse) {
         val name = Downloads.filenameOf(response)
-        if (response.skipConfirmation == true) {
-            startDownload(response, name)
+        if (response.skipConfirmation == true || !BrowserPrefs.askDownload(this)) {
+            beginDownload(tab, response, name)
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("下载文件")
-            .setMessage(name)
-            .setPositiveButton("下载") { _, _ -> startDownload(response, name) }
-            .setNegativeButton("取消") { _, _ -> closeQuietly(response) }
-            .setOnCancelListener { closeQuietly(response) }
-            .show()
+        DownloadDialogs.confirm(
+            this, name, Downloads.exists(applicationContext, name),
+            onDownload = { finalName, dontAsk ->
+                if (dontAsk) BrowserPrefs.setAskDownload(this, false)
+                beginDownload(tab, response, finalName)
+            },
+            onCancel = {
+                closeQuietly(response)
+                if (isBlankDownloadTab(tab)) closeTabLater(tab, false)
+            }
+        )
+    }
+
+    /** 网页（target=_blank / window.open）新开的、从没画出过内容的标签：它只是为了触发下载而存在的空白页。 */
+    private fun isBlankDownloadTab(tab: Tab) = tab.openerId != null && !tab.hadContent && tabs.contains(tab)
+
+    /** 开始下载；如果触发下载的是空白页标签，把它关掉（会话留到下载结束再关，免得中断正在读的数据流）。 */
+    private fun beginDownload(tab: Tab, response: WebResponse, name: String) {
+        if (isBlankDownloadTab(tab)) {
+            val s = tab.session
+            startDownload(response, name, s)
+            closeTabLater(tab, s != null)
+        } else {
+            startDownload(response, name, null)
+        }
+    }
+
+    /** 下一帧再关标签（不在 GeckoView 的回调里直接动会话）。keepSession：先不 close 它的会话。 */
+    private fun closeTabLater(tab: Tab, keepSession: Boolean) {
+        geckoView.post { if (tabs.contains(tab)) closeTabFromStrip(tab, keepSession) }
     }
 
     private fun closeQuietly(response: WebResponse) {
@@ -547,17 +571,19 @@ class BrowserActivity : Activity() {
      * 一个后台线程读 body 写文件；进度只在百分比变化时（最多 100 次）post 到主线程更新那一条记录。
      * 没有通知，没有定时器，没有前台服务。
      */
-    private fun startDownload(response: WebResponse, name: String) {
+    private fun startDownload(response: WebResponse, name: String, closeWhenDone: GeckoSession?) {
         val app = applicationContext
         val item = DownloadCenter.begin(app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response))
         Toast.makeText(app, "开始下载：$name（可在菜单的“下载”里查看）", Toast.LENGTH_SHORT).show()
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
-            val saved = Downloads.save(app, response, name, { item.cancelled }) { done, _ ->
+            val saved = Downloads.save(app, response, name, { item.cancelled }, { item.awaitResume() }) { done, _ ->
                 DownloadCenter.progress(item, done)
             }
             DownloadCenter.finish(app, item, saved)
             main.post {
+                // 空白页标签早已关掉，它的会话留到现在才关
+                try { closeWhenDone?.close() } catch (e: Exception) { }
                 if (!item.cancelled || saved != null) {
                     Toast.makeText(
                         app,
@@ -1431,12 +1457,22 @@ class BrowserActivity : Activity() {
     }
 
     /** 标签条上关闭标签：关的是当前标签就立刻切到旁边的标签，没有标签了显示空页面。 */
-    private fun closeTabFromStrip(tab: Tab) {
+    private fun closeTabFromStrip(tab: Tab, keepSession: Boolean = false) {
         val wasCurrent = tab === current
         val index = tabs.indexOf(tab)
         val opener = tabs.firstOrNull { it.id == tab.openerId }
         if (wasCurrent) current = null
-        discardSession(tab)
+        if (keepSession) {
+            // 只把会话从界面上摘下来，不 close（正在下载的数据流还连着它）；close 由下载线程结束后做
+            val s = tab.session
+            tab.session = null
+            if (s != null && geckoView.session === s) {
+                selectionBar.hide()
+                geckoView.releaseSession()
+            }
+        } else {
+            discardSession(tab)
+        }
         tabs.remove(tab)
         removeStripTab(tab)
         if (wasCurrent) {

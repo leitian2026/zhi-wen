@@ -14,6 +14,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,12 +72,14 @@ object Downloads {
         out: OutputStream,
         total: Long,
         cancel: () -> Boolean,
+        awaitResume: () -> Unit,
         onProgress: (Long, Int) -> Unit
     ): Long {
         val buf = ByteArray(64 * 1024)
         var done = 0L
         var last = -1L
         while (true) {
+            awaitResume() // 暂停时在这里挂起（不占 CPU），继续或取消时被唤醒
             if (cancel()) throw IOException("cancelled")
             val n = input.read(buf)
             if (n < 0) break
@@ -88,6 +92,36 @@ object Downloads {
             }
         }
         return done
+    }
+
+    /** 文件名里不能出现的字符换成 _，去掉首尾空白；空了就用 fallback。 */
+    fun cleanName(raw: String, fallback: String): String =
+        raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { fallback }
+
+    /** “下载”文件夹里是不是已经有这个名字的文件（Android 10+ 只能查到本应用保存的）。在主线程调用一次查询，只在弹窗 / 重命名时用。 */
+    fun exists(app: Context, name: String): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 29) {
+            app.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(android.provider.BaseColumns._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME}=? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?",
+                arrayOf(name, Environment.DIRECTORY_DOWNLOADS + "%"),
+                null
+            )?.use { it.count > 0 } ?: false
+        } else {
+            val dir = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            dir != null && File(dir, name).exists()
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** 给已保存的文件改名（只有 Android 10+ 保存的有地址）。成功返回 true。 */
+    fun rename(app: Context, uri: String, newName: String): Boolean = try {
+        val values = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, newName) }
+        app.contentResolver.update(Uri.parse(uri), values, null, null) > 0
+    } catch (e: Exception) {
+        false
     }
 
     /** 保存成功的结果：uri 是可以用来打开的地址（Android 10 以下为 null），bytes 是文件大小。 */
@@ -111,6 +145,7 @@ object Downloads {
         response: WebResponse,
         name: String,
         cancel: () -> Boolean,
+        awaitResume: () -> Unit,
         onProgress: (Long, Int) -> Unit
     ): Saved? {
         val body = response.body ?: return null
@@ -130,7 +165,7 @@ object Downloads {
                         ?: throw IOException("insert failed")
                     try {
                         val out = resolver.openOutputStream(uri) ?: throw IOException("no stream")
-                        val bytes = out.use { copy(input, it, total, cancel, onProgress) }
+                        val bytes = out.use { copy(input, it, total, cancel, awaitResume, onProgress) }
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
@@ -152,7 +187,7 @@ object Downloads {
                         n++
                     }
                     try {
-                        val bytes = f.outputStream().use { copy(input, it, total, cancel, onProgress) }
+                        val bytes = f.outputStream().use { copy(input, it, total, cancel, awaitResume, onProgress) }
                         Saved(null, bytes)
                     } catch (e: Exception) {
                         f.delete()
@@ -167,7 +202,7 @@ object Downloads {
 }
 
 /** 一条下载记录。除了 cancelled，其余字段都只在主线程里读写。 */
-class DownloadItem(val id: Long, val name: String, val mime: String) {
+class DownloadItem(val id: Long, var name: String, val mime: String) {
     var state = RUNNING
     /** 已下载字节。 */
     var done = 0L
@@ -179,6 +214,34 @@ class DownloadItem(val id: Long, val name: String, val mime: String) {
     var time = System.currentTimeMillis()
     /** 用户点了取消；下载线程每读一块数据检查一次。 */
     @Volatile var cancelled = false
+        private set
+    /** 用户点了暂停：下载线程在读下一块数据之前挂起，直到继续或取消（不读数据，服务器那边连接保持着）。 */
+    @Volatile var paused = false
+        private set
+    private val lock = ReentrantLock()
+    private val resumed = lock.newCondition()
+
+    fun setPaused(value: Boolean) {
+        lock.withLock {
+            paused = value
+            if (!value) resumed.signalAll()
+        }
+    }
+
+    /** 取消（同时唤醒暂停中的下载线程）。 */
+    fun cancel() {
+        lock.withLock {
+            cancelled = true
+            resumed.signalAll()
+        }
+    }
+
+    /** 下载线程调用：暂停时挂起，直到继续或取消。 */
+    fun awaitResume() {
+        lock.withLock {
+            while (paused && !cancelled) resumed.await()
+        }
+    }
 
     /** 0..100；不知道总大小返回 -1。 */
     val percent: Int
@@ -318,6 +381,13 @@ object DownloadCenter {
         items.remove(item)
         persist(app)
         listener?.onListChanged()
+    }
+
+    /** 主线程。文件已经改名成功后，同步记录里的名字。 */
+    fun rename(app: Context, item: DownloadItem, newName: String) {
+        item.name = newName
+        persist(app)
+        listener?.onItemChanged(item)
     }
 
     /** 清掉所有已结束的记录（文件保留）。 */
