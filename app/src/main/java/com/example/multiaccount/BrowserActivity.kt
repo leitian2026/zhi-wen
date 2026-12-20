@@ -238,7 +238,7 @@ class BrowserActivity : Activity() {
     // 收进主菜单的扩展动作，renderExtensionActions 里顺带重建，菜单打开时直接用
     private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
-    private class StripTab(val root: View, val label: TextView)
+    private class StripTab(val root: View, val label: TextView, val close: ImageView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
     /** 书签 / 历史页里的一行；kind 见 ROW_*，ref 是对应的 Bookmark / BookmarkFolder / History.Entry（分组标题没有）。 */
@@ -747,6 +747,10 @@ class BrowserActivity : Activity() {
 
     /** 只在标签切换页里调用。关闭的是当前标签时，等离开切换页再决定显示哪一个。 */
     private fun closeTab(tab: Tab, card: View) {
+        if (tab.pinned) {
+            Toast.makeText(this, "标签已锁定，请先解除锁定", Toast.LENGTH_SHORT).show()
+            return
+        }
         rememberClosedTab(tab)
         if (tab === current) current = null
         discardSession(tab)
@@ -2082,11 +2086,25 @@ class BrowserActivity : Activity() {
             setOnClickListener { closeTabFromStrip(tab) }
         }
         root.addView(close, LinearLayout.LayoutParams(dp(30), dp(30)))
+        root.setOnLongClickListener {
+            val popup = PopupMenu(this, root)
+            popup.menu.add(if (tab.pinned) "解除标签锁定" else "锁定标签")
+            popup.setOnMenuItemClickListener {
+                tab.pinned = !tab.pinned
+                updateStripLabel(tab)
+                updateStripLock(tab)
+                Toast.makeText(this, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
+                true
+            }
+            popup.show()
+            true
+        }
         // 插在最后的“＋”前面
         tabsRow.addView(root, tabsRow.childCount - 1, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 6)).apply {
             leftMargin = dp(2)
         })
-        tabViews[tab.id] = StripTab(root, label)
+        tabViews[tab.id] = StripTab(root, label, close)
+        updateStripLock(tab)
         styleStripTab(tab)
     }
 
@@ -2098,8 +2116,16 @@ class BrowserActivity : Activity() {
     /** 只更新这一个标签的文字。 */
     private fun updateStripLabel(tab: Tab) {
         val c = tabViews[tab.id] ?: return
-        val text = tabLabel(tab)
+        val text = (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
         if (c.label.text.toString() != text) c.label.text = text
+    }
+
+    /** 锁定时隐藏关闭按钮；长按标签可解除锁定。 */
+    private fun updateStripLock(tab: Tab) {
+        val c = tabViews[tab.id] ?: return
+        c.close.visibility = if (tab.pinned) View.GONE else View.VISIBLE
+        c.close.contentDescription = if (tab.pinned) "标签已锁定" else "关闭标签"
+        updateStripLabel(tab)
     }
 
     /** 当前标签：和工具栏同色、上面两个圆角，像连在一起；其他标签：透明。 */
@@ -2137,6 +2163,10 @@ class BrowserActivity : Activity() {
 
     /** 标签条上关闭标签：关的是当前标签就立刻切到旁边的标签，没有标签了显示空页面。 */
     private fun closeTabFromStrip(tab: Tab, keepSession: Boolean = false, rememberClosed: Boolean = true) {
+        if (tab.pinned) {
+            Toast.makeText(this, "标签已锁定，请先解除锁定", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (rememberClosed) rememberClosedTab(tab)
         val wasCurrent = tab === current
         val index = tabs.indexOf(tab)
