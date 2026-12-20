@@ -20,6 +20,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.Autocomplete
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.DateTimePrompt
@@ -201,6 +202,55 @@ class Prompts(private val activity: Activity) {
                     .setPositiveButton("重新提交") { _, _ -> reply.send { prompt.confirm(AllowOrDeny.ALLOW) } }
                     .setNegativeButton("取消") { _, _ -> reply.send { prompt.confirm(AllowOrDeny.DENY) } }
                     .setOnCancelListener { reply.send { prompt.confirm(AllowOrDeny.DENY) } }
+                    .show()
+                return result
+            }
+
+
+            override fun onLoginSave(
+                session: GeckoSession,
+                request: GeckoSession.PromptDelegate.AutocompleteRequest<Autocomplete.LoginSaveOption>
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable() || request.options.isEmpty()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                val options = request.options
+                val labels = Array(options.size) { i ->
+                    val login = options[i].value
+                    if (login.username.isBlank()) login.origin else "${login.username} · ${login.origin}"
+                }
+                val builder = AlertDialog.Builder(activity)
+                    .setTitle("保存网站密码")
+                    .setMessage("是否将这个网站的登录信息加密保存在当前浏览器账号中？")
+                    .setOnCancelListener { reply.send { request.dismiss() } }
+                if (options.size == 1) {
+                    builder.setPositiveButton("保存") { _, _ -> reply.send { request.confirm(options[0]) } }
+                        .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
+                } else {
+                    builder.setItems(labels) { _, which -> reply.send { request.confirm(options[which]) } }
+                        .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
+                }
+                builder.show()
+                return result
+            }
+
+            override fun onLoginSelect(
+                session: GeckoSession,
+                request: GeckoSession.PromptDelegate.AutocompleteRequest<Autocomplete.LoginSelectOption>
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable() || request.options.isEmpty()) return null
+                val result = newResult()
+                val reply = Reply(result)
+                val options = request.options
+                val labels = Array(options.size) { i ->
+                    val login = options[i].value
+                    if (login.username.isBlank()) login.origin else "${login.username} · ${login.origin}"
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle("选择要填入的账号")
+                    .setItems(labels) { _, which -> reply.send { request.confirm(options[which]) } }
+                    .setNegativeButton("取消") { _, _ -> reply.send { request.dismiss() } }
+                    .setOnCancelListener { reply.send { request.dismiss() } }
                     .show()
                 return result
             }
