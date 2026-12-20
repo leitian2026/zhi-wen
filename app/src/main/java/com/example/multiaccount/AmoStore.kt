@@ -1,9 +1,14 @@
 package com.example.multiaccount
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -19,13 +24,15 @@ data class AmoAddon(
     val rating: Double,
     val users: Int,
     val pageUrl: String,
-    val downloadUrl: String?
+    val downloadUrl: String?,
+    val iconUrl: String?
 )
 
 object AmoStore {
     const val PAGE_SIZE = 20
     private const val API = "https://addons.mozilla.org/api/v5"
     private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    private const val MAX_ICON_BYTES = 512 * 1024
 
     /** 空关键词浏览 Mozilla 推荐扩展；非空关键词按相关度搜索 Android 扩展。 */
     fun search(query: String, page: Int): List<AmoAddon> {
@@ -92,6 +99,10 @@ object AmoStore {
         val summary = localized(json.opt("summary"))
         val ratings = json.optJSONObject("ratings")
         val version = json.optJSONObject("current_version")?.optString("version").orEmpty()
+        val icons = json.optJSONObject("icons")
+        val iconUrl = icons?.optString("64")?.takeIf { it.isNotBlank() }
+            ?: icons?.optString("128")?.takeIf { it.isNotBlank() }
+            ?: json.optString("icon_url").takeIf { it.isNotBlank() }
         return AmoAddon(
             slug = slug,
             guid = json.optString("guid"),
@@ -103,8 +114,69 @@ object AmoStore {
             users = json.optInt("average_daily_users", 0),
             pageUrl = json.optString("url").takeIf { it.startsWith("https://addons.mozilla.org/") }
                 ?: "https://addons.mozilla.org/android/addon/$slug/",
-            downloadUrl = null
+            downloadUrl = null,
+            iconUrl = iconUrl
         )
+    }
+
+    /**
+     * 只在扩展商店页面展示结果时调用；图标按 slug 缓存在应用缓存目录。
+     * 仅访问 AMO 提供的 HTTPS 图标地址，单图最多读取 512 KiB。
+     */
+    fun loadIcon(context: Context, addon: AmoAddon): Bitmap? {
+        val iconUrl = addon.iconUrl ?: return null
+        val cacheDir = File(context.cacheDir, "amo-icons")
+        val cacheFile = File(cacheDir, "${addon.slug.hashCode().toUInt().toString(16)}.png")
+        if (cacheFile.isFile) {
+            BitmapFactory.decodeFile(cacheFile.absolutePath)?.let { return it }
+            cacheFile.delete()
+        }
+        return try {
+            val source = URL(iconUrl)
+            require(source.protocol == "https" &&
+                source.host.equals("addons.mozilla.org", ignoreCase = true)) {
+                "不允许访问非 Mozilla 扩展图标地址"
+            }
+            val connection = (source.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "MultiAccountBrowser/0.8.0")
+                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
+            }
+            try {
+                if (connection.responseCode !in 200..299) return null
+                val bytes = connection.inputStream.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_ICON_BYTES) throw IOException("扩展图标过大")
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                }
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+                val scale = minOf(1f, 96f / maxOf(decoded.width, decoded.height))
+                val bitmap = if (scale < 1f) Bitmap.createScaledBitmap(
+                    decoded,
+                    maxOf(1, (decoded.width * scale).toInt()),
+                    maxOf(1, (decoded.height * scale).toInt()),
+                    true
+                ) else decoded
+                cacheDir.mkdirs()
+                FileOutputStream(cacheFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap
+            } finally {
+                connection.disconnect()
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun localized(value: Any?): String {
