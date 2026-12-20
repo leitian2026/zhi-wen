@@ -106,7 +106,9 @@ object LocalBackup {
             }
         }
         root.put("passwords", logins)
-        return encrypt(root.toString().toByteArray(Charsets.UTF_8), password)
+        val encrypted = encrypt(root.toString().toByteArray(Charsets.UTF_8), password)
+        require(encrypted.size <= MAX_BACKUP_BYTES) { "备份数据超过 64 MB，无法安全导出" }
+        return encrypted
     }
 
     fun restore(context: android.content.Context, encrypted: ByteArray, password: CharArray) {
