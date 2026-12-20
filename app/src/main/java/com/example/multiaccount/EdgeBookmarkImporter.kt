@@ -1,7 +1,6 @@
 package com.example.multiaccount
 
 import android.text.Html
-import java.util.ArrayDeque
 import java.util.regex.Pattern
 
 /** 读取 Edge 导出的 Netscape Bookmark HTML 文件。 */
@@ -15,7 +14,7 @@ object EdgeBookmarkImporter {
 
     fun parse(html: String): List<Entry> {
         val result = ArrayList<Entry>()
-        val folders = ArrayDeque<String?>()
+        val folders = ArrayList<String?>()
         var pendingFolder: String? = null
         val matcher = tokenPattern.matcher(html)
         while (matcher.find()) {
@@ -36,9 +35,9 @@ object EdgeBookmarkImporter {
                         }
                     }
                 }
-                token.startsWith("</DL", true) -> if (folders.isNotEmpty()) folders.removeLast()
+                token.startsWith("</DL", true) -> if (folders.isNotEmpty()) folders.removeAt(folders.lastIndex)
                 token.startsWith("<DL", true) -> {
-                    folders.addLast(pendingFolder)
+                    folders.add(pendingFolder)
                     pendingFolder = null
                 }
             }
