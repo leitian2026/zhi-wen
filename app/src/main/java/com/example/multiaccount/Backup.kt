@@ -343,7 +343,7 @@ class BackupActivity : Activity() {
         // 手机保持可用宽度；平板将内容限制在 560dp 并居中。
         val scroll = android.widget.ScrollView(this).apply { isFillViewport = true }
         val frame = FrameLayout(this)
-        val contentWidthDp = minOf(560, resources.configuration.screenWidthDp.coerceAtLeast(320))
+        val contentWidthDp = minOf(560, resources.configuration.screenWidthDp.coerceAtLeast(1))
         frame.addView(root, FrameLayout.LayoutParams(
             Ui.dp(this, contentWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -464,7 +464,14 @@ class BackupActivity : Activity() {
             }
             return
         }
-        val uri = data?.data ?: run { clearPending(); return }
+        val uri = data?.data ?: run {
+            clearPending()
+            if (restoreAfterSafetyBackup) {
+                restoreAfterSafetyBackup = false
+                clearRestorePending()
+            }
+            return
+        }
         try {
             when (requestCode) {
                 REQUEST_SAVE_KEY -> {
@@ -578,7 +585,17 @@ class BackupActivity : Activity() {
     private fun clearRestorePending() {
         pendingRestorePassword?.fill('\u0000')
         pendingRestorePassword = null
+        pendingRestoreBackup?.fill(0)
         pendingRestoreBackup = null
+    }
+
+    private fun clearPending() {
+        pendingPassword?.fill('\u0000')
+        pendingPassword = null
+        pendingRecoveryKey?.fill(0)
+        pendingRecoveryKey = null
+        pendingBackup?.fill(0)
+        pendingBackup = null
     }
 
     private fun info(title: String, body: String) = LinearLayout(this).apply {
