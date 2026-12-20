@@ -26,6 +26,7 @@ class SettingsActivity : Activity() {
     private lateinit var downloadValue: TextView
     private lateinit var diagValue: TextView
     private lateinit var translateValue: TextView
+    private lateinit var backgroundMediaValue: TextView
     private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,6 +76,12 @@ class SettingsActivity : Activity() {
         content.addView(settingRow("网页翻译接口", "菜单里“翻译”使用的免费接口；只在点翻译栏上的“翻译”时联网", translateValue) {
             chooseTranslateEngine()
         })
+        backgroundMediaValue = itemText("", 13f, Color.rgb(120, 130, 142))
+        content.addView(settingRow(
+            "后台标签继续播放媒体",
+            "切换到其他标签后，原标签的视频和音乐继续播放；开启后后台标签会保持运行，可能增加内存占用和耗电。",
+            backgroundMediaValue
+        ) { chooseBackgroundMedia() })
         diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow(
             "诊断模式",
@@ -224,6 +231,7 @@ class SettingsActivity : Activity() {
         diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
         translateValue.text =
             if (BrowserPrefs.translateEngine(this) == "google") "谷歌（免费接口）" else "微软 Edge（免费接口）"
+        backgroundMediaValue.text = if (BrowserPrefs.keepBackgroundMedia(this)) "已开启" else "已关闭"
     }
 
     private fun chooseTranslateEngine() {
@@ -304,6 +312,17 @@ class SettingsActivity : Activity() {
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, "请在系统设置的“默认应用”里选择浏览器", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun chooseBackgroundMedia() {
+        val labels = arrayOf("已关闭", "已开启")
+        val selected = if (BrowserPrefs.keepBackgroundMedia(this)) 1 else 0
+        AlertDialog.Builder(this).setTitle("后台标签继续播放媒体")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setKeepBackgroundMedia(this, which == 1)
+                dialog.dismiss()
+                refreshValues()
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun chooseDiagnostics() {
