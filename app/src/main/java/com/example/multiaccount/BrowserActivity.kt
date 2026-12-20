@@ -1804,6 +1804,7 @@ class BrowserActivity : Activity() {
             }
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) lastPreconnectOrigin = null
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
                 if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
                 if (!hasFocus) hideSuggestions()
