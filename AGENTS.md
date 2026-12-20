@@ -37,7 +37,9 @@
 - `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 清除网站数据 / 删除）、默认搜索引擎、新标签的起始页、“设为默认浏览器”（只是打开系统的默认应用设置页）。
 - `ExtensionsActivity.kt`：Firefox WebExtension 管理页。仅在用户打开该页时读取扩展列表；XPI 导入、HTTPS 安装、权限确认、启用 / 禁用、手动更新和卸载均由用户操作触发。
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
-- `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）。
+- `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）；同时注册唯一的 `Autocomplete.StorageDelegate`，负责登录信息读取 / 保存，并启用单条候选自动填充。
+- `Passwords.kt`：`PasswordVault` / `SavedLogin`。密码库用 SQLite 保存，按 `account_id` 隔离；密码使用 Android Keystore AES-GCM 加密，GeckoView 登录表单自动保存 / 填充通过 Autocomplete API 接入。运行时读取只返回当前活动标签所属账号的凭据；保存确认时再把来源标签的账号 ID 绑定到该条记录。
+- `PasswordsActivity.kt`：当前账号的密码管理页，可查看、复制、添加、编辑和删除登录信息；由浏览器菜单“密码管理”打开。
 - `Ui.kt`：边到边适配、dp 换算、系统栏图标深浅色、账号颜色淡色 / 圆点、起名对话框。
 - 应用图标：自适应图标，全矢量（`res/drawable/ic_launcher_background.xml`、`ic_launcher_foreground.xml`、`ic_launcher_monochrome.xml`，入口 `res/mipmap-anydpi-v26/ic_launcher.xml`），蓝底白色地球线圈 + 三个账号色圆点；monochrome 供 Android 13+ 主题图标。Manifest 的 `icon` / `roundIcon` 指向 `@mipmap/ic_launcher`。
 - `Icons.kt`：用 Canvas 画的线条图标（后退、前进、起始页、刷新、更多（竖三点）、搜索、加号、关闭、星标、历史（时钟）、下载、文件、文件夹、排序、新建文件夹、对勾），不依赖字体和图片资源。
@@ -89,6 +91,14 @@
 - 被回收的后台标签重新加载时，页面内的滚动位置、表单输入和该标签的后退历史会丢失（登录状态不丢）。
 - 不做指纹伪造和代理。
 
+
+## 密码存储约束
+
+- 网站登录信息必须按浏览器账号 ID 隔离；禁止把一个账号的凭据返回给另一个账号的网页。
+- 密码不得明文写入数据库、偏好设置或日志。数据库中的密码字段使用 Android Keystore AES-GCM 加密；明文仅在登录表单处理和用户主动查看 / 复制时短暂存在内存。
+- 自动保存必须经过 GeckoView `PromptDelegate.onLoginSave` 用户确认；自动填充 / 多账号选择使用 GeckoView Autocomplete API，不自行注入网页脚本。
+- 删除浏览器账号时，在关闭该账号会话并清理 Gecko 网站数据的同一清理流程中删除该账号密码；仅清除网站 Cookie / 缓存时保留密码。
+- `Autocomplete.StorageDelegate` 是 Runtime 级接口且 fetch 回调不携带 session 参数；当前实现只在唯一活动标签切换时更新活动账号，并在保存确认时通过来源标签绑定账号。修改会话激活模型时必须重新审查账号隔离。
 
 ## WebExtensions 全局作用域约束
 
