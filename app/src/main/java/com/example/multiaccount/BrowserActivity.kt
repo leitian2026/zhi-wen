@@ -1175,7 +1175,7 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(6), 0, dp(6), 0)
         }
-        extensionActionBar.addView(extensionActionRow, HorizontalScrollView.LayoutParams(
+        extensionActionBar.addView(extensionActionRow, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)
         ))
         browser.addView(extensionActionBar, LinearLayout.LayoutParams(MATCH, dp(44)))
