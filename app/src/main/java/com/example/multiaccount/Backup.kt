@@ -402,6 +402,9 @@ class BackupActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) {
+            if (requestCode == REQUEST_SAVE_BACKUP && pendingRecoveryKey == null) {
+                Toast.makeText(this, "备份文件未保存完成；已保存的恢复密钥不能单独恢复，请重新创建备份。", Toast.LENGTH_LONG).show()
+            }
             if (requestCode == REQUEST_SAVE_KEY || requestCode == REQUEST_SAVE_BACKUP ||
                 requestCode == REQUEST_OPEN_BACKUP || requestCode == REQUEST_OPEN_KEY) clearPending()
             return
