@@ -303,6 +303,7 @@ class ExtensionsActivity : Activity() {
                 listBox.removeAllViews()
                 cardViews.clear()
                 for (extension in extensions.orEmpty().sortedBy { it.metaData.name ?: it.id }) {
+                    if (extension.id == "page-translation@multiaccount.local") continue
                     listBox.addView(extensionCard(extension))
                 }
                 updateInstalledStatus()

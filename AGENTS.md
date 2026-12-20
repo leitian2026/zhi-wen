@@ -26,6 +26,7 @@
   - **平板布局**：屏幕宽度 `screenWidthDp >= 600`（`TABLET_DP`）时，顶部是标签条（每个标签：账号色圆点 + 标题 + ×，当前标签与工具栏同色，最后一个标签后面跟着 ＋，和标签一起滚动；`addStripTab` 把标签插在 ＋ 前面），下面是单行工具栏「账号名 后退 前进 主页 地址栏 刷新 标签数 菜单」，不显示底栏；起始页搜索框和快捷方式限宽 520dp。手机布局不变。手机 / 平板两套控件都在 `buildUi` 里创建，`applyLayoutMode()` 只切换显示（`onCreate` 和 `onConfigurationChanged` 调用，Manifest 已声明 configChanges，不会重建 Activity）。标签条的视图在第一次进入平板布局时才创建（`ensureStrip`），之后随标签增删 / 切换只增删 / 刷新对应的那一项（`addStripTab` / `removeStripTab` / `styleStripTab` / `updateStripLabel`）。标签条上关闭标签用 `closeTabFromStrip`（关当前标签立刻切到旁边的）；切换页里关闭仍用 `closeTab`。主页按钮（`goHome`）让当前标签回到起始页（返回键在标签的第一个页面上也走这里，已经在起始页时才退出应用）：关掉它的会话、清空网址和标题（后退历史随之丢失，登录状态不受影响）。
   - **起始页快捷方式**：5 列网格（`GridLayout`），最后一格是“添加”；点击在当前标签里加载网址，长按编辑 / 删除。列表在 `Shortcuts.kt`，所有账号共用一份，只有名称和网址，不含登录信息；点开时用的是当前标签自己的会话（`contextId`），所以账号之间仍然隔离。网站图标：点击一个还没有图标的快捷方式时，`BrowserActivity.ensureIcon` 在一个一次性后台线程里调 `Favicons.fetch`（直接访问该网站，解析首页 `<link rel=icon / apple-touch-icon>`，找不到用 `/favicon.ico`，存成 `filesDir/favicons/<网址 SHA-1 前 20 位>.png`），成功后只刷新这一格；失败不记录、不自动重试，下次点击再试。换链接 / 删除时删旧文件（别的快捷方式还在用同一网址则保留）。没有图标时用名称首字母 + 颜色方块代替。第一次启动写入一组默认快捷方式，用户可改可删。
 - `Prompts.kt`：网页弹窗、选择框、文件选择。`Downloads.kt`：下载保存 + 下载记录（`Downloads` / `DownloadItem` / `DownloadCenter`）。`DownloadsPage.kt`：菜单里的下载页。`DownloadDialogs.kt`：下载确认弹窗（`confirm`）和重命名对话框（`askRename`）。`SelectionBar.kt`：网页选中文字后的选项条。
+- `TranslationService.kt`：用户主动触发的谷歌 / 微软网页文本翻译请求；内置 GeckoView WebExtension 位于 `app/src/main/assets/page_translation/`，整页扫描不受当前屏幕可见范围限制，动态新增内容由翻译期间的 DOM MutationObserver 事件补充；恢复原文会断开观察器。
 - `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号、`openerId`、`awaitingOpen`、内存里的 `thumb`）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
 - `Favicons.kt`：网站图标的读取 / 拉取 / 保存 / 删除。快捷方式用整条网址当 key；书签 / 历史页用 `Favicons.site(url)`（“协议://域名[:端口]”）当 key，同一个网站的所有页面共用一个文件。`Favicons.failed` 是本次进程里拉取失败的网站集合（只在主线程读写，进程结束清空，下次启动再试一次）。
 - `Bookmarks.kt`：`Bookmark`（标题、网址、所在文件夹 id、添加时间 `added`、上次从书签页点开的时间 `opened`）、`BookmarkFolder`（id、名称、添加时间、`opened`；只有一层）和 `BookmarkStore`（SharedPreferences 里一个 JSON 对象，键 `data`，所有账号共用一份；列表顺序 = 手动顺序，新添加的在最前；只在用户添加 / 编辑 / 移动 / 删除 / 从书签页点开时写）。旧格式（键 `list`，只有标题和网址的数组）读取时自动兼容，旧书签都在最外层、没有时间，第一次保存后写成新格式，旧键保留不动。
@@ -43,7 +44,7 @@
 ## 约束
 
 - 界面全部用代码创建，只依赖 Android 框架控件，不引入 androidx / Material，减少版本冲突。
-- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展自身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
+- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。内置网页翻译扩展仅在网页加载后建立消息通道，不联网；只有用户点击“翻译网页”后才扫描文本、启动 DOM 变更观察并请求所选翻译接口，恢复原文时停止观察。扩展自身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
 - 删除账号必须先 `session.close()` 再调用 `clearDataForSessionContext`（官方文档要求）。设置页只调用 `EnvStore.remove`（记入待清数据）；`BrowserActivity` 在 `onStart`（从设置页回来）和 `onCreate` 里，先关闭该账号所有标签的会话并移除标签，再 `takePendingClear()` 逐个清数据。
 - 改动范围最小，不顺手重构。
 - 用到的 GeckoView API 都已对照官方 javadoc 核对过：`GeckoSessionSettings.Builder.contextId`、`StorageController.clearDataForSessionContext`、`GeckoSession.NavigationDelegate` 的 `onLocationChange(session, url, perms, hasUserGesture)` / `onCanGoBack` / `onCanGoForward` / `onNewSession`、`GeckoSession.ProgressDelegate` 的三个回调。

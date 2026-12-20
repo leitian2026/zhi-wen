@@ -59,6 +59,8 @@ import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.Collator
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -183,6 +185,10 @@ class BrowserActivity : Activity() {
 
     // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
     private lateinit var extensionController: WebExtensionController
+    private var translationExtension: WebExtension? = null
+    private var translationExtensionReady = false
+    private var pendingTranslationTab: Tab? = null
+    private val translationPorts = HashMap<String, WebExtension.Port>()
     private lateinit var extensionActionBar: HorizontalScrollView
     private lateinit var extensionActionRow: LinearLayout
     private val installedExtensions = LinkedHashMap<String, WebExtension>()
@@ -429,6 +435,7 @@ class BrowserActivity : Activity() {
 
         envs = envStore.load().associateBy { it.id }
         extensionController = BrowserExtensions.controller(this)
+        ensureTranslationExtension()
         diagOn = BrowserPrefs.diagnostics(this)
         loadInstalledExtensions()
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
@@ -548,6 +555,8 @@ class BrowserActivity : Activity() {
     override fun onDestroy() {
         downloadsPage.hide()
         extensionPopup?.dismiss()
+        for (port in translationPorts.values) try { port.disconnect() } catch (_: Exception) { }
+        translationPorts.clear()
         for (extension in installedExtensions.values) {
             extension.setActionDelegate(null)
             extension.setTabDelegate(null)
@@ -623,6 +632,12 @@ class BrowserActivity : Activity() {
 
     /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
     private fun selectTab(tab: Tab) {
+        if (!translationExtensionReady) {
+            current = tab
+            pendingTranslationTab = tab
+            updateChrome()
+            return
+        }
         closeFind()
         val prev = current
         if (prev != null && prev !== tab) {
@@ -693,6 +708,11 @@ class BrowserActivity : Activity() {
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
         s.setPromptDelegate(prompts.delegate { tab.url?.let { hostOf(it) } ?: "网页提示" })
+        translationExtension?.let { extension ->
+            s.webExtensionController.setMessageDelegate(
+                extension, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP
+            )
+        }
         for (extension in installedExtensions.values) {
             s.webExtensionController.setActionDelegate(extension, extensionActionDelegate)
         }
@@ -831,6 +851,7 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         val s = tab.session ?: return
         extensionSessionActions.remove(s)
         tab.session = null
@@ -2165,6 +2186,113 @@ class BrowserActivity : Activity() {
         startActivity(Intent.createChooser(send, null))
     }
 
+    private fun ensureTranslationExtension() {
+        extensionController.ensureBuiltIn(
+            TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID
+        ).accept(
+            GeckoResult.Consumer<WebExtension> { extension ->
+                if (isDestroyed) return@Consumer
+                translationExtension = extension
+                translationExtensionReady = true
+                val pending = pendingTranslationTab
+                pendingTranslationTab = null
+                if (pending != null && tabs.contains(pending)) selectTab(pending)
+            },
+            GeckoResult.Consumer<Throwable?> { error ->
+                if (isDestroyed) return@Consumer
+                translationExtensionReady = true
+                val pending = pendingTranslationTab
+                pendingTranslationTab = null
+                if (pending != null && tabs.contains(pending)) selectTab(pending)
+                Toast.makeText(this, "翻译组件加载失败：\${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    private fun translationMessageDelegate(tab: Tab): WebExtension.MessageDelegate =
+        object : WebExtension.MessageDelegate {
+            override fun onConnect(port: WebExtension.Port) {
+                translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+                translationPorts[tab.id] = port
+                port.setDelegate(object : WebExtension.PortDelegate {
+                    override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                        val data = message as? JSONObject ?: return
+                        when (data.optString("type")) {
+                            "batch" -> {
+                                val textsJson = data.optJSONArray("texts") ?: return
+                                if (textsJson.length() == 0 || textsJson.length() > 20) return
+                                val texts = ArrayList<String>(textsJson.length())
+                                for (i in 0 until textsJson.length()) {
+                                    val value = textsJson.optString(i)
+                                    if (value.isEmpty() || value.length > 3000) return
+                                    texts.add(value)
+                                }
+                                val requestId = data.optInt("id")
+                                val engine = data.optString("engine", "google")
+                                val target = data.optString("target", "zh-CN")
+                                Thread {
+                                    val reply = JSONObject()
+                                        .put("type", "batchResult")
+                                        .put("id", requestId)
+                                    try {
+                                        val translated = TranslationService.translateBatch(engine, target, texts)
+                                        reply.put("translations", JSONArray(translated))
+                                    } catch (e: Exception) {
+                                        reply.put("error", e.message ?: "翻译请求失败")
+                                    }
+                                    runOnUiThread {
+                                        if (!isDestroyed && translationPorts[tab.id] === port) {
+                                            try { port.postMessage(reply) } catch (_: Exception) { }
+                                        }
+                                    }
+                                }.start()
+                            }
+                            "failed" -> {
+                                val reason = data.optString("message", "翻译失败")
+                                runOnUiThread {
+                                    if (!isDestroyed && tab === current) {
+                                        Toast.makeText(this@BrowserActivity, reason, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    override fun onDisconnect(port: WebExtension.Port) {
+                        if (translationPorts[tab.id] === port) translationPorts.remove(tab.id)
+                    }
+                })
+            }
+        }
+
+    private fun chooseTranslationEngine() {
+        AlertDialog.Builder(this)
+            .setTitle("整页翻译为中文")
+            .setItems(arrayOf("谷歌（免费接口）", "微软 Edge（免费接口）")) { _, which ->
+                sendTranslationCommand(if (which == 0) "google" else "microsoft")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun sendTranslationCommand(action: String) {
+        val tab = current ?: return
+        val port = translationPorts[tab.id]
+        if (port == null) {
+            Toast.makeText(this, "网页翻译组件尚未就绪，请稍后重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            port.postMessage(
+                JSONObject()
+                    .put("type", action)
+                    .put("target", "zh-CN")
+            )
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun loadInstalledExtensions() {
         extensionController.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
@@ -2179,6 +2307,7 @@ class BrowserActivity : Activity() {
                 extensionDefaults.clear()
                 extensionSessionActions.clear()
                 for (extension in extensions.orEmpty()) {
+                    if (extension.id == TRANSLATION_EXTENSION_ID) continue
                     if (!extension.metaData.enabled) continue
                     installedExtensions[extension.id] = extension
                     extensionDefaults[extension.id] = ExtensionActions()
@@ -2436,11 +2565,13 @@ class BrowserActivity : Activity() {
         if (tab != null && tab.url != null) {
             popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
-            popup.menu.add(0, MENU_BOOKMARK, 3, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
+            popup.menu.add(0, MENU_TRANSLATE, 3, "翻译网页")
+            popup.menu.add(0, MENU_RESTORE_TRANSLATION, 4, "恢复原文")
+            popup.menu.add(0, MENU_BOOKMARK, 5, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
         }
-        popup.menu.add(0, MENU_BOOKMARKS, 4, "书签")
-        popup.menu.add(0, MENU_HISTORY, 5, "历史记录")
-        popup.menu.add(0, MENU_DOWNLOADS, 6, "下载")
+        popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
+        popup.menu.add(0, MENU_HISTORY, 7, "历史记录")
+        popup.menu.add(0, MENU_DOWNLOADS, 8, "下载")
         // 收进主菜单的扩展：和“下载”同一个 order，按添加顺序排在它后面、扩展管理前面
         for ((i, entry) in extensionMenuActions.withIndex()) {
             val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
@@ -2455,6 +2586,8 @@ class BrowserActivity : Activity() {
                 MENU_REFRESH -> current?.session?.reload()
                 MENU_DESKTOP -> toggleDesktop()
                 MENU_FIND -> openFind()
+                MENU_TRANSLATE -> chooseTranslationEngine()
+                MENU_RESTORE_TRANSLATION -> sendTranslationCommand("restore")
                 MENU_BOOKMARK -> toggleBookmark()
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
@@ -3838,7 +3971,12 @@ class BrowserActivity : Activity() {
         private const val MENU_DOWNLOADS = 8
         private const val MENU_EXTENSIONS = 9
         private const val MENU_DIAG = 10
+        private const val MENU_TRANSLATE = 11
+        private const val MENU_RESTORE_TRANSLATION = 12
         private const val MENU_EXT_BASE = 1000
+        private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
+        private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
+        private const val TRANSLATION_NATIVE_APP = "browser"
         /** 诊断日志只保留和 Gecko / 扩展 / 本应用相关的行。 */
         /** logcat threadtime 格式：时间 进程 线程 级别 标签: 内容。 */
         private val DIAG_LINE = Regex("^\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+\\s+\\d+\\s+\\d+\\s+([VDIWEF])\\s+(.*?)\\s*: ")
