@@ -27,6 +27,30 @@ object LocalBackup {
     private const val ITERATIONS = 240_000
     private val preferenceFiles = listOf("envs", "tabs", "bookmarks", "history", "shortcuts", "browser_settings")
 
+    /** 自动生成不可猜测的随机备份密码；密码通过独立恢复密钥文件迁移到新设备。 */
+    fun generatePassword(): CharArray {
+        val bytes = ByteArray(32).also(SecureRandom()::nextBytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP).toCharArray()
+    }
+
+    fun createRecoveryKey(password: CharArray): ByteArray {
+        val raw = String(password).toByteArray(Charsets.UTF_8)
+        return JSONObject().put("format", "zhi-wen-recovery-key")
+            .put("version", 1)
+            .put("key", Base64.encodeToString(raw, Base64.NO_WRAP))
+            .toString().toByteArray(Charsets.UTF_8)
+    }
+
+    fun readRecoveryKey(data: ByteArray): CharArray {
+        val root = JSONObject(String(data, Charsets.UTF_8))
+        require(root.optString("format") == "zhi-wen-recovery-key" && root.optInt("version") == 1) {
+            "恢复密钥文件格式无效"
+        }
+        val raw = Base64.decode(root.getString("key"), Base64.NO_WRAP)
+        require(raw.size == 44) { "恢复密钥文件已损坏" }
+        return String(raw, Charsets.UTF_8).toCharArray()
+    }
+
     fun export(context: android.content.Context, password: CharArray): ByteArray {
         require(password.size >= 10) { "备份密码至少需要 10 个字符" }
         val root = JSONObject().put("format", FORMAT).put("version", VERSION)
@@ -181,10 +205,12 @@ object LocalBackup {
     }
 }
 
-/** 通过系统文件选择器导出 / 导入单个加密备份文件。 */
+/** 通过系统文件选择器导出 / 导入加密备份及独立恢复密钥。 */
 class BackupActivity : Activity() {
     private var pendingPassword: CharArray? = null
-    private var restoring = false
+    private var pendingRecoveryKey: ByteArray? = null
+    private var pendingBackup: ByteArray? = null
+    private var legacyRestore = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -201,104 +227,142 @@ class BackupActivity : Activity() {
             setOnClickListener { finish() }
         })
         root.addView(info("备份内容", "浏览器账号、设置、快捷方式、书签、文件夹、历史记录，以及各账号保存的网站账号和密码。"))
-        root.addView(info("安全加密", "备份文件使用独立备份密码进行 AES-GCM 加密。请妥善保管密码；忘记密码无法恢复。建议使用至少 12 位的强密码。"))
+        root.addView(info("自动加密", "浏览器自动生成高强度随机密钥，不需要设置或记忆密码。创建备份时会分别保存 .zwbackup 备份文件和 .zwkey 恢复密钥文件；两份文件都必须保留，换设备恢复时需要同时选择。"))
+        root.addView(info("重要安全提示", "不要把恢复密钥文件与备份文件放在同一个不受保护的位置。任何人同时取得这两个文件，都可以解密备份。恢复密钥丢失后无法恢复。"))
         root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。恢复后可能需要重新登录网站。"))
-        root.addView(action("创建加密备份") { askPassword(false) })
-        root.addView(action("从备份恢复") { askPassword(true) })
+        root.addView(action("创建加密备份") { startAutomaticExport() })
+        root.addView(action("从备份恢复") {
+            legacyRestore = false
+            openDocumentPicker(REQUEST_OPEN_BACKUP)
+        })
+        root.addView(action("恢复旧版密码备份") {
+            legacyRestore = true
+            askLegacyPassword()
+        })
         setContentView(root)
         Ui.lightSystemBarIcons(window)
     }
 
-    private fun askPassword(restore: Boolean) {
-        restoring = restore
+    private fun startAutomaticExport() {
+        try {
+            val password = LocalBackup.generatePassword()
+            pendingPassword = password
+            pendingRecoveryKey = LocalBackup.createRecoveryKey(password)
+            pendingBackup = LocalBackup.export(this, password)
+            openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
+                java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
+        } catch (e: Exception) {
+            clearPending()
+            Toast.makeText(this, "创建备份失败：" + (e.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun askLegacyPassword() {
         val field = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "备份密码（至少 10 个字符）"
+            hint = "旧版备份密码"
         }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 20), Ui.dp(context, 8), Ui.dp(context, 20), 0)
-            addView(field)
-        }
-        AlertDialog.Builder(this).setTitle(if (restore) "输入备份密码" else "设置备份密码")
-            .setView(box).setPositiveButton("继续") { _, _ ->
-                val chars = field.text.toString().toCharArray()
-                if (chars.size < 10) {
-                    Toast.makeText(this, "密码至少需要 10 个字符", Toast.LENGTH_LONG).show()
-                } else if (restore) {
-                    pendingPassword = chars
-                    openPicker()
-                } else confirmExportPassword(chars)
+        AlertDialog.Builder(this).setTitle("恢复旧版密码备份").setView(field)
+            .setPositiveButton("选择备份") { _, _ ->
+                val password = field.text.toString().toCharArray()
+                if (password.isEmpty()) {
+                    Toast.makeText(this, "请输入备份密码", Toast.LENGTH_LONG).show()
+                } else {
+                    pendingPassword = password
+                    openDocumentPicker(REQUEST_OPEN_BACKUP)
+                }
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun confirmExportPassword(first: CharArray) {
-        val field = EditText(this).apply {
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "再次输入备份密码"
+    private fun openCreatePicker(request: Int, filename: String) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, filename)
         }
-        AlertDialog.Builder(this).setTitle("确认备份密码").setView(field)
-            .setPositiveButton("创建") { _, _ ->
-                val second = field.text.toString().toCharArray()
-                if (!first.contentEquals(second)) {
-                    first.fill('\u0000')
-                    Toast.makeText(this, "两次输入的密码不一致", Toast.LENGTH_LONG).show()
-                } else {
-                    first.fill('\u0000')
-                    pendingPassword = second
-                    openPicker()
-                }
-            }.setNegativeButton("取消") { _, _ -> first.fill('\u0000') }.show()
+        startActivityForResult(intent, request)
     }
 
-    private fun openPicker() {
-        val intent = if (restoring) {
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"
-            }
-        } else {
-            Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "application/octet-stream"
-                putExtra(Intent.EXTRA_TITLE, "zhi-wen-backup-" +
-                    java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwbackup")
-            }
+    private fun openDocumentPicker(request: Int) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
         }
-        startActivityForResult(intent, if (restoring) REQUEST_OPEN else REQUEST_SAVE)
+        startActivityForResult(intent, request)
     }
 
     @Deprecated("Uses the system document picker")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) {
-            pendingPassword?.fill('\u0000'); pendingPassword = null
+            if (requestCode == REQUEST_SAVE_KEY || requestCode == REQUEST_SAVE_BACKUP ||
+                requestCode == REQUEST_OPEN_BACKUP || requestCode == REQUEST_OPEN_KEY) clearPending()
             return
         }
-        val uri = data?.data ?: return
-        val password = pendingPassword ?: return
-        pendingPassword = null
+        val uri = data?.data ?: run { clearPending(); return }
         try {
-            if (requestCode == REQUEST_SAVE) {
-                val bytes = LocalBackup.export(this, password)
-                contentResolver.openOutputStream(uri, "w")!!.use { it.write(bytes) }
-                password.fill('\u0000')
-                Toast.makeText(this, "加密备份已保存", Toast.LENGTH_LONG).show()
-            } else if (requestCode == REQUEST_OPEN) {
-                val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-                AlertDialog.Builder(this).setTitle("确认恢复")
-                    .setMessage("恢复会替换本机当前的账号、设置、书签、历史记录和密码库。建议先为当前数据创建备份。")
-                    .setPositiveButton("替换并恢复") { _, _ ->
-                        try {
-                            LocalBackup.restore(this, bytes, password)
-                            Toast.makeText(this, "恢复完成，请重新打开浏览器", Toast.LENGTH_LONG).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(this, "恢复失败：" + (e.message ?: "备份文件无效"), Toast.LENGTH_LONG).show()
-                        } finally { password.fill('\u0000') }
-                    }.setNegativeButton("取消") { _, _ -> password.fill('\u0000') }.show()
-            } else password.fill('\u0000')
+            when (requestCode) {
+                REQUEST_SAVE_KEY -> {
+                    val key = pendingRecoveryKey ?: error("恢复密钥不存在")
+                    contentResolver.openOutputStream(uri, "w")!!.use { it.write(key) }
+                    pendingRecoveryKey = null
+                    openCreatePicker(REQUEST_SAVE_BACKUP, "zhi-wen-backup-" +
+                        java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwbackup")
+                }
+                REQUEST_SAVE_BACKUP -> {
+                    val bytes = pendingBackup ?: error("备份数据不存在")
+                    contentResolver.openOutputStream(uri, "w")!!.use { it.write(bytes) }
+                    clearPending()
+                    Toast.makeText(this, "加密备份和恢复密钥已分别保存", Toast.LENGTH_LONG).show()
+                }
+                REQUEST_OPEN_BACKUP -> {
+                    val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    if (legacyRestore) {
+                        val password = pendingPassword ?: error("未提供旧版备份密码")
+                        confirmRestore(bytes, password)
+                    } else {
+                        pendingBackup = bytes
+                        openDocumentPicker(REQUEST_OPEN_KEY)
+                    }
+                }
+                REQUEST_OPEN_KEY -> {
+                    val backup = pendingBackup ?: error("备份文件不存在")
+                    val password = LocalBackup.readRecoveryKey(
+                        contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    )
+                    confirmRestore(backup, password)
+                }
+            }
         } catch (e: Exception) {
-            password.fill('\u0000')
-            Toast.makeText(this, "操作失败：" + (e.message ?: "请检查文件和密码"), Toast.LENGTH_LONG).show()
+            clearPending()
+            Toast.makeText(this, "操作失败：" + (e.message ?: "请检查文件"), Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun confirmRestore(bytes: ByteArray, password: CharArray) {
+        AlertDialog.Builder(this).setTitle("确认恢复")
+            .setMessage("恢复会替换本机当前的账号、设置、书签、历史记录和密码库。建议先为当前数据创建备份。")
+            .setPositiveButton("替换并恢复") { _, _ ->
+                try {
+                    LocalBackup.restore(this, bytes, password)
+                    Toast.makeText(this, "恢复完成，请重新打开浏览器", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "恢复失败：" + (e.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
+                } finally {
+                    password.fill('\\u0000')
+                    clearPending()
+                }
+            }.setNegativeButton("取消") { _, _ ->
+                password.fill('\\u0000')
+                clearPending()
+            }.show()
+    }
+
+    private fun clearPending() {
+        pendingPassword?.fill('\\u0000')
+        pendingPassword = null
+        pendingRecoveryKey = null
+        pendingBackup = null
     }
 
     private fun info(title: String, body: String) = LinearLayout(this).apply {
@@ -328,7 +392,9 @@ class BackupActivity : Activity() {
     }
 
     companion object {
-        private const val REQUEST_SAVE = 701
-        private const val REQUEST_OPEN = 702
+        private const val REQUEST_SAVE_BACKUP = 701
+        private const val REQUEST_OPEN_BACKUP = 702
+        private const val REQUEST_SAVE_KEY = 703
+        private const val REQUEST_OPEN_KEY = 704
     }
 }
