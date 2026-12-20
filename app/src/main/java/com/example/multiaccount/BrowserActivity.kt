@@ -918,6 +918,7 @@ class BrowserActivity : Activity() {
         shortcuts.clear()
         shortcuts.addAll(shortcutStore.load())
         shortcutGrid.removeAllViews()
+        shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
         for (shortcut in shortcuts) shortcutGrid.addView(shortcutTile(shortcut), tileParams())
         shortcutGrid.addView(addShortcutTile(), tileParams())
 
@@ -1679,6 +1680,7 @@ class BrowserActivity : Activity() {
 
         // 快捷方式网格：所有账号共用一份名称 + 网址。点开时加载到当前标签，用的是当前标签自己的账号会话。
         shortcutGrid = GridLayout(this).apply { columnCount = SHORTCUT_COLUMNS }
+        shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
         for (sc in shortcuts) shortcutGrid.addView(shortcutTile(sc), tileParams())
         shortcutGrid.addView(addShortcutTile(), tileParams())
         page.addView(shortcutGrid, LinearLayout.LayoutParams(
@@ -1987,6 +1989,25 @@ class BrowserActivity : Activity() {
     /** 没有别的快捷方式用同一个网址时，才删这个网址的图标文件。 */
     private fun dropIconFile(url: String) {
         if (shortcuts.none { it.url == url }) Favicons.delete(this, url)
+    }
+
+    /** 起始页快捷方式网格的固定入口：始终排在第一个，不计入用户快捷方式。 */
+    private fun bookmarkShortcutTile(): View {
+        val item = tileItem()
+        val badge = ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.STAR, BLUE, dp(24)))
+            scaleType = ImageView.ScaleType.CENTER
+            background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
+            contentDescription = "书签"
+        }
+        val label = tileLabel().apply { text = "书签" }
+        badge.foreground = tileRipple()
+        item.addView(badge, LinearLayout.LayoutParams(dp(TILE_DP), dp(TILE_DP)))
+        item.addView(label, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        item.setOnClickListener { showList(LIST_BOOKMARKS) }
+        return item
     }
 
     private fun addShortcutTile(): View {
