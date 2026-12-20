@@ -20,13 +20,15 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class SavedLogin(val id:String,val accountId:String,val origin:String,val formActionOrigin:String?,val httpRealm:String?,val username:String,val password:String,val guid:String)
+data class SavedLogin(val id:String,val accountId:String,val origin:String,val formActionOrigin:String?,val httpRealm:String?,val username:String,val password:String,val guid:String,val updatedAt:Long=0L)
 
 /** 按浏览器账号隔离的本地密码库；密码字段使用 Android Keystore AES-GCM 加密。 */
 object PasswordVault {
     @Volatile var activeAccountId:String? = null
     @Volatile private var appContext:Context? = null
     private val pendingSaveAccounts=ConcurrentHashMap<String,String>()
+    @Volatile private var cachedKey:SecretKey?=null
+    private val keyLock=Any()
     fun associateSaveAccount(login:Autocomplete.LoginEntry,accountId:String){
         if(accountId.isBlank())return
         pendingSaveAccounts[pendingKey(login)]=accountId
@@ -56,13 +58,17 @@ object PasswordVault {
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {}
     }
     private fun key():SecretKey {
-        val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(ALIAS,null) as? SecretKey)?.let { return it }
-        val gen=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
-        gen.init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setRandomizedEncryptionRequired(true).build())
-        return gen.generateKey()
+        cachedKey?.let{return it}
+        synchronized(keyLock) {
+            cachedKey?.let{return it}
+            val ks=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getKey(ALIAS,null) as? SecretKey)?.let { cachedKey=it; return it }
+            val gen=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
+            gen.init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true).build())
+            return gen.generateKey().also{cachedKey=it}
+        }
     }
     private fun encrypt(s:String):String {
         val c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,key())
@@ -91,9 +97,9 @@ object PasswordVault {
         val out=ArrayList<SavedLogin>()
         val helper=Helper(context.applicationContext)
         try {
-            helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid"),
+            helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid","updated_at"),
                 "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
-                while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7)))}catch(_:Exception){}
+                while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))}catch(_:Exception){}
             }
         } finally { helper.close() }
         return out
@@ -132,6 +138,27 @@ object PasswordVault {
         val helper=Helper(context.applicationContext)
         try{helper.writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}finally{helper.close()}
     }
+    /** 只从 SQLite 读取当前账号、当前 origin 的记录，再解密匹配结果。 */
+    fun listForDomain(context:Context,accountId:String,domain:String):List<SavedLogin> {
+        val raw=domain.trim()
+        val parsed=try{URI(if(raw.contains("://"))raw else "https://"+raw)}catch(_:Exception){return emptyList()}
+        val hostName=parsed.host?.lowercase(Locale.ROOT)?.trimEnd('.')?.takeIf{it.isNotBlank()} ?: return emptyList()
+        val port=parsed.port
+        val schemes=if(parsed.scheme.equals("http",true)||parsed.scheme.equals("https",true)) listOf(parsed.scheme.lowercase(Locale.ROOT)) else listOf("https","http")
+        val origins=schemes.map{scheme->scheme+"://"+hostName+(if(port>=0) ":$port" else "")}
+        val helper=Helper(context.applicationContext)
+        val out=ArrayList<SavedLogin>()
+        try {
+            val placeholders=origins.joinToString(","){"?"}
+            val args=arrayOf(accountId,*origins.toTypedArray())
+            helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid","updated_at"),
+                "account_id=? AND origin IN ($placeholders)",args,null,null,"updated_at DESC").use{c->
+                while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))}catch(_:Exception){}
+            }
+        } finally {helper.close()}
+        return out
+    }
+
     /** 导入恢复：先清空旧密码，再按原账号 ID 写入新设备 Keystore 加密后的记录。 */
     fun replaceAll(context:Context, entries:List<SavedLogin>) {
         val helper=Helper(context.applicationContext)
@@ -172,7 +199,7 @@ object PasswordVault {
             val hostName=domainHost(domain) ?: return GeckoResult.fromValue(emptyArray())
             // 同一网站可保存多组账号；全部返回给 GeckoView，由 onLoginSelect 让用户选择。
             // 只匹配完全相同的主机名，不向相邻子域名泄露凭据。
-            return GeckoResult.fromValue(list(ctx,id).filter{host(it.origin)==hostName}.map{toGecko(it)}.toTypedArray())
+            return GeckoResult.fromValue(listForDomain(ctx,id,domain).map{toGecko(it)}.toTypedArray())
         }
         override fun onLoginFetch():GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
