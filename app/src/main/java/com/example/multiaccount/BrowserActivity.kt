@@ -2135,7 +2135,11 @@ class BrowserActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
         }.also {
-            button.addView(it, 0, FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER))
+            // 图标 + 角标整体限定在 26dp 方框内（和标签数方框一样大）：按钮 40dp，四边各留 7dp；图标 20dp 放左下
+            button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.BOTTOM or Gravity.START).apply {
+                bottomMargin = dp(7)
+                marginStart = dp(7)
+            })
         }
         if (iconView.tag == icon) return
         iconView.tag = icon
@@ -2144,7 +2148,7 @@ class BrowserActivity : Activity() {
             iconView.setImageBitmap(cached)
             return
         }
-        icon.getBitmap(dp(26)).accept(
+        icon.getBitmap(dp(20)).accept(
             GeckoResult.Consumer<Bitmap> { bitmap ->
                 if (!isDestroyed && iconView.parent === button && iconView.tag == icon) {
                     extensionIconCache.put(icon, bitmap)
@@ -2166,18 +2170,17 @@ class BrowserActivity : Activity() {
         if (badge == null) {
             badge = TextView(this).apply {
                 tag = "extension-badge"
-                textSize = 9f
+                textSize = 10f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 isSingleLine = true
-                minWidth = dp(12)
+                minWidth = dp(16)
                 maxWidth = dp(26)
                 setPadding(dp(2), 0, dp(2), 0)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            // 图标 + 角标整体限定在 26dp 方框内（和标签数方框一样大）：按钮 40dp，四边各留 7dp
             button.addView(badge, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(12), Gravity.TOP or Gravity.END
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
             ).apply {
                 topMargin = dp(7)
                 marginEnd = dp(7)
@@ -2189,7 +2192,7 @@ class BrowserActivity : Activity() {
         if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
         val backgroundColor = action.badgeBackgroundColor ?: BLUE
         val currentBackgroundColor = (badge.background as? GradientDrawable)?.color?.defaultColor
-        if (currentBackgroundColor != backgroundColor) badge.background = rounded(backgroundColor, 6)
+        if (currentBackgroundColor != backgroundColor) badge.background = rounded(backgroundColor, 10)
         if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
     }
 
