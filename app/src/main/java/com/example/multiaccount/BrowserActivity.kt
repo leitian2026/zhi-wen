@@ -591,6 +591,29 @@ class BrowserActivity : Activity() {
         super.onStop()
     }
 
+    /**
+     * 只在系统明确报告内存压力时回收额外资源，不做定时检查。
+     * 缩略图不是浏览状态的一部分，可以随时丢弃；后台会话仅在未启用后台媒体时回收，
+     * 避免为了省内存擅自中断用户正在播放的媒体。
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level < TRIM_MEMORY_RUNNING_LOW) return
+        for (tab in tabs) releaseTabThumb(tab)
+        if (!BrowserPrefs.keepBackgroundMedia(this)) {
+            for (tab in tabs) {
+                if (tab !== current && tab.session != null) discardSession(tab)
+            }
+        }
+    }
+
+    private fun releaseTabThumb(tab: Tab) {
+        val bitmap = tab.thumb
+        tab.thumb = null
+        thumbViews[tab.id]?.setImageDrawable(null)
+        if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+    }
+
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (prompts.onFileResult(requestCode, resultCode, data)) return
@@ -761,6 +784,7 @@ class BrowserActivity : Activity() {
         discardSession(tab)
         tabs.remove(tab)
         removeStripTab(tab)
+        releaseTabThumb(tab)
         thumbViews.remove(tab.id)
         switcherList.removeView(card)
         switcherTitle.text = "标签页 · ${tabs.size}"
@@ -1077,6 +1101,8 @@ class BrowserActivity : Activity() {
             if (t === current) currentGone = true
             discardSession(t)
             tabs.remove(t)
+            releaseTabThumb(t)
+            thumbViews.remove(t.id)
             removeStripTab(t)
         }
         clearDeletedData()
@@ -1192,8 +1218,11 @@ class BrowserActivity : Activity() {
                     if (bmp != null && tabs.contains(tab) && bmp.width > 0 && bmp.height > 0) {
                         val w = THUMB_W
                         val h = maxOf(1, bmp.height * w / bmp.width)
-                        tab.thumb = Bitmap.createScaledBitmap(bmp, w, h, true)
-                        thumbViews[tab.id]?.setImageBitmap(tab.thumb)
+                        val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                        val previous = tab.thumb
+                        tab.thumb = scaled
+                        if (previous != null && previous !== scaled && !previous.isRecycled) previous.recycle()
+                        thumbViews[tab.id]?.setImageBitmap(scaled)
                     }
                 },
                 GeckoResult.Consumer<Throwable> { }
@@ -2198,6 +2227,8 @@ class BrowserActivity : Activity() {
             discardSession(tab)
         }
         tabs.remove(tab)
+        releaseTabThumb(tab)
+        thumbViews.remove(tab.id)
         removeStripTab(tab)
         if (wasCurrent) {
             // 网页开出来的标签关掉后，优先回到打开它的那个标签
