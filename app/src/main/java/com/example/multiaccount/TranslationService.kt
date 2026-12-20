@@ -58,7 +58,11 @@ object TranslationService {
     }
 
     private fun translateMicrosoft(texts: List<String>, target: String): List<String> {
-        val lang = if (target == "zh" || target == "zh-CN") "zh-Hans" else target
+        val lang = when (target) {
+            "zh", "zh-CN" -> "zh-Hans"
+            "zh-TW" -> "zh-Hant"
+            else -> target
+        }
         val url = "https://edge.microsoft.com/translate/translatetext?to=" +
             URLEncoder.encode(lang, "UTF-8") + "&isEnterpriseClient=false"
         val escaped = texts.map {

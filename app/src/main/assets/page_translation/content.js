@@ -11,6 +11,7 @@
   let observer = null;
   let nextRequestId = 1;
   let inFlight = null;
+  let idleSent = false;
 
   function splitText(value, maxLength) {
     const parts = [];
@@ -88,8 +89,20 @@
     while ((node = walker.nextNode())) addTextNode(node);
   }
 
+  // 队列翻完了通知浏览器一次（翻译栏的按钮据此从“翻译中…”变成“显示原文”）
+  function notifyIdle() {
+    if (idleSent) return;
+    idleSent = true;
+    try { port.postMessage({ type: "idle" }); } catch (_) {}
+  }
+
   function pump() {
-    if (!active || inFlight || queue.length === 0) return;
+    if (!active || inFlight) return;
+    if (queue.length === 0) {
+      notifyIdle();
+      return;
+    }
+    idleSent = false;
     const items = [];
     let chars = 0;
     while (queue.length && items.length < 16) {
@@ -121,6 +134,7 @@
 
   function restore() {
     active = false;
+    idleSent = false;
     if (observer) observer.disconnect();
     observer = null;
     queue.length = 0;
@@ -150,6 +164,7 @@
       }
     });
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    pump(); // 没有可翻译的文字时也要通知“完成”
   }
 
   port.onMessage.addListener(message => {
@@ -160,6 +175,10 @@
     }
     if (message.type === "restore") {
       restore();
+      return;
+    }
+    if (message.type === "query") {
+      try { port.postMessage({ type: "info", lang: document.documentElement.getAttribute("lang") || "" }); } catch (_) {}
       return;
     }
     if (message.type !== "batchResult" || !inFlight || message.id !== inFlight.id) return;

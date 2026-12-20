@@ -24,6 +24,7 @@ class SettingsActivity : Activity() {
     private lateinit var homeValue: TextView
     private lateinit var downloadValue: TextView
     private lateinit var diagValue: TextView
+    private lateinit var translateValue: TextView
     private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,6 +69,10 @@ class SettingsActivity : Activity() {
         downloadValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) {
             chooseDownloadAsk()
+        })
+        translateValue = itemText("", 13f, Color.rgb(120, 130, 142))
+        content.addView(settingRow("网页翻译接口", "菜单里“翻译”使用的免费接口；只在点翻译栏上的“翻译”时联网", translateValue) {
+            chooseTranslateEngine()
         })
         diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow(
@@ -203,6 +208,19 @@ class SettingsActivity : Activity() {
         homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
         downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
         diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
+        translateValue.text =
+            if (BrowserPrefs.translateEngine(this) == "google") "谷歌（免费接口）" else "微软 Edge（免费接口）"
+    }
+
+    private fun chooseTranslateEngine() {
+        val labels = arrayOf("微软 Edge（免费接口）", "谷歌（免费接口）")
+        val selected = if (BrowserPrefs.translateEngine(this) == "google") 1 else 0
+        AlertDialog.Builder(this).setTitle("网页翻译接口")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setTranslateEngine(this, if (which == 1) "google" else "microsoft")
+                dialog.dismiss()
+                refreshValues()
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun openDefaultAppsSettings() {

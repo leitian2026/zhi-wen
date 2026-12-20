@@ -189,6 +189,13 @@ class BrowserActivity : Activity() {
     private var translationExtensionReady = false
     private var pendingTranslationTab: Tab? = null
     private val translationPorts = HashMap<String, WebExtension.Port>()
+    /** 翻译栏：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
+    private val translateBarTabs = HashSet<String>()
+    private val translateState = HashMap<String, Int>()
+    private val translateSourceLang = HashMap<String, String>()
+    private lateinit var translateBar: View
+    private lateinit var translateLangText: TextView
+    private lateinit var translateButton: TextView
     private lateinit var extensionActionBar: HorizontalScrollView
     private lateinit var extensionActionRow: LinearLayout
     private val installedExtensions = LinkedHashMap<String, WebExtension>()
@@ -852,6 +859,7 @@ class BrowserActivity : Activity() {
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        resetTranslateState(tab.id)
         val s = tab.session ?: return
         extensionSessionActions.remove(s)
         tab.session = null
@@ -1107,6 +1115,7 @@ class BrowserActivity : Activity() {
     private fun updateChrome() {
         closeFind()
         updateTabCount()
+        updateTranslateBar()
         val tab = current
         if (tab == null) {
             renderExtensionActions()
@@ -1304,6 +1313,7 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
@@ -2214,6 +2224,9 @@ class BrowserActivity : Activity() {
             override fun onConnect(port: WebExtension.Port) {
                 translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts[tab.id] = port
+                // 网页里的翻译脚本只在新页面加载时连上来：新页面是原文，翻译栏和翻译状态都重置
+                resetTranslateState(tab.id)
+                if (tab === current) updateTranslateBar()
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                         val data = message as? JSONObject ?: return
@@ -2250,9 +2263,25 @@ class BrowserActivity : Activity() {
                             "failed" -> {
                                 val reason = data.optString("message", "翻译失败")
                                 runOnUiThread {
-                                    if (!isDestroyed && tab === current) {
+                                    if (isDestroyed) return@runOnUiThread
+                                    translateState.remove(tab.id)
+                                    if (tab === current) {
+                                        updateTranslateBar()
                                         Toast.makeText(this@BrowserActivity, reason, Toast.LENGTH_LONG).show()
                                     }
+                                }
+                            }
+                            "idle" -> runOnUiThread {
+                                // 队列翻完了：按钮从“翻译中…”变成“显示原文”
+                                if (!isDestroyed && translationPorts[tab.id] === port && translateState[tab.id] == 1) {
+                                    translateState[tab.id] = 2
+                                    if (tab === current) updateTranslateBar()
+                                }
+                            }
+                            "info" -> runOnUiThread {
+                                if (!isDestroyed && translationPorts[tab.id] === port) {
+                                    translateSourceLang[tab.id] = data.optString("lang", "")
+                                    if (tab === current) updateTranslateBar()
                                 }
                             }
                         }
@@ -2265,31 +2294,161 @@ class BrowserActivity : Activity() {
             }
         }
 
-    private fun chooseTranslationEngine() {
-        AlertDialog.Builder(this)
-            .setTitle("整页翻译为中文")
-            .setItems(arrayOf("谷歌（免费接口）", "微软 Edge（免费接口）")) { _, which ->
-                sendTranslationCommand(if (which == 0) "google" else "microsoft")
-            }
-            .setNegativeButton("取消", null)
-            .show()
+    // ───────────────────────── 翻译栏（地址栏下面一行：× 源语言 → 目标语言 ▾ [翻译]） ─────────────────────────
+
+    private fun buildTranslateBar(): View {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(2), dp(12), dp(8))
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        translateBar = bar
+        bar.addView(
+            iconButton(Icon.Kind.CLOSE, "关闭翻译栏") { closeTranslateBar() },
+            LinearLayout.LayoutParams(dp(40), dp(40))
+        )
+        translateLangText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(INK)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(FIELD, 20)
+            setOnClickListener { chooseTranslateTarget() }
+        }
+        bar.addView(translateLangText, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
+            leftMargin = dp(4)
+            rightMargin = dp(10)
+        })
+        translateButton = TextView(this).apply {
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            minWidth = dp(88)
+            setPadding(dp(18), 0, dp(18), 0)
+            background = rounded(BLUE, 8)
+            setOnClickListener { onTranslateButton() }
+        }
+        bar.addView(translateButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        return bar
     }
 
-    private fun sendTranslationCommand(action: String) {
-        val tab = current ?: return
-        val port = translationPorts[tab.id]
-        if (port == null) {
-            Toast.makeText(this, "网页翻译组件尚未就绪，请稍后重试", Toast.LENGTH_SHORT).show()
+    /** 按当前标签的状态刷新翻译栏：没打开就隐藏；文字和按钮没变就不重设。 */
+    private fun updateTranslateBar() {
+        if (!::translateBar.isInitialized) return
+        val tab = current
+        if (tab == null || tab.id !in translateBarTabs) {
+            if (translateBar.visibility != View.GONE) translateBar.visibility = View.GONE
             return
         }
-        try {
-            port.postMessage(
-                JSONObject()
-                    .put("type", action)
-                    .put("target", "zh-CN")
-            )
+        if (translateBar.visibility != View.VISIBLE) translateBar.visibility = View.VISIBLE
+        val source = translateSourceLang[tab.id]?.let { languageName(it) } ?: "自动检测"
+        val langText = source + "  →  " + translateTargetLabel(BrowserPrefs.translateTarget(this)) + "  ▾"
+        if (translateLangText.text.toString() != langText) translateLangText.text = langText
+        val state = translateState[tab.id]
+        val label = when (state) {
+            1 -> "翻译中…"
+            2 -> "显示原文"
+            else -> "翻译"
+        }
+        if (translateButton.text.toString() != label) translateButton.text = label
+        val enabled = state != 1
+        if (translateButton.isEnabled != enabled) {
+            translateButton.isEnabled = enabled
+            translateButton.alpha = if (enabled) 1f else 0.6f
+        }
+    }
+
+    private fun resetTranslateState(tabId: String) {
+        translateBarTabs.remove(tabId)
+        translateState.remove(tabId)
+        translateSourceLang.remove(tabId)
+    }
+
+    /** 菜单“翻译”：只打开翻译栏，并问一次网页声明的语言用来显示源语言；点栏上的“翻译”才联网。 */
+    private fun openTranslateBar() {
+        val tab = current ?: return
+        if (tab.url == null) return
+        translateBarTabs.add(tab.id)
+        updateTranslateBar()
+        translationPorts[tab.id]?.let {
+            try { it.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
+        }
+    }
+
+    private fun closeTranslateBar() {
+        val tab = current ?: return
+        translateBarTabs.remove(tab.id)
+        updateTranslateBar()
+    }
+
+    private fun onTranslateButton() {
+        val tab = current ?: return
+        when (translateState[tab.id]) {
+            1 -> Unit
+            2 -> if (sendTranslationCommand("restore")) {
+                translateState.remove(tab.id)
+                updateTranslateBar()
+            }
+            else -> startTranslation(tab)
+        }
+    }
+
+    private fun startTranslation(tab: Tab) {
+        if (sendTranslationCommand("translate", BrowserPrefs.translateEngine(this))) {
+            translateState[tab.id] = 1
+            updateTranslateBar()
+        }
+    }
+
+    private fun chooseTranslateTarget() {
+        val tab = current ?: return
+        val labels = TRANSLATE_LANGS.map { it.second }.toTypedArray()
+        val selected = TRANSLATE_LANGS.indexOfFirst { it.first == BrowserPrefs.translateTarget(this) }.coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle("翻译为")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                dialog.dismiss()
+                val code = TRANSLATE_LANGS[which].first
+                if (code != BrowserPrefs.translateTarget(this)) {
+                    BrowserPrefs.setTranslateTarget(this, code)
+                    // 已经翻译过（或正在翻译）：按新语言重新翻译一次，只由这次点选触发
+                    if (translateState[tab.id] != null && tab === current) startTranslation(tab) else updateTranslateBar()
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun translateTargetLabel(code: String): String =
+        TRANSLATE_LANGS.firstOrNull { it.first == code }?.second ?: code
+
+    /** 网页声明的语言（html 的 lang）转成中文名；没有或认不出来就显示“自动检测”（翻译接口会自己判断源语言）。 */
+    private fun languageName(tag: String): String {
+        if (tag.isBlank()) return "自动检测"
+        val name = Locale.forLanguageTag(tag.replace('_', '-')).getDisplayLanguage(Locale.SIMPLIFIED_CHINESE)
+        return if (name.isBlank()) "自动检测" else name
+    }
+
+    /** 给当前标签的翻译脚本发命令（translate / restore / query）。脚本没连上（页面不支持）返回 false。 */
+    private fun sendTranslationCommand(type: String, engine: String? = null): Boolean {
+        val tab = current ?: return false
+        val port = translationPorts[tab.id]
+        if (port == null) {
+            Toast.makeText(this, "这个页面暂时无法翻译", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return try {
+            val message = JSONObject()
+                .put("type", type)
+                .put("target", BrowserPrefs.translateTarget(this))
+            if (engine != null) message.put("engine", engine)
+            port.postMessage(message)
+            true
         } catch (e: Exception) {
             Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
+            false
         }
     }
 
@@ -2565,8 +2724,7 @@ class BrowserActivity : Activity() {
         if (tab != null && tab.url != null) {
             popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
-            popup.menu.add(0, MENU_TRANSLATE, 3, "翻译网页")
-            popup.menu.add(0, MENU_RESTORE_TRANSLATION, 4, "恢复原文")
+            popup.menu.add(0, MENU_TRANSLATE, 3, "翻译")
             popup.menu.add(0, MENU_BOOKMARK, 5, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
         }
         popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
@@ -2586,8 +2744,7 @@ class BrowserActivity : Activity() {
                 MENU_REFRESH -> current?.session?.reload()
                 MENU_DESKTOP -> toggleDesktop()
                 MENU_FIND -> openFind()
-                MENU_TRANSLATE -> chooseTranslationEngine()
-                MENU_RESTORE_TRANSLATION -> sendTranslationCommand("restore")
+                MENU_TRANSLATE -> openTranslateBar()
                 MENU_BOOKMARK -> toggleBookmark()
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
@@ -3972,11 +4129,22 @@ class BrowserActivity : Activity() {
         private const val MENU_EXTENSIONS = 9
         private const val MENU_DIAG = 10
         private const val MENU_TRANSLATE = 11
-        private const val MENU_RESTORE_TRANSLATION = 12
         private const val MENU_EXT_BASE = 1000
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
         private const val TRANSLATION_NATIVE_APP = "browser"
+        /** 翻译栏可选的目标语言：（接口用的语言代码，显示名）。 */
+        private val TRANSLATE_LANGS = listOf(
+            "zh-CN" to "中文 (简体中文)",
+            "zh-TW" to "中文 (繁體中文)",
+            "en" to "英语",
+            "ja" to "日语",
+            "ko" to "韩语",
+            "fr" to "法语",
+            "de" to "德语",
+            "es" to "西班牙语",
+            "ru" to "俄语"
+        )
         /** 诊断日志只保留和 Gecko / 扩展 / 本应用相关的行。 */
         /** logcat threadtime 格式：时间 进程 线程 级别 标签: 内容。 */
         private val DIAG_LINE = Regex("^\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+\\s+\\d+\\s+\\d+\\s+([VDIWEF])\\s+(.*?)\\s*: ")

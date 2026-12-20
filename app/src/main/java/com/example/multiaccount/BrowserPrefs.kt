@@ -13,6 +13,8 @@ object BrowserPrefs {
     private const val KEY_HISTORY_SORT = "history_sort"
     private const val KEY_EXT_HIDDEN = "ext_hidden"
     private const val KEY_DIAG = "diagnostics"
+    private const val KEY_TR_ENGINE = "translate_engine"
+    private const val KEY_TR_TARGET = "translate_target"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -92,6 +94,26 @@ object BrowserPrefs {
     fun setDiagnostics(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DIAG, value).apply()
+    }
+
+    /** 网页翻译用的接口（microsoft / google），默认微软。 */
+    fun translateEngine(context: Context): String =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_TR_ENGINE, "microsoft") ?: "microsoft"
+
+    fun setTranslateEngine(context: Context, value: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TR_ENGINE, value).apply()
+    }
+
+    /** 网页翻译的目标语言代码，默认简体中文。 */
+    fun translateTarget(context: Context): String =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_TR_TARGET, "zh-CN") ?: "zh-CN"
+
+    fun setTranslateTarget(context: Context, value: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_TR_TARGET, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {
