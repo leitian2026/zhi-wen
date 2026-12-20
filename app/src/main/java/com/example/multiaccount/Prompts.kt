@@ -225,13 +225,13 @@ class Prompts(private val activity: Activity) {
                     .setOnCancelListener { reply.send { request.dismiss() } }
                 if (options.size == 1) {
                     builder.setPositiveButton("保存") { _, _ ->
-                        PasswordVault.associateSaveAccount(options[0].value.guid, accountId())
+                        PasswordVault.associateSaveAccount(options[0].value, accountId())
                         reply.send { request.confirm(options[0]) }
                     }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
                 } else {
                     builder.setItems(labels) { _, which ->
-                        PasswordVault.associateSaveAccount(options[which].value.guid, accountId())
+                        PasswordVault.associateSaveAccount(options[which].value, accountId())
                         reply.send { request.confirm(options[which]) }
                     }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
