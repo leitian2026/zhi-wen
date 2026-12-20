@@ -1224,6 +1224,15 @@ class BrowserActivity : Activity() {
                 selectTab(tab)
                 switcher.visibility = View.GONE
             }
+            setOnLongClickListener {
+                tab.pinned = !tab.pinned
+                updateStripLock(tab)
+                Toast.makeText(this@BrowserActivity, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
+                switcherList.removeAllViews()
+                for (item in tabs) switcherList.addView(buildTabCard(item), cardParams())
+                switcherTitle.text = "标签页 · ${tabs.size}"
+                true
+            }
         }
         val thumb = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1251,7 +1260,7 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         info.addView(TextView(this).apply {
-            text = tab.title ?: if (url != null) hostOf(url) else "新标签页"
+            text = (if (tab.pinned) "🔒 " else "") + (tab.title ?: if (url != null) hostOf(url) else "新标签页")
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(INK)
