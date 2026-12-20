@@ -200,6 +200,11 @@ class BrowserActivity : Activity() {
     private var extensionPopupView: GeckoView? = null
     /** 诊断模式（设置里的开关）；onCreate / onStart 读一次，不在每次点击时读盘。 */
     private var diagOn = false
+    /** 诊断模式开着时记录的关键事件（只在主线程读写，最多 DIAG_EVENT_MAX 条，进程结束就没了）。 */
+    private val diagEvents = ArrayList<String>()
+    private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    /** 已经生成、正等用户在系统“保存到”界面选位置的日志全文。 */
+    private var pendingDiagText: String? = null
     private var needExtensionRefresh = false
     // 被用户“收进主菜单”的扩展 id；只在 loadInstalledExtensions 时从本地设置读一次
     private var extensionHidden: Set<String> = emptySet()
@@ -246,12 +251,12 @@ class BrowserActivity : Activity() {
         }
 
         override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
-            if (diagOn) Toast.makeText(this@BrowserActivity, "收到弹窗请求", Toast.LENGTH_SHORT).show()
+            diagEvent("收到弹窗请求(toggle) ${extension.id}")
             return toggleExtensionPopup(extension, false)
         }
 
         override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
-            if (diagOn) Toast.makeText(this@BrowserActivity, "收到弹窗请求", Toast.LENGTH_SHORT).show()
+            diagEvent("收到弹窗请求(open) ${extension.id}")
             return toggleExtensionPopup(extension, true)
         }
     }
@@ -472,6 +477,10 @@ class BrowserActivity : Activity() {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (prompts.onFileResult(requestCode, resultCode, data)) return
+        if (requestCode == REQ_DIAG_EXPORT) {
+            writeDiagnosticFile(resultCode, data)
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -581,6 +590,7 @@ class BrowserActivity : Activity() {
             attach(s)
         }
         if (s != null && !tab.awaitingOpen) extensionController.setTabActive(s, true)
+        diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
         renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
         styleStripTab(tab)
@@ -1957,7 +1967,12 @@ class BrowserActivity : Activity() {
         if (tab.pendingUri != uri) return // 期间又发起了新的加载，只认最后一次
         tab.pendingUri = null
         val s = tab.session ?: createSession(tab)
-        if (tab === current) attach(s)
+        if (tab === current) {
+            attach(s)
+            // 从起始页第一次加载网页时才创建会话：这里也要告诉扩展“这是活动标签”，否则扩展弹窗打不开
+            extensionController.setTabActive(s, true)
+            diagEvent("startLoad：已把新会话设为扩展活动标签")
+        }
         s.loadUri(uri)
     }
 
@@ -2163,13 +2178,25 @@ class BrowserActivity : Activity() {
         val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
         if (button.contentDescription != title) button.contentDescription = title
         // 只更新点击动作，不触碰图标视图；数字变化不会导致图标重绘。
-        button.setOnClickListener {
-            if (diagOn) Toast.makeText(this, "点击已收到", Toast.LENGTH_SHORT).show()
-            extensionPopupAnchor = button
-            action.click()
-        }
+        button.setOnClickListener { clickExtensionAction(button, extension, action) }
         updateExtensionActionIcon(button, action.icon ?: extension.metaData.icon)
         updateExtensionActionBadge(button, action)
+    }
+
+    /**
+     * 点扩展按钮。扩展只认“有会话的活动标签”：起始页没有会话（`GeckoSession`），点了 Gecko 里会报
+     * nativeTab is null、不会弹窗，所以起始页上只提示、不触发。
+     */
+    private fun clickExtensionAction(anchor: View, extension: WebExtension, action: WebExtension.Action) {
+        val tab = current
+        if (tab == null || tab.session == null || tab.awaitingOpen) {
+            diagEvent("点击扩展图标 ${extension.id}：当前是起始页或会话未就绪，未触发")
+            Toast.makeText(this, "请先打开一个网页，再使用扩展", Toast.LENGTH_SHORT).show()
+            return
+        }
+        diagEvent("点击扩展图标 ${extension.id}")
+        extensionPopupAnchor = anchor
+        action.click()
     }
 
     /** 图标独立更新：只有扩展真正换了图标资源时才解码并替换 ImageView。 */
@@ -2239,6 +2266,7 @@ class BrowserActivity : Activity() {
     /** 扩展弹窗收尾：清掉状态、释放视图和会话。弹窗被关掉、显示失败、残留状态都走这里。 */
     private fun releaseExtensionPopup(session: GeckoSession) {
         if (extensionPopupSession !== session) return
+        diagEvent("弹窗已关闭或被清理")
         val view = extensionPopupView
         extensionPopup = null
         extensionPopupSession = null
@@ -2303,11 +2331,12 @@ class BrowserActivity : Activity() {
             } catch (_: Exception) { false }
         }
         if (!shown) {
+            diagEvent("弹窗显示失败")
             releaseExtensionPopup(session)
             Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
             return null
         }
-        if (diagOn) Toast.makeText(this, "弹窗已显示", Toast.LENGTH_SHORT).show()
+        diagEvent("弹窗已显示 ${extension.id}")
         // 从按钮位置向下缩放展开：一次性属性动画，播完就停
         val decor = view.rootView
         decor.pivotX = (loc[0] + anchor.width / 2f - left).coerceIn(0f, width.toFloat())
@@ -2340,7 +2369,7 @@ class BrowserActivity : Activity() {
         }
         popup.menu.add(0, MENU_EXTENSIONS, 7, "扩展管理")
         popup.menu.add(0, MENU_SETTINGS, 8, "设置")
-        if (diagOn) popup.menu.add(0, MENU_DIAG, 9, "复制诊断日志")
+        if (diagOn) popup.menu.add(0, MENU_DIAG, 9, "导出诊断日志")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_REFRESH -> current?.session?.reload()
@@ -2355,7 +2384,7 @@ class BrowserActivity : Activity() {
                     needExtensionRefresh = true
                     startActivity(Intent(this, ExtensionsActivity::class.java))
                 }
-                MENU_DIAG -> copyDiagnosticLog()
+                MENU_DIAG -> exportDiagnosticLog()
                 MENU_SETTINGS -> {
                     needEnvRefresh = true
                     needExtensionRefresh = true
@@ -2363,8 +2392,7 @@ class BrowserActivity : Activity() {
                 }
                 else -> extensionMenuActions.getOrNull(item.itemId - MENU_EXT_BASE)?.let { entry ->
                     // 弹窗锚定在三个点按钮上；点击只触发这一个扩展动作
-                    extensionPopupAnchor = anchor
-                    entry.second.click()
+                    clickExtensionAction(anchor, entry.first, entry.second)
                 }
             }
             true
@@ -2374,23 +2402,45 @@ class BrowserActivity : Activity() {
 
     // ───────────────────────── 诊断日志 ─────────────────────────
 
+    /** 记一条关键事件。诊断模式关着时什么都不做；只追加到内存里的小列表，不写盘、不读日志。 */
+    private fun diagEvent(msg: String) {
+        if (!diagOn) return
+        if (diagEvents.size >= DIAG_EVENT_MAX) diagEvents.removeAt(0)
+        diagEvents.add(diagEventTime.format(Date()) + " " + msg)
+    }
+
     /**
-     * 菜单“复制诊断日志”（诊断模式开着才有）：只在用户点这一项时，在一个一次性后台线程里读一次本应用的系统日志，
-     * 筛出和 Gecko / 扩展 / 本应用相关的最近几百行，连同一段当前状态摘要一起复制到剪贴板。读不到不重试。
+     * 菜单“导出诊断日志”（诊断模式开着才有）：只在用户点这一项时，在一个一次性后台线程里读一次系统日志，
+     * 筛掉界面刷新等无关噪音、只留本次启动以来和 Gecko / 扩展 / 崩溃相关的行，连同状态摘要和关键事件记录，
+     * 再弹出系统的“保存到”界面让用户选位置，保存成一个 txt 文件。读不到系统日志也会导出状态摘要，不重试。
      * 日志里可能含访问过的网址，发给别人前请自己看一眼。
      */
-    private fun copyDiagnosticLog() {
+    @Suppress("DEPRECATION")
+    private fun exportDiagnosticLog() {
         val header = diagnosticHeader()
         Toast.makeText(this, "正在读取诊断日志…", Toast.LENGTH_SHORT).show()
+        val sinceMs = System.currentTimeMillis() -
+            (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
         Thread {
+            val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+            val since = fmt.format(Date(sinceMs))
+            val useSince = since <= fmt.format(Date()) // 跨年时时间串不能直接比，这时不按时间筛
             val lines = ArrayList<String>()
             var failure: String? = null
             var proc: Process? = null
             try {
-                proc = ProcessBuilder("logcat", "-d", "-t", "5000").redirectErrorStream(true).start()
+                proc = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", "20000").redirectErrorStream(true).start()
                 proc.inputStream.bufferedReader().useLines { seq ->
                     for (line in seq) {
-                        if (!DIAG_FILTER.containsMatchIn(line)) continue
+                        val m = DIAG_LINE.find(line) ?: continue
+                        val level = m.groupValues[1]
+                        val tag = m.groupValues[2].trim()
+                        val crash = tag == "AndroidRuntime" || tag == "DEBUG"
+                        if (!crash && useSince && line.length >= 18 && line.substring(0, 18) < since) continue
+                        val keep = crash || tag == "WebExtension" || tag == "libc" ||
+                            (tag.startsWith("Gecko") && !DIAG_NOISE_TAG.matches(tag)) ||
+                            ((level == "E" || level == "F") && !DIAG_NOISE_TAG.matches(tag))
+                        if (!keep) continue
                         lines.add(line)
                         if (lines.size > DIAG_MAX_LINES) lines.removeAt(0)
                     }
@@ -2402,20 +2452,49 @@ class BrowserActivity : Activity() {
             }
             var body = lines.joinToString("\n")
             if (body.length > DIAG_MAX_CHARS) body = body.takeLast(DIAG_MAX_CHARS)
-            val text = header + "\n" + (failure?.let { "读取系统日志失败：$it" } ?: "系统日志（共 ${lines.size} 行）：\n$body")
+            val text = header + "\n\n" + (failure?.let { "读取系统日志失败：$it" }
+                ?: "系统日志（本次启动以来，筛选后共 ${lines.size} 行）：\n$body")
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                copyText("诊断日志", text)
-                Toast.makeText(
-                    this,
-                    if (failure != null) "已复制状态摘要（读取系统日志失败）" else "诊断日志已复制（${lines.size} 行）",
-                    Toast.LENGTH_SHORT
-                ).show()
+                pendingDiagText = text
+                val name = "zhi-wen-diag-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".txt"
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TITLE, name)
+                try {
+                    startActivityForResult(intent, REQ_DIAG_EXPORT)
+                } catch (e: Exception) {
+                    pendingDiagText = null
+                    Toast.makeText(this, "无法打开保存界面，导出失败", Toast.LENGTH_SHORT).show()
+                }
             }
         }.start()
     }
 
-    /** 当前状态摘要：版本、设备、当前标签、扩展和弹窗状态（网址只写域名）。 */
+    /** 用户在系统“保存到”界面选好位置回来：把日志写进去（一次性后台线程，写完提示一次）。 */
+    private fun writeDiagnosticFile(resultCode: Int, data: Intent?) {
+        val text = pendingDiagText
+        pendingDiagText = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return // 用户取消
+        if (text == null) {
+            Toast.makeText(this, "导出失败：日志已丢失，请重新导出", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val app = applicationContext
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val ok = try {
+                app.contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+            } catch (e: Exception) { false }
+            main.post {
+                Toast.makeText(app, if (ok) "诊断日志已导出" else "导出失败：无法写入所选位置", Toast.LENGTH_SHORT).show()
+            }
+        }.start()
+    }
+
+    /** 当前状态摘要：版本、设备、所有标签、扩展状态、弹窗状态和关键事件记录（网址只写域名）。 */
     @Suppress("DEPRECATION")
     private fun diagnosticHeader(): String {
         val version = try {
@@ -2425,6 +2504,7 @@ class BrowserActivity : Activity() {
         val tab = current
         val sb = StringBuilder()
         sb.append("多账号浏览器 诊断日志\n")
+        sb.append("导出时间 ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())).append('\n')
         sb.append("版本 ").append(version).append('\n')
         sb.append("设备 ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
             .append("，Android ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n")
@@ -2436,14 +2516,33 @@ class BrowserActivity : Activity() {
             .append("，网页 ").append(tab.url?.let { hostOf(it) } ?: "无（起始页）")
             .append("，awaitingOpen=").append(tab.awaitingOpen)
         sb.append('\n')
-        sb.append("已启用扩展：")
+        sb.append("全部标签（共 ").append(tabs.size).append(" 个）：")
+        for ((i, t) in tabs.withIndex()) {
+            sb.append("\n  #").append(i + 1).append(if (t === tab) "（当前）" else "")
+                .append(" 会话").append(if (t.session != null) "有" else "无")
+                .append(" 网页 ").append(t.url?.let { hostOf(it) } ?: "起始页")
+        }
+        sb.append("\n已启用扩展：")
         if (installedExtensions.isEmpty()) sb.append("无")
-        for (e in installedExtensions.values) sb.append("\n  ").append(e.metaData.name ?: "").append(" (").append(e.id).append(')')
+        for (e in installedExtensions.values) {
+            sb.append("\n  ").append(e.metaData.name ?: "").append(" (").append(e.id).append(')')
+            val def = extensionDefaults[e.id]
+            val own = tab?.session?.let { extensionSessionActions[it]?.get(e.id) }
+            sb.append("：默认动作 ").append(actionBrief(def?.browser))
+                .append("；当前会话动作 ").append(actionBrief(own?.browser))
+        }
         sb.append("\n工具栏扩展按钮：").append(extensionActionViews.keys.joinToString(", ").ifEmpty { "无" })
         sb.append("\n收进主菜单的扩展动作数：").append(extensionMenuActions.size)
         sb.append("\n扩展弹窗：").append(if (extensionPopup?.isShowing == true) "显示中" else "未显示")
+        sb.append("，残留会话 ").append(if (extensionPopupSession != null) "有" else "无")
+        sb.append("\n关键事件记录（最近 ").append(diagEvents.size).append(" 条，旧的在前）：")
+        if (diagEvents.isEmpty()) sb.append("\n  （没有）")
+        for (e in diagEvents) sb.append("\n  ").append(e)
         return sb.toString()
     }
+
+    private fun actionBrief(a: WebExtension.Action?): String =
+        if (a == null) "无" else "enabled=${a.enabled}，标题=${a.title ?: "无"}，角标=${a.badgeText ?: "无"}"
 
     // ───────────────────────── 桌面版 / 手机版网站 ─────────────────────────
 
@@ -3661,9 +3760,14 @@ class BrowserActivity : Activity() {
         private const val MENU_DIAG = 10
         private const val MENU_EXT_BASE = 1000
         /** 诊断日志只保留和 Gecko / 扩展 / 本应用相关的行。 */
-        private val DIAG_FILTER = Regex("gecko|webext|extension|adguard|popup|multiaccount|androidruntime|javascript|console", RegexOption.IGNORE_CASE)
-        private const val DIAG_MAX_LINES = 400
-        private const val DIAG_MAX_CHARS = 200_000
+        /** logcat threadtime 格式：时间 进程 线程 级别 标签: 内容。 */
+        private val DIAG_LINE = Regex("^\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+\\s+\\d+\\s+\\d+\\s+([VDIWEF])\\s+(.*?)\\s*: ")
+        /** 这些标签即使以 Gecko 开头或是 E 级别也只是启动 / 网络 / 渲染的无关记录，不要。 */
+        private val DIAG_NOISE_TAG = Regex("GeckoLibLoad|GeckoLoader|GeckoNetworkManager|GeckoThread|RenderInspector|VRI\\[.*|ContentCatcher_injector|ImeTracker|OpenGLRenderer|ServiceAllocator|BpBinder|Looper|FramePredict|AdrenoGLES.*")
+        private const val DIAG_MAX_LINES = 1500
+        private const val DIAG_MAX_CHARS = 400_000
+        private const val DIAG_EVENT_MAX = 200
+        private const val REQ_DIAG_EXPORT = 4712
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
