@@ -2126,14 +2126,13 @@ class BrowserActivity : Activity() {
         }
 
         val icon = action.icon ?: extension.metaData.icon
-        var iconView = button.findViewWithTag<ImageView>("extension-icon")
+        var iconView = button.getChildAt(0) as? ImageView
         if (iconView == null) {
             iconView = ImageView(this).apply {
-                tag = "extension-icon"
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 isDuplicateParentStateEnabled = true
             }
-            button.addView(iconView, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+            button.addView(iconView, 0, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
         }
         val cached = extensionIconCache.get(icon)
         if (cached != null) {
@@ -2142,7 +2141,7 @@ class BrowserActivity : Activity() {
             iconView.setImageDrawable(null)
             icon.getBitmap(dp(30)).accept(
                 GeckoResult.Consumer<Bitmap> { bitmap ->
-                    if (!isDestroyed && iconView.parent === button && iconView.getTag(R.id.extension_icon_key) == icon) {
+                    if (!isDestroyed && iconView.parent === button && iconView.tag === icon) {
                         extensionIconCache.put(icon, bitmap)
                         iconView.setImageBitmap(bitmap)
                     }
@@ -2150,7 +2149,7 @@ class BrowserActivity : Activity() {
                 GeckoResult.Consumer<Throwable?> { }
             )
         }
-        iconView.setTag(R.id.extension_icon_key, icon)
+        iconView.tag = icon
 
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
         var badge = button.findViewWithTag<TextView>("extension-badge")
