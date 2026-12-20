@@ -224,6 +224,7 @@ class BrowserActivity : Activity() {
     private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     /** 每次导航从用户点击开始的单调时钟基准；只在诊断模式下记录。 */
     private val diagLoadStarted = HashMap<String, Long>()
+    private val diagProgressLogged = HashSet<String>()
     /** 已经生成、正等用户在系统“保存到”界面选位置的日志全文。 */
     private var pendingDiagText: String? = null
     private var needExtensionRefresh = false
@@ -418,7 +419,7 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             if (!tab.started) return
             // 只记录首次进度和关键进度点，避免诊断日志被高频回调刷满。
-            if (tab.progress < 1 && progress >= 1) diagLoadEvent(tab, "首次收到页面进度")
+            if (progress > 0 && diagProgressLogged.add(tab.id)) diagLoadEvent(tab, "首次收到页面进度")
             if (tab.progress < 10 && progress >= 10) diagLoadEvent(tab, "页面进度达到 10%")
             if (tab.progress < 50 && progress >= 50) diagLoadEvent(tab, "页面进度达到 50%")
             // 进度只往前走，并且用动画平滑推进
@@ -434,6 +435,7 @@ class BrowserActivity : Activity() {
             if (!tab.started) return
             diagLoadEvent(tab, "Gecko onPageStop success=$success")
             diagLoadStarted.remove(tab.id)
+            diagProgressLogged.remove(tab.id)
             tab.loading = false
             tab.progress = 100
             if (success) recordHistory(tab)
@@ -3123,6 +3125,7 @@ class BrowserActivity : Activity() {
     private fun diagLoadBegin(tab: Tab, stage: String, uri: String) {
         if (!diagOn) return
         diagLoadStarted[tab.id] = android.os.SystemClock.elapsedRealtime()
+        diagProgressLogged.remove(tab.id)
         diagLoadEvent(tab, stage + " host=${hostOf(uri)}")
     }
 
