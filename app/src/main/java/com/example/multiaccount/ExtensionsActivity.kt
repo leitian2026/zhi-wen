@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
@@ -51,15 +52,16 @@ class ExtensionsActivity : Activity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(245, 247, 250))
+            setBackgroundColor(Color.WHITE)
         }
         Ui.applyInsets(root)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+            setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 16), Ui.dp(context, 8))
             setBackgroundColor(Color.WHITE)
+            elevation = Ui.dp(context, 2).toFloat()
         }
         header.addView(text("‹", 26f, Color.rgb(35, 45, 58)).apply {
             setPadding(0, 0, Ui.dp(context, 16), 0)
@@ -71,7 +73,7 @@ class ExtensionsActivity : Activity() {
         val scroll = ScrollView(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 16), Ui.dp(context, 16), Ui.dp(context, 24))
+            setPadding(Ui.dp(context, 16), Ui.dp(context, 18), Ui.dp(context, 16), Ui.dp(context, 28))
         }
 
         content.addView(infoCard(
@@ -392,8 +394,8 @@ class ExtensionsActivity : Activity() {
         storePanel = this
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
-        setPadding(Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
-        setBackgroundColor(Color.rgb(238, 242, 247))
+        setPadding(Ui.dp(context, 14), Ui.dp(context, 14), Ui.dp(context, 14), Ui.dp(context, 14))
+        background = rounded(Color.rgb(246, 248, 251), 18)
 
         val searchRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -404,6 +406,10 @@ class ExtensionsActivity : Activity() {
             setSingleLine(true)
             textSize = 14f
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            background = rounded(FIELD, 14)
+            setPadding(Ui.dp(context, 14), 0, Ui.dp(context, 14), 0)
         }
         searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
         searchRow.addView(smallButton("搜索") {
@@ -420,6 +426,8 @@ class ExtensionsActivity : Activity() {
         storeLoadMore = Button(context).apply {
             text = "加载更多"
             isAllCaps = false
+            setTextColor(BLUE)
+            background = rounded(Color.rgb(231, 240, 251), 14)
             visibility = View.GONE
             setOnClickListener { loadStorePage(reset = false) }
         }
@@ -473,8 +481,9 @@ class ExtensionsActivity : Activity() {
 
     private fun storeAddonCard(addon: AmoAddon) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 12))
-        setBackgroundColor(Color.WHITE)
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
+        background = rounded(Color.WHITE, 16)
+        elevation = Ui.dp(context, 1).toFloat()
         addView(text(addon.name, 15f, Color.rgb(35, 45, 58), true))
         if (addon.summary.isNotBlank()) {
             addView(text(addon.summary, 12f, Color.rgb(105, 115, 128)).apply {
@@ -573,32 +582,46 @@ class ExtensionsActivity : Activity() {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
-    private fun actionButton(label: String, action: () -> Unit) = Button(this).apply {
+    private fun actionButton(label: String, action: () -> Unit) = TextView(this).apply {
         text = label
-        isAllCaps = false
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setTextColor(if (label.contains("Mozilla")) Color.WHITE else INK)
+        background = rounded(if (label.contains("Mozilla")) BLUE else FIELD, 14)
+        minimumHeight = Ui.dp(context, 48)
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+        isClickable = true
+        isFocusable = true
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = Ui.dp(this@ExtensionsActivity, 8) }
+        ).apply { bottomMargin = Ui.dp(this@ExtensionsActivity, 10) }
     }
 
-    private fun smallButton(label: String, action: () -> Unit) = Button(this).apply {
+    private fun smallButton(label: String, action: () -> Unit) = TextView(this).apply {
         text = label
-        textSize = 12f
-        isAllCaps = false
-        minimumHeight = Ui.dp(context, 40)
-        setPadding(Ui.dp(context, 8), 0, Ui.dp(context, 8), 0)
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setTextColor(BLUE)
+        background = rounded(Color.rgb(231, 240, 251), 12)
+        minimumHeight = Ui.dp(context, 42)
+        setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 12), 0)
+        isClickable = true
+        isFocusable = true
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = Ui.dp(this@ExtensionsActivity, 4)
+            marginEnd = Ui.dp(this@ExtensionsActivity, 6)
         }
     }
 
     private fun infoCard(title: String, body: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(Color.WHITE)
-        addView(text(title, 15f, Color.rgb(35, 45, 58), true))
+        background = rounded(Color.WHITE, 16)
+        elevation = Ui.dp(context, 1).toFloat()
+        addView(text(title, 15f, INK, true))
         addView(text(body, 12f, Color.rgb(120, 130, 142)).apply {
             setPadding(0, Ui.dp(context, 6), 0, 0)
         })
@@ -611,6 +634,11 @@ class ExtensionsActivity : Activity() {
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(Color.rgb(90, 105, 122))
         setPadding(Ui.dp(context, 4), Ui.dp(context, 18), 0, Ui.dp(context, 8))
+    }
+
+    private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = Ui.dp(this@ExtensionsActivity, radiusDp).toFloat()
     }
 
     private fun cardParams() = LinearLayout.LayoutParams(
@@ -628,5 +656,9 @@ class ExtensionsActivity : Activity() {
 
     companion object {
         private const val REQUEST_XPI = 701
+        private val BLUE = Color.rgb(35, 105, 190)
+        private val INK = Color.rgb(35, 45, 58)
+        private val MUTED = Color.rgb(125, 135, 148)
+        private val FIELD = Color.rgb(238, 241, 245)
     }
 }

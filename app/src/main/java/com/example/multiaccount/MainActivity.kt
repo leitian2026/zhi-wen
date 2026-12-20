@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.PopupMenu
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -50,9 +51,26 @@ class MainActivity : Activity() {
             textSize = 13f
         })
         header.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(actionButton("⚙") {
-            startActivity(Intent(this, SettingsActivity::class.java))
-        })
+        val more = actionButton("⋮") {
+            // 点击首页右上角菜单后再创建菜单，不在首页常驻扩展管理入口。
+        }.apply {
+            textSize = 26f
+            contentDescription = "更多选项"
+            setOnClickListener { anchor ->
+                PopupMenu(this@MainActivity, anchor, Gravity.END).apply {
+                    menu.add(0, 1, 0, "扩展管理")
+                    menu.add(0, 2, 1, "设置")
+                    setOnMenuItemClickListener { item ->
+                        when (item.itemId) {
+                            1 -> startActivity(Intent(this@MainActivity, ExtensionsActivity::class.java))
+                            2 -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                        }
+                        true
+                    }
+                }.show()
+            }
+        }
+        header.addView(more)
         root.addView(header)
 
         val summary = LinearLayout(this).apply {
