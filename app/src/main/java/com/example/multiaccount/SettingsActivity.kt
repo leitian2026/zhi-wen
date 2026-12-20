@@ -80,6 +80,14 @@ class SettingsActivity : Activity() {
             "开启后：菜单里出现“复制诊断日志”，网页控制台信息写入系统日志，点扩展按钮时显示阶段提示。关闭时没有任何额外工作。",
             diagValue
         ) { chooseDiagnostics() })
+        content.addView(sectionTitle("数据管理"))
+        content.addView(settingRow(
+            "本地备份与恢复",
+            "加密导出或恢复账号、设置、书签、历史记录和密码库；不包含网站登录状态。",
+            itemText("打开", 13f, Color.rgb(35, 105, 190))
+        ) {
+            startActivity(Intent(this, BackupActivity::class.java))
+        })
         content.addView(settingRow(
             "设为默认浏览器",
             "设为默认后，其他应用里点开的链接会用本浏览器打开，并让你选择用哪个账号",
