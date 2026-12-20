@@ -514,6 +514,8 @@ class BrowserActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isStarted = true
+        // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
+        PasswordVault.activeAccountId = current?.envId
         // 从设置页回来：诊断开关变了就同步网页控制台输出（立即生效，不用重启）
         val diag = BrowserPrefs.diagnostics(this)
         if (diag != diagOn) {
@@ -536,6 +538,8 @@ class BrowserActivity : Activity() {
         isStarted = false
         extensionPopup?.dismiss()
         current?.session?.setActive(false)
+        // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
+        PasswordVault.activeAccountId = null
         tabStore.save(tabs, current)
         history.saveIfDirty()
         super.onStop()
