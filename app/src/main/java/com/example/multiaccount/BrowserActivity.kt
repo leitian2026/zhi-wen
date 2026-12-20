@@ -2601,6 +2601,15 @@ class BrowserActivity : Activity() {
                                 val text = data.optString("text")
                                 runOnUiThread { if (!isDestroyed) diagEvent("网页 ${tab.id.take(8)}：$text") }
                             }
+                            "diagNetwork" -> {
+                                val phase = data.optString("phase")
+                                val summary = data.optString("summary")
+                                runOnUiThread {
+                                    if (!isDestroyed && diagOn && translationPorts[tab.id] === port) {
+                                        diagEvent("网页 ${tab.id.take(8)}：网络计时[$phase] $summary")
+                                    }
+                                }
+                            }
                             "youtubeChatResult" -> runOnUiThread {
                                 if (isDestroyed || translationPorts[tab.id] !== port) return@runOnUiThread
                                 val expanded = data.optBoolean("expanded")
@@ -2682,6 +2691,10 @@ class BrowserActivity : Activity() {
                         if (translationPorts[tab.id] === port) translationPorts.remove(tab.id)
                     }
                 })
+                // 只在诊断模式下请求网页 Performance API 计时；正常浏览不发送、不采集。
+                if (diagOn) {
+                    try { port.postMessage(JSONObject().put("type", "diagNetworkTiming")) } catch (_: Exception) { }
+                }
             }
         }
 
