@@ -1814,7 +1814,11 @@ class BrowserActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     updateSuggestions()
-                    if (urlInput.hasFocus()) maybePreconnect(s?.toString().orEmpty())
+                    val typed = s?.toString().orEmpty().trim()
+                    val authority = typed.substringAfter("://", typed)
+                    if (urlInput.hasFocus() && (authority.contains('/') || authority.contains('?') || authority.contains('#'))) {
+                        maybePreconnect(typed)
+                    }
                 }
             })
         }
@@ -2674,6 +2678,7 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         val text = urlInput.text.toString().trim()
         if (text.isEmpty()) return
+        maybePreconnect(text)
         hideSuggestions()
         load(tab, normalize(text))
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
