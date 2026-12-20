@@ -43,7 +43,7 @@
 ## 约束
 
 - 界面全部用代码创建，只依赖 Android 框架控件，不引入 androidx / Material，减少版本冲突。
-- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。 扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展自身可能运行后台脚本，其额外功耗由用户安装的扩展决定。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展本身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
+- 功耗：一切事件驱动，只由用户点击、GeckoView 回调触发（标题回调里内容没变就不更新界面）。禁止定时器、`Handler.postDelayed` 循环、轮询、`AlarmManager`、周期性 `WorkManager`。后台不做任何工作。扩展管理页只在打开时读取本地扩展列表；不自动搜索商店、不自动检查更新、不做后台轮询。扩展自身可能运行后台脚本，其额外功耗由用户安装的扩展决定。
 - 删除账号必须先 `session.close()` 再调用 `clearDataForSessionContext`（官方文档要求）。设置页只调用 `EnvStore.remove`（记入待清数据）；`BrowserActivity` 在 `onStart`（从设置页回来）和 `onCreate` 里，先关闭该账号所有标签的会话并移除标签，再 `takePendingClear()` 逐个清数据。
 - 改动范围最小，不顺手重构。
 - 用到的 GeckoView API 都已对照官方 javadoc 核对过：`GeckoSessionSettings.Builder.contextId`、`StorageController.clearDataForSessionContext`、`GeckoSession.NavigationDelegate` 的 `onLocationChange(session, url, perms, hasUserGesture)` / `onCanGoBack` / `onCanGoForward` / `onNewSession`、`GeckoSession.ProgressDelegate` 的三个回调。
