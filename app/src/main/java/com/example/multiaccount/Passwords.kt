@@ -157,7 +157,8 @@ object PasswordVault {
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
             val guid=login.guid?:UUID.randomUUID().toString()
-            // 只接受对应标签在用户确认弹窗时绑定的账号；禁止回退到当前活动账号，避免切换标签后的错存。\n            val id=pendingSaveAccounts.remove(pendingKey(login))?:return
+            // 只接受对应标签在用户确认弹窗时绑定的账号；禁止回退到当前活动账号，避免切换标签后的错存。
+            val id=pendingSaveAccounts.remove(pendingKey(login))?:return
             val ctx=appContext?:return
             try{save(ctx,id,login.origin,login.username,login.password,guid,login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
         }
