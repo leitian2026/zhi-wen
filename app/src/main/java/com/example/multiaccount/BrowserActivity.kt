@@ -198,6 +198,10 @@ class BrowserActivity : Activity() {
     private var extensionPopupId: String? = null
     private var extensionPopupAnchor: View? = null
     private var needExtensionRefresh = false
+    // 被用户“收进主菜单”的扩展 id；只在 loadInstalledExtensions 时从本地设置读一次
+    private var extensionHidden: Set<String> = emptySet()
+    // 收进主菜单的扩展动作，renderExtensionActions 里顺带重建，菜单打开时直接用
+    private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
     private class StripTab(val root: View, val label: TextView)
     private class TileViews(val badge: TextView, val label: TextView)
@@ -2041,6 +2045,7 @@ class BrowserActivity : Activity() {
         extensionController.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
                 if (isDestroyed) return@Consumer
+                extensionHidden = BrowserPrefs.extensionHidden(this)
                 for (old in installedExtensions.values) {
                     old.setActionDelegate(null)
                     old.setTabDelegate(null)
@@ -2067,13 +2072,21 @@ class BrowserActivity : Activity() {
         if (!::extensionActionRow.isInitialized) return
         val session = current?.session
         val desired = LinkedHashMap<String, Triple<WebExtension, WebExtension.Action, Boolean>>()
+        extensionMenuActions.clear()
         for (extension in installedExtensions.values.sortedBy { it.metaData.name ?: it.id }) {
             val defaults = extensionDefaults[extension.id] ?: ExtensionActions()
             val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
             val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
             val pageAction = resolveExtensionAction(override?.page, defaults.page)
-            if (browserAction?.enabled == true) desired["${extension.id}:browser"] = Triple(extension, browserAction, true)
-            if (pageAction?.enabled == true) desired["${extension.id}:page"] = Triple(extension, pageAction, false)
+            val inMenu = extension.id in extensionHidden
+            if (browserAction?.enabled == true) {
+                if (inMenu) extensionMenuActions.add(extension to browserAction)
+                else desired["${extension.id}:browser"] = Triple(extension, browserAction, true)
+            }
+            if (pageAction?.enabled == true) {
+                if (inMenu) extensionMenuActions.add(extension to pageAction)
+                else desired["${extension.id}:page"] = Triple(extension, pageAction, false)
+            }
         }
 
         // 只移除已消失的 Action；仍存在的按钮和图标视图原位复用，加载进度回调不会造成闪烁。
@@ -2258,6 +2271,12 @@ class BrowserActivity : Activity() {
         popup.menu.add(0, MENU_BOOKMARKS, 4, "书签")
         popup.menu.add(0, MENU_HISTORY, 5, "历史记录")
         popup.menu.add(0, MENU_DOWNLOADS, 6, "下载")
+        // 收进主菜单的扩展：和“下载”同一个 order，按添加顺序排在它后面、扩展管理前面
+        for ((i, entry) in extensionMenuActions.withIndex()) {
+            val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
+            val name = entry.first.metaData.name ?: entry.first.id
+            popup.menu.add(0, MENU_EXT_BASE + i, 6, if (badgeText != null) "$name（$badgeText）" else name)
+        }
         popup.menu.add(0, MENU_EXTENSIONS, 7, "扩展管理")
         popup.menu.add(0, MENU_SETTINGS, 8, "设置")
         popup.setOnMenuItemClickListener { item ->
@@ -2278,6 +2297,11 @@ class BrowserActivity : Activity() {
                     needEnvRefresh = true
                     needExtensionRefresh = true
                     startActivity(Intent(this, SettingsActivity::class.java))
+                }
+                else -> extensionMenuActions.getOrNull(item.itemId - MENU_EXT_BASE)?.let { entry ->
+                    // 弹窗锚定在三个点按钮上；点击只触发这一个扩展动作
+                    extensionPopupAnchor = anchor
+                    entry.second.click()
                 }
             }
             true
@@ -3500,6 +3524,7 @@ class BrowserActivity : Activity() {
         private const val MENU_HISTORY = 7
         private const val MENU_DOWNLOADS = 8
         private const val MENU_EXTENSIONS = 9
+        private const val MENU_EXT_BASE = 1000
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2

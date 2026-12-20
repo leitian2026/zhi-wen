@@ -11,6 +11,7 @@ object BrowserPrefs {
     private const val KEY_ASK_DOWNLOAD = "ask_download"
     private const val KEY_BOOKMARK_SORT = "bookmark_sort"
     private const val KEY_HISTORY_SORT = "history_sort"
+    private const val KEY_EXT_HIDDEN = "ext_hidden"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -66,6 +67,21 @@ object BrowserPrefs {
     fun setHistorySort(context: Context, value: Int) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putInt(KEY_HISTORY_SORT, value).apply()
+    }
+
+    /** 收进主菜单、不在工具栏显示图标的扩展 id（默认空 = 全部显示在工具栏）。 */
+    fun extensionHidden(context: Context): Set<String> =
+        HashSet(
+            context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+                .getStringSet(KEY_EXT_HIDDEN, emptySet()) ?: emptySet()
+        )
+
+    /** 只在用户在扩展管理页点选项时写一次。 */
+    fun setExtensionHidden(context: Context, id: String, hidden: Boolean) {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val set = HashSet(prefs.getStringSet(KEY_EXT_HIDDEN, emptySet()) ?: emptySet())
+        val changed = if (hidden) set.add(id) else set.remove(id)
+        if (changed) prefs.edit().putStringSet(KEY_EXT_HIDDEN, set).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {

@@ -19,12 +19,14 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
+import org.mozilla.geckoview.WebExtension.InstallException.ErrorCodes
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,6 +39,10 @@ class ExtensionsActivity : Activity() {
     private lateinit var statusText: TextView
     private var activePrompt: AlertDialog? = null
     private var cancelPendingPrompt: (() -> Unit)? = null
+    // 扩展 id → 已安装列表里的卡片；启用 / 停用 / 更新 / 卸载只换这一张
+    private val cardViews = HashMap<String, View>()
+    private var hiddenIds: MutableSet<String> = HashSet()
+    private var updatingAll = false
 
     private lateinit var storePanel: LinearLayout
     private lateinit var storeSearch: EditText
@@ -57,6 +63,7 @@ class ExtensionsActivity : Activity() {
         super.onCreate(savedInstanceState)
         controller = BrowserExtensions.controller(this)
         controller.setPromptDelegate(extensionPromptDelegate)
+        hiddenIds = BrowserPrefs.extensionHidden(this).toMutableSet()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -165,13 +172,15 @@ class ExtensionsActivity : Activity() {
             menu.add(0, 1, 0, "从 XPI 文件安装")
             menu.add(0, 2, 1, "从下载链接安装")
             menu.add(0, 3, 2, "刷新已安装列表")
-            menu.add(0, 4, 3, "打开 Mozilla 扩展商店")
+            menu.add(0, 5, 3, "检查全部更新")
+            menu.add(0, 4, 4, "打开 Mozilla 扩展商店")
             setOnMenuItemClickListener {
                 when (it.itemId) {
                     1 -> chooseXpiFile()
                     2 -> promptInstallUrl()
                     3 -> refreshExtensions()
                     4 -> openStore()
+                    5 -> checkAllUpdates()
                 }
                 true
             }
@@ -287,18 +296,16 @@ class ExtensionsActivity : Activity() {
     private fun refreshExtensions() {
         statusText.text = "正在读取扩展列表…"
         listBox.removeAllViews()
+        cardViews.clear()
         controller.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
                 if (isFinishing || isDestroyed) return@Consumer
                 listBox.removeAllViews()
-                if (extensions.isNullOrEmpty()) {
-                    statusText.text = "尚未安装扩展"
-                } else {
-                    statusText.text = "已安装 ${extensions.size} 个扩展"
-                    for (extension in extensions.orEmpty().sortedBy { it.metaData.name ?: it.id }) {
-                        listBox.addView(extensionCard(extension))
-                    }
+                cardViews.clear()
+                for (extension in extensions.orEmpty().sortedBy { it.metaData.name ?: it.id }) {
+                    listBox.addView(extensionCard(extension))
                 }
+                updateInstalledStatus()
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (isFinishing || isDestroyed) return@Consumer
@@ -307,18 +314,35 @@ class ExtensionsActivity : Activity() {
         )
     }
 
-    private fun extensionCard(extension: WebExtension) = LinearLayout(this).apply {
+    private fun updateInstalledStatus() {
+        val count = listBox.childCount
+        statusText.text = if (count == 0) "尚未安装扩展" else "已安装 $count 个扩展"
+    }
+
+    /** 只换这一个扩展的卡片（位置不变），不重建整个列表。 */
+    private fun replaceCard(id: String, extension: WebExtension) {
+        val old = cardViews[id]
+        val index = if (old != null) listBox.indexOfChild(old) else -1
+        if (index >= 0) listBox.removeViewAt(index)
+        val card = extensionCard(extension)
+        if (index >= 0) listBox.addView(card, index) else listBox.addView(card)
+    }
+
+    private fun removeCard(id: String) {
+        cardViews.remove(id)?.let { listBox.removeView(it) }
+        updateInstalledStatus()
+    }
+
+    private fun extensionCard(extension: WebExtension): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
+        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 12))
         background = rounded(Color.WHITE, 14)
         elevation = Ui.dp(context, 1).toFloat()
 
         val meta = extension.metaData
-        addView(text("✓", 20f, Color.WHITE, true).apply {
-            gravity = Gravity.CENTER
-            background = rounded(Color.rgb(92, 171, 125), 12)
-        }, LinearLayout.LayoutParams(Ui.dp(context, 40), Ui.dp(context, 40)))
+        addView(extensionIcon(extension, meta.name ?: extension.id),
+            LinearLayout.LayoutParams(Ui.dp(context, 40), Ui.dp(context, 40)))
 
         val details = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -329,51 +353,113 @@ class ExtensionsActivity : Activity() {
             })
         }
         addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // 先设状态再挂监听，避免设初始值时触发；操作失败时整张卡片按旧状态重建，开关随之复原
+        addView(Switch(context).apply {
+            isChecked = meta.enabled
+            setOnCheckedChangeListener { button, checked -> toggleExtension(extension, checked, button) }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         addView(text("•••", 18f, BLUE, true).apply {
             gravity = Gravity.CENTER
             minWidth = Ui.dp(context, 38)
             setOnClickListener { showExtensionMenu(this, extension) }
         })
         layoutParams = cardParams()
+        cardViews[extension.id] = this
+    }
+
+    /** 卡片左边的图标：先显示名称首字母，扩展自带图标解码完再盖上去（只在建卡片时解码一次）。 */
+    private fun extensionIcon(extension: WebExtension, name: String): View {
+        val box = FrameLayout(this).apply { background = rounded(Color.rgb(226, 231, 238), 12) }
+        val letter = text(name.take(1).uppercase(), 18f, MUTED, true).apply { gravity = Gravity.CENTER }
+        box.addView(letter, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val pic = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+            val pad = Ui.dp(context, 5)
+            setPadding(pad, pad, pad, pad)
+        }
+        box.addView(pic, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        extension.metaData.icon.getBitmap(Ui.dp(this, 32)).accept(
+            GeckoResult.Consumer<Bitmap> { bitmap ->
+                if (isFinishing || isDestroyed) return@Consumer
+                pic.setImageBitmap(bitmap)
+                pic.visibility = View.VISIBLE
+                letter.visibility = View.GONE
+            },
+            GeckoResult.Consumer<Throwable?> { }
+        )
+        return box
+    }
+
+    private fun toggleExtension(extension: WebExtension, enable: Boolean, toggle: View) {
+        toggle.isEnabled = false
+        val operation = if (enable) {
+            controller.enable(extension, WebExtensionController.EnableSource.USER)
+        } else {
+            controller.disable(extension, WebExtensionController.EnableSource.USER)
+        }
+        operation.accept(
+            GeckoResult.Consumer<WebExtension> { updated ->
+                if (isFinishing || isDestroyed) return@Consumer
+                replaceCard(extension.id, updated ?: extension)
+            },
+            GeckoResult.Consumer<Throwable?> { error ->
+                if (isFinishing || isDestroyed) return@Consumer
+                replaceCard(extension.id, extension)
+                showError(if (enable) "启用失败" else "停用失败", error)
+            }
+        )
     }
 
     private fun showExtensionMenu(anchor: View, extension: WebExtension) {
         val meta = extension.metaData
+        val inMenu = extension.id in hiddenIds
         PopupMenu(this, anchor, Gravity.END).apply {
             if (!meta.optionsPageUrl.isNullOrBlank()) menu.add(0, 1, 0, "设置")
-            menu.add(0, 2, 1, if (meta.enabled) "停用" else "启用")
-            menu.add(0, 3, 2, "检查更新")
-            menu.add(0, 4, 3, "卸载")
+            menu.add(0, 5, 1, "查看权限")
+            menu.add(0, 6, 2, if (inMenu) "显示在工具栏" else "收进主菜单")
+            menu.add(0, 3, 3, "检查更新")
+            menu.add(0, 4, 4, "卸载")
             setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     1 -> startActivity(Intent(this@ExtensionsActivity, ExtensionOptionsActivity::class.java).apply {
                         putExtra(ExtensionOptionsActivity.EXTRA_URL, meta.optionsPageUrl)
                         putExtra(ExtensionOptionsActivity.EXTRA_TITLE, meta.name ?: "扩展设置")
                     })
-                    2 -> {
-                        val operation = if (meta.enabled) {
-                            controller.disable(extension, WebExtensionController.EnableSource.USER)
-                        } else {
-                            controller.enable(extension, WebExtensionController.EnableSource.USER)
-                        }
-                        operation.accept(
-                            GeckoResult.Consumer<WebExtension> { refreshExtensions() },
-                            GeckoResult.Consumer<Throwable?> { showError("操作失败", it) }
+                    5 -> showPermissions(extension)
+                    6 -> {
+                        val moveToMenu = extension.id !in hiddenIds
+                        if (moveToMenu) hiddenIds.add(extension.id) else hiddenIds.remove(extension.id)
+                        BrowserPrefs.setExtensionHidden(this@ExtensionsActivity, extension.id, moveToMenu)
+                        toast(if (moveToMenu) "已收进主菜单" else "已显示在工具栏")
+                    }
+                    3 -> {
+                        toast("正在检查更新…")
+                        controller.update(extension).accept(
+                            GeckoResult.Consumer<WebExtension> { updated ->
+                                if (isFinishing || isDestroyed) return@Consumer
+                                if (updated == null) {
+                                    toast("已是最新版本")
+                                } else {
+                                    toast("扩展已更新")
+                                    replaceCard(extension.id, updated)
+                                }
+                            },
+                            GeckoResult.Consumer<Throwable?> { showError("更新失败", it) }
                         )
                     }
-                    3 -> controller.update(extension).accept(
-                        GeckoResult.Consumer<WebExtension> { updated ->
-                            if (updated == null) toast("已是最新版本") else toast("扩展已更新")
-                            refreshExtensions()
-                        },
-                        GeckoResult.Consumer<Throwable?> { showError("更新失败", it) }
-                    )
                     4 -> AlertDialog.Builder(this@ExtensionsActivity)
                         .setTitle("卸载扩展")
                         .setMessage("确定从整个浏览器卸载“${meta.name ?: extension.id}”吗？所有账号的标签页都会失去该扩展；该扩展保存的数据也会被删除。")
                         .setPositiveButton("卸载") { _, _ ->
                             controller.uninstall(extension).accept(
-                                GeckoResult.Consumer<Void> { refreshExtensions() },
+                                GeckoResult.Consumer<Void> {
+                                    if (isFinishing || isDestroyed) return@Consumer
+                                    if (hiddenIds.remove(extension.id)) {
+                                        BrowserPrefs.setExtensionHidden(this@ExtensionsActivity, extension.id, false)
+                                    }
+                                    removeCard(extension.id)
+                                },
                                 GeckoResult.Consumer<Throwable?> { showError("卸载失败", it) }
                             )
                         }
@@ -383,6 +469,76 @@ class ExtensionsActivity : Activity() {
                 true
             }
         }.show()
+    }
+
+    /** 已安装扩展当前拥有的权限：声明的必需权限 + 用户已授予的可选权限。 */
+    private fun showPermissions(extension: WebExtension) {
+        val meta = extension.metaData
+        val permissions = (meta.requiredPermissions + meta.grantedOptionalPermissions).distinct().toTypedArray()
+        val origins = (meta.requiredOrigins + meta.grantedOptionalOrigins).distinct().toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("权限：${meta.name ?: extension.id}")
+            .setMessage(permissionDetails(permissions, origins, emptyArray()))
+            .setPositiveButton("确定", null)
+            .show()
+    }
+
+    /** 用户点“检查全部更新”才联网；一个接一个检查，失败不重试，只统计个数。 */
+    private fun checkAllUpdates() {
+        if (updatingAll) {
+            toast("正在检查更新，请稍候")
+            return
+        }
+        updatingAll = true
+        statusText.text = "正在读取扩展列表…"
+        controller.list().accept(
+            GeckoResult.Consumer<List<WebExtension>?> { extensions ->
+                if (isFinishing || isDestroyed) {
+                    updatingAll = false
+                    return@Consumer
+                }
+                if (extensions.isNullOrEmpty()) {
+                    updatingAll = false
+                    updateInstalledStatus()
+                    toast("尚未安装扩展")
+                    return@Consumer
+                }
+                updateNext(extensions.sortedBy { it.metaData.name ?: it.id }, 0, 0, 0)
+            },
+            GeckoResult.Consumer<Throwable?> { error ->
+                updatingAll = false
+                if (isFinishing || isDestroyed) return@Consumer
+                updateInstalledStatus()
+                showError("读取扩展列表失败", error)
+            }
+        )
+    }
+
+    private fun updateNext(list: List<WebExtension>, index: Int, updatedCount: Int, failedCount: Int) {
+        if (isFinishing || isDestroyed) {
+            updatingAll = false
+            return
+        }
+        if (index >= list.size) {
+            updatingAll = false
+            if (updatedCount > 0) refreshExtensions() else updateInstalledStatus()
+            toast(when {
+                failedCount > 0 -> "检查完成：$updatedCount 个已更新，$failedCount 个失败"
+                updatedCount > 0 -> "$updatedCount 个扩展已更新"
+                else -> "所有扩展已是最新版本"
+            })
+            return
+        }
+        val extension = list[index]
+        statusText.text = "正在检查更新（${index + 1}/${list.size}）：${extension.metaData.name ?: extension.id}"
+        controller.update(extension).accept(
+            GeckoResult.Consumer<WebExtension> { updated ->
+                updateNext(list, index + 1, if (updated != null) updatedCount + 1 else updatedCount, failedCount)
+            },
+            GeckoResult.Consumer<Throwable?> {
+                updateNext(list, index + 1, updatedCount, failedCount + 1)
+            }
+        )
     }
 
     private fun chooseXpiFile() {
@@ -697,11 +853,34 @@ class ExtensionsActivity : Activity() {
 
     private fun showError(title: String, error: Throwable?) {
         if (isFinishing || isDestroyed) return
+        val install = error as? WebExtension.InstallException
+        if (install != null && install.code == ErrorCodes.ERROR_USER_CANCELED) {
+            toast("已取消")
+            return
+        }
+        val message = install?.let { installErrorText(it.code) }
+            ?: error?.message ?: error?.javaClass?.simpleName ?: "未知错误"
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage(error?.message ?: error?.javaClass?.simpleName ?: "未知错误")
+            .setMessage(message)
             .setPositiveButton("确定", null)
             .show()
+    }
+
+    /** 安装 / 更新失败的错误码翻成人话；不认识的返回 null，沿用原始报错。 */
+    private fun installErrorText(code: Int): String? = when (code) {
+        ErrorCodes.ERROR_NETWORK_FAILURE -> "网络连接失败，请检查网络后重试。"
+        ErrorCodes.ERROR_INCORRECT_HASH, ErrorCodes.ERROR_CORRUPT_FILE -> "扩展文件已损坏或校验不通过，请重新下载。"
+        ErrorCodes.ERROR_FILE_ACCESS -> "无法写入存储空间，请检查剩余空间。"
+        ErrorCodes.ERROR_SIGNEDSTATE_REQUIRED -> "扩展没有有效的 Mozilla 签名，无法安装。"
+        ErrorCodes.ERROR_UNEXPECTED_ADDON_TYPE, ErrorCodes.ERROR_UNSUPPORTED_ADDON_TYPE -> "这个文件不是可安装的扩展。"
+        ErrorCodes.ERROR_UNEXPECTED_ADDON_VERSION -> "扩展版本与预期不符。"
+        ErrorCodes.ERROR_INCORRECT_ID -> "扩展 ID 与预期不符。"
+        ErrorCodes.ERROR_INVALID_DOMAIN -> "下载地址的域名不被允许。"
+        ErrorCodes.ERROR_BLOCKLISTED -> "该扩展已被 Mozilla 列入阻止名单，无法安装。"
+        ErrorCodes.ERROR_INCOMPATIBLE -> "该扩展与当前浏览器版本不兼容。"
+        ErrorCodes.ERROR_POSTPONED -> "安装已被推迟。"
+        else -> null
     }
 
     private fun toast(message: String) {

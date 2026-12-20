@@ -107,3 +107,12 @@
 - `AmoStore.kt` 负责 AMO JSON 解析与 HTTPS 请求；请求限制响应体大小、连接 / 读取超时，只访问 `addons.mozilla.org`。XPI 下载地址必须是 HTTPS 的 Mozilla 官方域名且属于 Mozilla 官方扩展文件下载路径（`/downloads/file/`）或以 `.xpi` 结尾。
 - 用户从详情页点击安装后，先检查扩展 GUID 是否已安装，再调用 GeckoView `WebExtensionController.install`；沿用现有权限确认弹窗和签名验证，不绕过 GeckoView 安装流程。
 - 商店列表不自动加载图标、不预取详情；只在用户主动打开商店、搜索、翻页或打开详情时联网。不自动更新、不轮询、不增加常驻服务。
+
+## WebExtensions 第四阶段（扩展管理页和工具栏）
+
+- 扩展管理页（`ExtensionsActivity.kt`）的已安装列表：卡片左边是扩展自带图标（`metaData.icon.getBitmap`，建卡片时解码一次，解码完成前显示名称首字母），右边是启用 / 停用开关和 ⋮ 菜单（设置、查看权限、显示在工具栏 / 收进主菜单、检查更新、卸载）。启用 / 停用 / 检查更新 / 卸载只用返回的 `WebExtension` 换这一张卡片（`replaceCard` / `removeCard`），不重建整个列表；安装和菜单里的“刷新已安装列表”仍整表重读。操作失败时按旧状态重建这张卡片，开关随之复原。
+- 页面右上角 ⋮ 菜单有“检查全部更新”：用户点了才联网，`controller.update` 一个接一个调用（`updateNext` 递归，不并发），失败只计数、不重试，结束后 toast 汇总；`updatingAll` 防止重复点击。
+- “查看权限”读已安装扩展的 `metaData.requiredPermissions` / `grantedOptionalPermissions` / `requiredOrigins` / `grantedOptionalOrigins`（对照 mozilla-central 主干源码核对，不是 162 的；升级 GeckoView 后若构建报错以对应版本为准）。
+- 安装 / 更新失败：`showError` 把 `WebExtension.InstallException.code` 翻成中文（`installErrorText`，只用较老的错误码常量，其余沿用原始报错）；用户取消只弹 toast。
+- 工具栏显示：`BrowserPrefs.extensionHidden` 存“收进主菜单”的扩展 id（默认空 = 全部显示在工具栏），只在用户点菜单项时写。`BrowserActivity.loadInstalledExtensions` 读一次到 `extensionHidden`，`renderExtensionActions` 把这些扩展的动作放进 `extensionMenuActions`（不再画工具栏按钮），`showBrowserMenu` 在“下载”后、“扩展管理”前为每一项加一行（有角标时名称后面带括号数字），点击时以菜单按钮为锚点调用 `action.click()`，弹窗走原来的 `toggleExtensionPopup`。没有新增后台工作。
+- 扩展弹出窗口的会话不再设置 `contextId`：扩展自己的页面不属于任何账号（扩展数据本来就是全浏览器共用）。
