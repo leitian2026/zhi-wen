@@ -1224,6 +1224,24 @@ class BrowserActivity : Activity() {
 
     private fun hostOf(url: String): String = Uri.parse(url).host ?: url
 
+    /** 识别手机版 YouTube 视频页，并生成官方 Live Chat 页面地址。 */
+    private fun youtubeLiveChatUrl(url: String): String? {
+        val uri = try { Uri.parse(url) } catch (_: Exception) { return null }
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (host != "youtube.com" && host != "www.youtube.com" && host != "m.youtube.com") return null
+        val videoId = when {
+            uri.path == "/watch" -> uri.getQueryParameter("v")
+            uri.pathSegments.size >= 2 && uri.pathSegments[0] == "live" -> uri.pathSegments[1]
+            else -> null
+        }?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,}")) } ?: return null
+        return Uri.parse("https://www.youtube.com/live_chat")
+            .buildUpon()
+            .appendQueryParameter("is_popout", "1")
+            .appendQueryParameter("v", videoId)
+            .build()
+            .toString()
+    }
+
     // ───────────────────────── 界面刷新（只更新用到的那一块） ─────────────────────────
 
     /** 切换标签 / 没有标签时，把顶栏、页面区、底栏按钮整体对到当前标签。 */
@@ -2894,6 +2912,9 @@ class BrowserActivity : Activity() {
             popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
             popup.menu.add(0, MENU_TRANSLATE, 3, "翻译")
+            if (!tab.desktop && youtubeLiveChatUrl(tab.url) != null) {
+                popup.menu.add(0, MENU_YOUTUBE_CHAT, 4, "YouTube 实时聊天")
+            }
             popup.menu.add(0, MENU_BOOKMARK, 5, if (bookmarks.any { it.url == tab.url }) "移除书签" else "添加书签")
         }
         popup.menu.add(0, MENU_BOOKMARKS, 6, "书签")
@@ -2916,6 +2937,10 @@ class BrowserActivity : Activity() {
                 MENU_DESKTOP -> toggleDesktop()
                 MENU_FIND -> openFind()
                 MENU_TRANSLATE -> openTranslateBar()
+                MENU_YOUTUBE_CHAT -> current?.let { tab ->
+                    val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
+                    if (chatUrl != null) openTab(tab.envId, chatUrl)
+                }
                 MENU_BOOKMARK -> toggleBookmark()
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
@@ -4318,6 +4343,7 @@ class BrowserActivity : Activity() {
         private const val MENU_TRANSLATE = 11
         private const val MENU_PASSWORDS = 12
         private const val MENU_RECENT_CLOSED = 13
+        private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_EXT_BASE = 1000
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
         private const val TRANSLATION_EXTENSION_URI = "resource://android/assets/page_translation/"
