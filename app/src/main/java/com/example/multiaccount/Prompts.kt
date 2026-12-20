@@ -212,6 +212,7 @@ class Prompts(private val activity: Activity) {
                 request: GeckoSession.PromptDelegate.AutocompleteRequest<Autocomplete.LoginSaveOption>
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
                 if (!usable() || request.options.isEmpty()) return null
+                val saveAccountId = accountId().takeIf { it.isNotBlank() } ?: return null
                 val result = newResult()
                 val reply = Reply(result)
                 val options = request.options
@@ -220,20 +221,40 @@ class Prompts(private val activity: Activity) {
                     if (login.username.isBlank()) login.origin else "${login.username} · ${login.origin}"
                 }
                 val builder = AlertDialog.Builder(activity)
-                    .setTitle("保存网站密码")
-                    .setMessage("是否将这个网站的登录信息加密保存在当前浏览器账号中？")
+                    .setTitle(if (options.size == 1 && PasswordVault.hasGuid(activity, saveAccountId, options[0].value.guid)) "更新网站密码" else "保存网站密码")
+                    .setMessage(if (options.size == 1) {
+                        val login = options[0].value
+                        buildString {
+                            append("网站：").append(login.origin)
+                            append("\\n账号：").append(login.username.ifBlank { "未识别" })
+                            if (PasswordVault.hasGuid(activity, saveAccountId, login.guid)) {
+                                append("\\n确认后将更新该账号已保存的密码。")
+                            } else {
+                                append("\\n是否将登录信息加密保存在当前浏览器账号中？")
+                            }
+                            if (options[0].hint == Autocomplete.SaveOption.Hint.LOW_CONFIDENCE) {
+                                append("\\n注意：此表单可能不是登录表单，请确认账号信息无误。")
+                            }
+                            if (options[0].hint == Autocomplete.SaveOption.Hint.GENERATED) {
+                                append("\\n这是网站生成的密码，请确认后保存。")
+                            }
+                        }
+                    } else {
+                        "选择要保存的登录信息；确认后会加密保存在当前浏览器账号中。"
+                    })
                     .setOnCancelListener { reply.send { request.dismiss() } }
-                if (options.size == 1) {
-                    builder.setPositiveButton("保存") { _, _ ->
-                        PasswordVault.associateSaveAccount(options[0].value, accountId())
-                        reply.send { request.confirm(options[0]) }
+                fun confirmSave(option: Autocomplete.LoginSaveOption) {
+                    reply.send {
+                        // 绑定来源标签的账号；StorageDelegate 只认这次确认产生的绑定。
+                        PasswordVault.associateSaveAccount(option.value, saveAccountId)
+                        request.confirm(option)
                     }
+                }
+                if (options.size == 1) {
+                    builder.setPositiveButton("保存") { _, _ -> confirmSave(options[0]) }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
                 } else {
-                    builder.setItems(labels) { _, which ->
-                        PasswordVault.associateSaveAccount(options[which].value, accountId())
-                        reply.send { request.confirm(options[which]) }
-                    }
+                    builder.setItems(labels) { _, which -> confirmSave(options[which]) }
                         .setNegativeButton("不保存") { _, _ -> reply.send { request.dismiss() } }
                 }
                 builder.show()
