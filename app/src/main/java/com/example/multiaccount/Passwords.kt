@@ -200,7 +200,7 @@ object PasswordVault {
             require(x.accountId.isNotBlank() && x.accountId in accountIds) { "密码记录关联了不存在的浏览器账号" }
             require(x.username.isNotBlank() && x.password.isNotEmpty()) { "密码记录缺少用户名或密码" }
             require(origin(x.origin) != null) { "密码记录包含无效的网站地址" }
-            require(x.formActionOrigin == null || origin(x.formActionOrigin) != null) { "密码记录包含无效的表单地址" }
+            require(x.formActionOrigin.isNullOrBlank() || origin(x.formActionOrigin) != null) { "密码记录包含无效的表单地址" }
             if (x.guid.isNotBlank()) {
                 require(seen.add(x.accountId + "\u0000" + x.guid)) { "备份中存在重复的密码记录标识" }
             }
