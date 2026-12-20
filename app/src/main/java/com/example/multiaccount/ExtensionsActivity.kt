@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -46,51 +47,89 @@ class ExtensionsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 只有用户进入扩展管理页时才取得 GeckoRuntime / 扩展列表。
         controller = Gecko.runtime(this).webExtensionController
         controller.setPromptDelegate(extensionPromptDelegate)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(244, 244, 244))
         }
         Ui.applyInsets(root)
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 12), Ui.dp(context, 8), Ui.dp(context, 16), Ui.dp(context, 8))
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 10), Ui.dp(context, 14), Ui.dp(context, 10))
             setBackgroundColor(Color.WHITE)
-            elevation = Ui.dp(context, 2).toFloat()
         }
-        header.addView(text("‹", 26f, Color.rgb(35, 45, 58)).apply {
-            setPadding(0, 0, Ui.dp(context, 16), 0)
+        header.addView(text("扩展", 20f, INK, true))
+        header.addView(text("Beta", 12f, Color.rgb(75, 80, 88)).apply {
+            setPadding(Ui.dp(context, 8), Ui.dp(context, 4), Ui.dp(context, 8), Ui.dp(context, 4))
+            background = rounded(Color.rgb(232, 233, 235), 6)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = Ui.dp(context, 8)
+            }
+        })
+        header.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        header.addView(text("⋮", 25f, INK).apply {
+            gravity = Gravity.CENTER
+            minWidth = Ui.dp(context, 42)
+            setOnClickListener { showManagerMenu(this) }
+        })
+        header.addView(text("×", 28f, INK).apply {
+            gravity = Gravity.CENTER
+            minWidth = Ui.dp(context, 36)
             setOnClickListener { finish() }
         })
-        header.addView(text("扩展管理", 21f, Color.rgb(35, 45, 58), true))
         root.addView(header)
+
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 12), Ui.dp(context, 18), Ui.dp(context, 8))
+            setBackgroundColor(Color.rgb(244, 244, 244))
+        }
+        storeSearch = EditText(this).apply {
+            hint = "⌕  搜索扩展"
+            textSize = 14f
+            singleLine = true
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            background = rounded(Color.WHITE, 24)
+            setPadding(Ui.dp(context, 18), 0, Ui.dp(context, 14), 0)
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                    loadStorePage(reset = true)
+                    true
+                } else false
+            }
+        }
+        searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
+        searchRow.addView(text("搜索", 14f, BLUE, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(Ui.dp(context, 14), 0, 0, 0)
+            setOnClickListener { loadStorePage(reset = true) }
+        })
+        root.addView(searchRow)
 
         val scroll = ScrollView(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 18), Ui.dp(context, 16), Ui.dp(context, 28))
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 8), Ui.dp(context, 18), Ui.dp(context, 24))
         }
 
-        content.addView(infoCard(
-            "低功耗说明",
-            "扩展只在用户安装、更新或管理时进行相应操作；不自动检查更新、不轮询、不运行浏览器自建的后台任务。扩展自身可能运行后台脚本，实际耗电取决于扩展。建议只保留必要扩展。"
-        ))
-        content.addView(actionButton("从 XPI 文件安装") { chooseXpiFile() })
-        content.addView(actionButton("从下载链接安装") { promptInstallUrl() })
-        content.addView(actionButton("打开 Mozilla 扩展商店") { openStore() })
-        content.addView(buildStorePanel())
-        content.addView(actionButton("刷新已安装列表") { refreshExtensions() })
-
-        content.addView(sectionTitle("已安装扩展"))
-        statusText = text("正在读取扩展列表…", 13f, Color.rgb(120, 130, 142))
+        content.addView(sectionTitle("已安装"))
+        statusText = text("正在读取扩展列表…", 12f, MUTED).apply {
+            setPadding(0, 0, 0, Ui.dp(context, 8))
+        }
         content.addView(statusText)
         listBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(listBox)
+
+        content.addView(sectionTitle("浏览"))
+        storePanel = buildStorePanel()
+        content.addView(storePanel)
 
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(
@@ -99,6 +138,25 @@ class ExtensionsActivity : Activity() {
         setContentView(root)
         Ui.lightSystemBarIcons(window)
         refreshExtensions()
+        loadStorePage(reset = true)
+    }
+
+    private fun showManagerMenu(anchor: View) {
+        PopupMenu(this, anchor, Gravity.END).apply {
+            menu.add(0, 1, 0, "从 XPI 文件安装")
+            menu.add(0, 2, 1, "从下载链接安装")
+            menu.add(0, 3, 2, "刷新已安装列表")
+            menu.add(0, 4, 3, "打开 Mozilla 扩展商店")
+            setOnMenuItemClickListener {
+                when (it.itemId) {
+                    1 -> chooseXpiFile()
+                    2 -> promptInstallUrl()
+                    3 -> refreshExtensions()
+                    4 -> openStore()
+                }
+                true
+            }
+        }.show()
     }
 
     private val extensionPromptDelegate = object : WebExtensionController.PromptDelegate {
@@ -231,72 +289,81 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun extensionCard(extension: WebExtension) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(Color.WHITE)
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
+        background = rounded(Color.WHITE, 14)
+        elevation = Ui.dp(context, 1).toFloat()
 
         val meta = extension.metaData
-        addView(text(meta.name ?: extension.id, 16f, Color.rgb(35, 45, 58), true))
-        addView(text(
-            "版本 ${meta.version} · ${if (meta.enabled) "已启用" else "已停用"}",
-            12f,
-            Color.rgb(105, 115, 128)
-        ).apply { setPadding(0, Ui.dp(context, 4), 0, 0) })
-        val description = meta.description?.takeIf { it.isNotBlank() }
-        if (description != null) {
-            addView(text(description, 12f, Color.rgb(120, 130, 142)).apply {
-                setPadding(0, Ui.dp(context, 6), 0, 0)
-            })
-        }
+        addView(text("✓", 20f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(92, 171, 125), 12)
+        }, LinearLayout.LayoutParams(Ui.dp(context, 40), Ui.dp(context, 40)))
 
-        val actions = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, Ui.dp(context, 10), 0, 0)
-        }
-        if (!meta.optionsPageUrl.isNullOrBlank()) {
-            actions.addView(smallButton("设置") {
-                startActivity(Intent(this@ExtensionsActivity, ExtensionOptionsActivity::class.java).apply {
-                    putExtra(ExtensionOptionsActivity.EXTRA_URL, meta.optionsPageUrl)
-                    putExtra(ExtensionOptionsActivity.EXTRA_TITLE, meta.name ?: "扩展设置")
-                })
+        val details = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 8), 0)
+            addView(text(meta.name ?: extension.id, 15f, INK, true))
+            addView(text("版本 ${meta.version} · ${if (meta.enabled) "已启用" else "已停用"}", 12f, MUTED).apply {
+                setPadding(0, Ui.dp(context, 3), 0, 0)
             })
         }
-        actions.addView(smallButton(if (meta.enabled) "停用" else "启用") {
-            val operation = if (meta.enabled) {
-                controller.disable(extension, WebExtensionController.EnableSource.USER)
-            } else {
-                controller.enable(extension, WebExtensionController.EnableSource.USER)
-            }
-            operation.accept(
-                GeckoResult.Consumer<WebExtension> { refreshExtensions() },
-                GeckoResult.Consumer<Throwable?> { showError("操作失败", it) }
-            )
+        addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(text("•••", 18f, BLUE, true).apply {
+            gravity = Gravity.CENTER
+            minWidth = Ui.dp(context, 38)
+            setOnClickListener { showExtensionMenu(this, extension) }
         })
-        actions.addView(smallButton("检查更新") {
-            controller.update(extension).accept(
-                GeckoResult.Consumer<WebExtension> { updated ->
-                    if (updated == null) toast("已是最新版本") else toast("扩展已更新")
-                    refreshExtensions()
-                },
-                GeckoResult.Consumer<Throwable?> { showError("更新失败", it) }
-            )
-        })
-        actions.addView(smallButton("卸载") {
-            AlertDialog.Builder(this@ExtensionsActivity)
-                .setTitle("卸载扩展")
-                .setMessage("确定卸载“${meta.name ?: extension.id}”吗？该扩展保存的数据也会被删除。")
-                .setPositiveButton("卸载") { _, _ ->
-                    controller.uninstall(extension).accept(
-                        GeckoResult.Consumer<Void> { refreshExtensions() },
-                        GeckoResult.Consumer<Throwable?> { showError("卸载失败", it) }
-                    )
-                }
-                .setNegativeButton("取消", null)
-                .show()
-        })
-        addView(actions)
         layoutParams = cardParams()
+    }
+
+    private fun showExtensionMenu(anchor: View, extension: WebExtension) {
+        val meta = extension.metaData
+        PopupMenu(this, anchor, Gravity.END).apply {
+            if (!meta.optionsPageUrl.isNullOrBlank()) menu.add(0, 1, 0, "设置")
+            menu.add(0, 2, 1, if (meta.enabled) "停用" else "启用")
+            menu.add(0, 3, 2, "检查更新")
+            menu.add(0, 4, 3, "卸载")
+            setOnMenuItemClickListener { item ->
+                when (item.itemId) {
+                    1 -> startActivity(Intent(this@ExtensionsActivity, ExtensionOptionsActivity::class.java).apply {
+                        putExtra(ExtensionOptionsActivity.EXTRA_URL, meta.optionsPageUrl)
+                        putExtra(ExtensionOptionsActivity.EXTRA_TITLE, meta.name ?: "扩展设置")
+                    })
+                    2 -> {
+                        val operation = if (meta.enabled) {
+                            controller.disable(extension, WebExtensionController.EnableSource.USER)
+                        } else {
+                            controller.enable(extension, WebExtensionController.EnableSource.USER)
+                        }
+                        operation.accept(
+                            GeckoResult.Consumer<WebExtension> { refreshExtensions() },
+                            GeckoResult.Consumer<Throwable?> { showError("操作失败", it) }
+                        )
+                    }
+                    3 -> controller.update(extension).accept(
+                        GeckoResult.Consumer<WebExtension> { updated ->
+                            if (updated == null) toast("已是最新版本") else toast("扩展已更新")
+                            refreshExtensions()
+                        },
+                        GeckoResult.Consumer<Throwable?> { showError("更新失败", it) }
+                    )
+                    4 -> AlertDialog.Builder(this@ExtensionsActivity)
+                        .setTitle("卸载扩展")
+                        .setMessage("确定卸载“${meta.name ?: extension.id}”吗？该扩展保存的数据也会被删除。")
+                        .setPositiveButton("卸载") { _, _ ->
+                            controller.uninstall(extension).accept(
+                                GeckoResult.Consumer<Void> { refreshExtensions() },
+                                GeckoResult.Consumer<Throwable?> { showError("卸载失败", it) }
+                            )
+                        }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+                true
+            }
+        }.show()
     }
 
     private fun chooseXpiFile() {
@@ -391,43 +458,22 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun buildStorePanel() = LinearLayout(this).apply {
-        storePanel = this
         orientation = LinearLayout.VERTICAL
-        visibility = View.GONE
-        setPadding(Ui.dp(context, 14), Ui.dp(context, 14), Ui.dp(context, 14), Ui.dp(context, 14))
-        background = rounded(Color.rgb(246, 248, 251), 18)
-
-        val searchRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        storeSearch = EditText(context).apply {
-            hint = "搜索扩展名称或关键词"
-            setSingleLine(true)
-            textSize = 14f
-            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
-            setTextColor(INK)
-            setHintTextColor(MUTED)
-            background = rounded(FIELD, 14)
-            setPadding(Ui.dp(context, 14), 0, Ui.dp(context, 14), 0)
-        }
-        searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
-        searchRow.addView(smallButton("搜索") {
-            loadStorePage(reset = true)
-        }, LinearLayout.LayoutParams(Ui.dp(context, 88), ViewGroup.LayoutParams.WRAP_CONTENT))
-        addView(searchRow)
-
-        storeStatus = text("打开商店后加载推荐扩展", 12f, Color.rgb(110, 120, 132)).apply {
-            setPadding(0, Ui.dp(context, 8), 0, Ui.dp(context, 8))
+        storeStatus = text("正在加载 Mozilla 扩展…", 12f, MUTED).apply {
+            setPadding(0, 0, 0, Ui.dp(context, 8))
         }
         addView(storeStatus)
         storeResults = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         addView(storeResults)
         storeLoadMore = Button(context).apply {
             text = "加载更多"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
             isAllCaps = false
+            gravity = Gravity.CENTER
             setTextColor(BLUE)
-            background = rounded(Color.rgb(231, 240, 251), 14)
+            background = rounded(Color.WHITE, 12)
+            minimumHeight = Ui.dp(context, 44)
             visibility = View.GONE
             setOnClickListener { loadStorePage(reset = false) }
         }
@@ -439,6 +485,7 @@ class ExtensionsActivity : Activity() {
     private fun openStore() {
         storePanel.visibility = View.VISIBLE
         if (!storeLoaded && !storeLoading) loadStorePage(reset = true)
+        storeSearch.requestFocus()
     }
 
     private fun loadStorePage(reset: Boolean) {
@@ -452,7 +499,7 @@ class ExtensionsActivity : Activity() {
         val page = storePage
         val requestId = ++storeRequestId
         storeLoading = true
-        storeStatus.text = if (storeQuery.isBlank()) "正在加载 Mozilla 推荐扩展…" else "正在搜索…"
+        storeStatus.text = if (storeQuery.isBlank()) "正在加载推荐扩展…" else "正在搜索…"
         storeLoadMore.isEnabled = false
         Thread {
             val result = runCatching { AmoStore.search(storeQuery, page) }
@@ -464,10 +511,10 @@ class ExtensionsActivity : Activity() {
                     storePage = page + 1
                     storeLoaded = true
                     val total = storeResults.childCount
-                    storeStatus.text = if (total == 0) {
-                        "没有找到扩展。可以换一个关键词再搜索。"
-                    } else {
-                        "已显示 $total 个扩展 · 数据来自 Mozilla Add-ons"
+                    storeStatus.text = when {
+                        total == 0 -> "没有找到扩展。可以尝试英文名称或关键词。"
+                        storeQuery.isBlank() -> "推荐扩展 · Mozilla Add-ons"
+                        else -> "搜索结果：$total 个扩展"
                     }
                     storeLoadMore.visibility = if (addons.size >= AmoStore.PAGE_SIZE) View.VISIBLE else View.GONE
                     storeLoadMore.isEnabled = true
@@ -480,29 +527,50 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun storeAddonCard(addon: AmoAddon) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        background = rounded(Color.WHITE, 16)
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
+        background = rounded(Color.WHITE, 14)
         elevation = Ui.dp(context, 1).toFloat()
-        addView(text(addon.name, 15f, Color.rgb(35, 45, 58), true))
-        if (addon.summary.isNotBlank()) {
-            addView(text(addon.summary, 12f, Color.rgb(105, 115, 128)).apply {
-                setPadding(0, Ui.dp(context, 5), 0, 0)
+
+        val first = addon.name.firstOrNull()?.uppercaseChar()?.toString() ?: "＋"
+        addView(text(first, 20f, BLUE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.rgb(235, 241, 249), 8)
+        }, LinearLayout.LayoutParams(Ui.dp(context, 42), Ui.dp(context, 42)))
+
+        val details = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 12), 0, Ui.dp(context, 8), 0)
+            addView(text(addon.name, 14f, INK, true))
+            if (addon.summary.isNotBlank()) {
+                addView(text(addon.summary, 12f, MUTED).apply {
+                    maxLines = 2
+                    setPadding(0, Ui.dp(context, 3), 0, 0)
+                })
+            }
+            val rating = if (addon.rating > 0) "★".repeat(addon.rating.toInt().coerceIn(1, 5)) else "暂无评分"
+            val users = if (addon.users > 0) " · ${compactCount(addon.users)}" else ""
+            addView(text("$rating  $users", 11f, MUTED).apply {
+                setPadding(0, Ui.dp(context, 4), 0, 0)
             })
         }
-        val rating = if (addon.rating > 0) String.format(java.util.Locale.US, "%.1f", addon.rating) else "暂无评分"
-        val users = if (addon.users > 0) "${addon.users} 位日活用户" else "用户数据暂缺"
-        addView(text("版本 ${addon.version.ifBlank { "未知" }} · $rating · $users", 11f, Color.rgb(125, 135, 146)).apply {
-            setPadding(0, Ui.dp(context, 6), 0, 0)
+        addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(text("获取", 14f, BLUE, true).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Color.WHITE, 8)
+            setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { loadAddonDetails(addon) }
         })
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, Ui.dp(context, 6), 0, 0)
-        }
-        row.addView(smallButton("详情 / 安装") { loadAddonDetails(addon) })
-        addView(row)
         layoutParams = cardParams()
+    }
+
+    private fun compactCount(value: Int): String = when {
+        value >= 1_000_000 -> String.format(java.util.Locale.US, "%.1fM", value / 1_000_000.0)
+        value >= 1_000 -> String.format(java.util.Locale.US, "%.1fK", value / 1_000.0)
+        else -> value.toString()
     }
 
     private fun loadAddonDetails(addon: AmoAddon) {
@@ -630,10 +698,10 @@ class ExtensionsActivity : Activity() {
 
     private fun sectionTitle(value: String) = TextView(this).apply {
         text = value
-        textSize = 14f
+        textSize = 16f
         typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.rgb(90, 105, 122))
-        setPadding(Ui.dp(context, 4), Ui.dp(context, 18), 0, Ui.dp(context, 8))
+        setTextColor(INK)
+        setPadding(0, Ui.dp(context, 14), 0, Ui.dp(context, 8))
     }
 
     private fun rounded(color: Int, radiusDp: Int) = GradientDrawable().apply {

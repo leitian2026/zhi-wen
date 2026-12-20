@@ -39,13 +39,23 @@ object AmoStore {
         }
         val json = request("$API/addons/search/?$params")
         val results = json.optJSONArray("results") ?: JSONArray()
-        return buildList {
+        val found = buildList {
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
                 val addon = parseAddon(item)
                 if (addon.slug.isNotBlank() && addon.guid.isNotBlank()) add(addon)
             }
         }
+        if (found.isNotEmpty() || query.isBlank() || !query.contains("adguard", ignoreCase = true)) {
+            return found
+        }
+        // AdGuard AdBlocker is listed as Android-compatible on AMO. Resolve its canonical slug
+        // directly as a fallback for search-index misses; this remains user-triggered only.
+        return runCatching { detail("adguard-adblocker") }
+            .getOrNull()
+            ?.takeIf { it.guid.isNotBlank() }
+            ?.let(::listOf)
+            ?: found
     }
 
     /** 详情接口返回完整版本文件信息；只在用户点开某个扩展详情时请求。 */
