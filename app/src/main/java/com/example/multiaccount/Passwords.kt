@@ -159,7 +159,11 @@ object PasswordVault {
         val port=parsed.port
         val hasExplicitScheme=raw.contains("://")
         val schemes=if(hasExplicitScheme) listOf(parsed.scheme.lowercase(Locale.ROOT)) else listOf("https","http")
-        val origins=schemes.map{scheme->scheme+"://"+hostName+(if(port>=0) ":$port" else "")}
+        val origins=schemes.flatMap{scheme->
+            val base=scheme+"://"+hostName
+            if(port>=0) listOf(base+":"+port)
+            else listOf(base,base+(if(scheme=="https") ":443" else ":80"))
+        }
         val helper=helper(context)
         val out=ArrayList<SavedLogin>()
         try {
