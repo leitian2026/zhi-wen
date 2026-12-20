@@ -1064,6 +1064,8 @@ class BrowserActivity : Activity() {
         hideSuggestions()
         for (tab in tabs.toList()) {
             discardSession(tab)
+            releaseTabThumb(tab)
+            thumbViews.remove(tab.id)
             removeStripTab(tab)
         }
         tabs.clear()
