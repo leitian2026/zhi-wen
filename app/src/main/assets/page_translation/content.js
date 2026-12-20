@@ -338,7 +338,11 @@
 
     panel.append(heading, frame);
     const insertionPoint = player.closest("#player-container-outer, #player-container, #player-container-id") || player;
-    insertionPoint.insertAdjacentElement("afterend", panel);
+    // 手机版播放器外层是固定定位（不占文档流），插在它后面会跑到页面最顶端、被播放器盖住；
+    // 正文区在 .watch-below-the-player 里（已用诊断日志确认），面板放在它的最前面，标题 / 简介在聊天下面。
+    const below = document.querySelector(".watch-below-the-player");
+    if (below) below.insertAdjacentElement("afterbegin", panel);
+    else insertionPoint.insertAdjacentElement("afterend", panel);
     diag("展开后：面板 " + layoutBrief(panel) + " | 插入点 " + layoutBrief(insertionPoint));
     port.postMessage({ type: "youtubeChatResult", success: true, expanded: true });
   }
