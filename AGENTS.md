@@ -164,3 +164,11 @@
 - 扩展弹窗（`toggleExtensionPopup`）：显示失败时必须调用 `releaseExtensionPopup` 清掉残留状态；上一次残留的弹窗（`isShowing == false`）在下一次点击时先清掉，否则之后每次点击都会被当成“关闭”。锚点按钮不可用时退回贴在窗口右上角。弹窗右边缘对齐按钮右边缘、紧贴按钮下方（限制在屏幕内），用一次性缩放动画从按钮处展开。
 - 扩展只认“有会话的活动标签”（`extensionController.setTabActive(session, true)`）：`selectTab`、`sessionOpened`、`startLoad`（起始页第一次加载网页时才创建会话）三处都要调；漏了的话点扩展按钮 Gecko 里报 `nativeTab is null`，不会回调弹窗。起始页（没有会话）上点扩展按钮不触发，只提示“请先打开一个网页，再使用扩展”（`clickExtensionAction`，工具栏按钮和主菜单里的扩展项共用）。
 - **诊断模式**（设置 →“诊断模式”，`BrowserPrefs.diagnostics`，默认关；`BrowserActivity.diagOn` 在 onCreate / onStart 读一次）：开着时 ① 菜单最后多一项“导出诊断日志”（`exportDiagnosticLog`：只在点它时用一次性后台线程跑一次 `logcat -d -v threadtime -t 20000`，只留本次启动以来的行：Gecko 相关（去掉 `DIAG_NOISE_TAG` 里的启动 / 网络 / 渲染噪音）、WebExtension、E / F 级别、崩溃；最多 1500 行；前面加状态摘要 `diagnosticHeader`（版本、设备、全部标签、扩展动作状态、弹窗状态）和关键事件记录 `diagEvents`（`diagEvent` 追加，内存里最多 200 条，诊断关着时不记）；然后弹系统“保存到”界面（`ACTION_CREATE_DOCUMENT`，请求码 `REQ_DIAG_EXPORT`），用户选位置后一次性后台线程写成 txt，不需要存储权限；读不到系统日志也导出状态摘要，不重试）；② `GeckoRuntimeSettings.setConsoleOutputEnabled(true)`，网页 / 浏览器侧 JS 控制台信息写进系统日志（`Gecko.runtime` 创建时按开关设，设置页回来 `onStart` 里开关变了立即同步）。关着时都不做，没有任何额外工作。日志可能含访问过的网址。
+
+## 密码库完整性保护
+
+- `PasswordVault.unreadableCount` 只统计无法通过当前 Android Keystore 密钥解密的密码记录，不返回或记录密码明文。
+- 密码管理页在发现无法解密的记录时必须明确显示异常数量；这些记录暂时无法展示，不得自动删除或覆盖。
+- `LocalBackup.export` 创建备份前必须检查全部账号密码记录；只要存在无法解密的记录就停止备份，避免静默生成缺少密码的不完整备份。
+- 异常提示不得要求用户清除应用数据或卸载应用；应提醒保留当前数据，并在存在可用的旧备份时优先保留备份用于恢复。
+
