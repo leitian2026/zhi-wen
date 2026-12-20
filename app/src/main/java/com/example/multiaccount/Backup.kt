@@ -8,6 +8,8 @@ import android.util.Base64
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -70,6 +72,8 @@ object LocalBackup {
             val source = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).all
             val values = JSONObject()
             for ((key, value) in source) {
+                // 设备本地待处理任务不可迁移，避免恢复后误清除目标设备数据。
+                if (name == "envs" && (key == "pending_clear" || key == "pending_wipe")) continue
                 when (value) {
                     is String -> values.put(key, JSONObject().put("type", "string").put("value", value))
                     is Boolean -> values.put(key, JSONObject().put("type", "boolean").put("value", value))
@@ -140,6 +144,11 @@ object LocalBackup {
                     else -> error("备份包含不支持的设置类型：$name/$key")
                 }
                 map[key] = value
+            }
+            // 兼容旧版备份：恢复时同样丢弃待清理标记。
+            if (name == "envs") {
+                map.remove("pending_clear")
+                map.remove("pending_wipe")
             }
             replacements[name] = map
         }
@@ -293,6 +302,10 @@ class BackupActivity : Activity() {
     private var pendingRecoveryKey: ByteArray? = null
     private var pendingBackup: ByteArray? = null
     private var legacyRestore = false
+    private var processingDialog: AlertDialog? = null
+    private var pendingRestoreBackup: ByteArray? = null
+    private var pendingRestorePassword: CharArray? = null
+    private var restoreAfterSafetyBackup = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -327,7 +340,18 @@ class BackupActivity : Activity() {
             legacyRestore = true
             askLegacyPassword()
         })
-        setContentView(root)
+        // 手机保持可用宽度；平板将内容限制在 560dp 并居中。
+        val scroll = android.widget.ScrollView(this).apply { isFillViewport = true }
+        val frame = FrameLayout(this)
+        val contentWidthDp = minOf(560, resources.configuration.screenWidthDp.coerceAtLeast(320))
+        frame.addView(root, FrameLayout.LayoutParams(
+            Ui.dp(this, contentWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ))
+        scroll.addView(frame, android.widget.ScrollView.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        setContentView(scroll)
         Ui.lightSystemBarIcons(window)
     }
 
@@ -351,17 +375,39 @@ class BackupActivity : Activity() {
     }
 
     private fun startAutomaticExport() {
-        try {
-            val password = LocalBackup.generatePassword()
-            pendingPassword = password
-            pendingRecoveryKey = LocalBackup.createRecoveryKey(password)
-            pendingBackup = LocalBackup.export(this, password)
-            openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
-                java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
-        } catch (e: Exception) {
-            clearPending()
-            Toast.makeText(this, "创建备份失败：" + (e.message ?: "未知错误"), Toast.LENGTH_LONG).show()
-        }
+        if (processingDialog != null) return
+        showProcessing("正在读取浏览器数据并创建加密备份…")
+        Thread {
+            var generatedPassword: CharArray? = null
+            val result = runCatching {
+                val password = LocalBackup.generatePassword().also { generatedPassword = it }
+                val key = LocalBackup.createRecoveryKey(password)
+                val backup = LocalBackup.export(applicationContext, password)
+                Triple(password, key, backup)
+            }
+            runOnUiThread {
+                dismissProcessing()
+                if (isFinishing || isDestroyed) {
+                    generatedPassword?.fill('\u0000')
+                    return@runOnUiThread
+                }
+                result.onSuccess { (password, key, backup) ->
+                    pendingPassword = password
+                    pendingRecoveryKey = key
+                    pendingBackup = backup
+                    openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
+                        java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
+                }.onFailure { error ->
+                    generatedPassword?.fill('\u0000')
+                    clearPending()
+                    Toast.makeText(this, "创建备份失败：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+                    if (restoreAfterSafetyBackup) {
+                        restoreAfterSafetyBackup = false
+                        clearRestorePending()
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun askLegacyPassword() {
@@ -393,7 +439,11 @@ class BackupActivity : Activity() {
     private fun openDocumentPicker(request: Int) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/octet-stream"
+            // 部分文件管理器不会为自定义扩展名分配 octet-stream。
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "application/octet-stream", "application/json", "application/x-zwbackup"
+            ))
         }
         startActivityForResult(intent, request)
     }
@@ -407,6 +457,11 @@ class BackupActivity : Activity() {
             }
             if (requestCode == REQUEST_SAVE_KEY || requestCode == REQUEST_SAVE_BACKUP ||
                 requestCode == REQUEST_OPEN_BACKUP || requestCode == REQUEST_OPEN_KEY) clearPending()
+            if (restoreAfterSafetyBackup) {
+                restoreAfterSafetyBackup = false
+                clearRestorePending()
+                Toast.makeText(this, "当前备份未完成，未执行恢复。", Toast.LENGTH_LONG).show()
+            }
             return
         }
         val uri = data?.data ?: run { clearPending(); return }
@@ -424,6 +479,15 @@ class BackupActivity : Activity() {
                     contentResolver.openOutputStream(uri, "w")!!.use { it.write(bytes) }
                     clearPending()
                     Toast.makeText(this, "加密备份和恢复密钥已分别保存", Toast.LENGTH_LONG).show()
+                    if (restoreAfterSafetyBackup) {
+                        restoreAfterSafetyBackup = false
+                        val restoreBytes = pendingRestoreBackup
+                        val restorePassword = pendingRestorePassword
+                        pendingRestoreBackup = null
+                        pendingRestorePassword = null
+                        if (restoreBytes != null && restorePassword != null) confirmRestore(restoreBytes, restorePassword)
+                        else clearRestorePending()
+                    }
                 }
                 REQUEST_OPEN_BACKUP -> {
                     val bytes = readLimited(uri, LocalBackup.MAX_BACKUP_BYTES)
@@ -451,29 +515,70 @@ class BackupActivity : Activity() {
 
     private fun confirmRestore(bytes: ByteArray, password: CharArray) {
         AlertDialog.Builder(this).setTitle("确认恢复")
-            .setMessage("恢复会替换本机当前的账号、设置、书签、历史记录和密码库。建议先为当前数据创建备份。")
-            .setPositiveButton("替换并恢复") { _, _ ->
-                try {
-                    LocalBackup.restore(this, bytes, password)
-                    BrowserActivity.markRestoreApplied()
-                    Toast.makeText(this, "恢复完成，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
-                } catch (e: Exception) {
-                    Toast.makeText(this, "恢复失败：" + (e.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
-                } finally {
-                    password.fill('\u0000')
-                    clearPending()
-                }
-            }.setNegativeButton("取消") { _, _ ->
+            .setMessage("恢复会替换本机当前的账号、设置、书签、历史记录和密码库。可以先创建当前数据的加密备份；备份完成后会返回此确认步骤。")
+            .setPositiveButton("替换并恢复") { _, _ -> restoreInBackground(bytes, password) }
+            .setNeutralButton("先备份当前数据") { _, _ ->
+                pendingRestoreBackup = bytes
+                pendingRestorePassword = password
+                restoreAfterSafetyBackup = true
+                startAutomaticExport()
+            }
+            .setNegativeButton("取消") { _, _ ->
                 password.fill('\u0000')
                 clearPending()
+                if (pendingRestorePassword === password) clearRestorePending()
             }.show()
     }
 
-    private fun clearPending() {
-        pendingPassword?.fill('\u0000')
-        pendingPassword = null
-        pendingRecoveryKey = null
-        pendingBackup = null
+    private fun restoreInBackground(bytes: ByteArray, password: CharArray) {
+        if (processingDialog != null) return
+        showProcessing("正在校验备份并恢复数据…")
+        Thread {
+            val result = runCatching { LocalBackup.restore(applicationContext, bytes, password) }
+            runOnUiThread {
+                dismissProcessing()
+                if (isFinishing || isDestroyed) {
+                    password.fill('\u0000')
+                    return@runOnUiThread
+                }
+                result.onSuccess {
+                    BrowserActivity.markRestoreApplied()
+                    Toast.makeText(this, "恢复完成，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
+                }.onFailure { error ->
+                    Toast.makeText(this, "恢复失败：" + (error.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
+                }
+                password.fill('\u0000')
+                clearPending()
+                if (pendingRestorePassword === password) clearRestorePending()
+            }
+        }.start()
+    }
+
+    private fun showProcessing(message: String) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(context, 22), Ui.dp(context, 18), Ui.dp(context, 22), Ui.dp(context, 18))
+            addView(ProgressBar(context), LinearLayout.LayoutParams(Ui.dp(context, 28), Ui.dp(context, 28)))
+            addView(TextView(context).apply {
+                text = message
+                textSize = 14f
+                setTextColor(android.graphics.Color.rgb(55, 65, 78))
+                setPadding(Ui.dp(context, 14), 0, 0, 0)
+            })
+        }
+        processingDialog = AlertDialog.Builder(this).setView(row).setCancelable(false).create().also { it.show() }
+    }
+
+    private fun dismissProcessing() {
+        processingDialog?.dismiss()
+        processingDialog = null
+    }
+
+    private fun clearRestorePending() {
+        pendingRestorePassword?.fill('\u0000')
+        pendingRestorePassword = null
+        pendingRestoreBackup = null
     }
 
     private fun info(title: String, body: String) = LinearLayout(this).apply {
