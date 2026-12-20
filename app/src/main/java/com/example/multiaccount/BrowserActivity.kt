@@ -1165,21 +1165,6 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        extensionActionBar = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
-            setBackgroundColor(Color.WHITE)
-        }
-        extensionActionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), 0, dp(6), 0)
-        }
-        extensionActionBar.addView(extensionActionRow, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)
-        ))
-        browser.addView(extensionActionBar, LinearLayout.LayoutParams(MATCH, dp(44)))
-
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
@@ -1312,12 +1297,33 @@ class BrowserActivity : Activity() {
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
 
-        // 平板：刷新 标签数 菜单
+        // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
         val refresh = iconButton(Icon.Kind.REFRESH, "刷新") { current?.session?.reload() }
+        bar.addView(refresh, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+        refresh.visibility = View.GONE
+        tabletOnly.add(refresh)
+
+        extensionActionBar = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            setBackgroundColor(Color.WHITE)
+        }
+        extensionActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), 0)
+        }
+        extensionActionBar.addView(extensionActionRow, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+        ))
+        bar.addView(extensionActionBar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+        ).apply { leftMargin = dp(2) })
+
         val count = tabCountButton()
         val menu = iconButton(Icon.Kind.MORE, "菜单") {}
         menu.setOnClickListener { showBrowserMenu(it) }
-        for (v in listOf(refresh, count, menu)) {
+        for (v in listOf(count, menu)) {
             bar.addView(v, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
             v.visibility = View.GONE
             tabletOnly.add(v)
@@ -2115,7 +2121,7 @@ class BrowserActivity : Activity() {
             }
             button.addView(badge, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.END or Gravity.TOP))
         }
-        extensionActionRow.addView(button, LinearLayout.LayoutParams(dp(44), dp(44)))
+        extensionActionRow.addView(button, LinearLayout.LayoutParams(dp(40), dp(40)))
         if (browserAction) extensionActionAnchors[extension.id] = button
     }
 
