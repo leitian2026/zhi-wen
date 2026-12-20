@@ -93,28 +93,32 @@ object PasswordVault {
     }catch(_:Exception){null}
     /** GeckoView 传入的 domain 可能是主机名，也可能带 scheme / 端口；只按规范化后的精确主机匹配。 */
     private fun domainHost(value:String):String?=host(value)
-    fun list(context:Context,accountId:String):List<SavedLogin>{
+    fun list(context:Context,accountId:String):List<SavedLogin> = listWithIntegrity(context,accountId).first
+
+    /** 一次数据库扫描同时取得可解密记录和异常数量，避免管理页重复解密。 */
+    fun listWithIntegrity(context:Context,accountId:String):Pair<List<SavedLogin>,Int> {
         val out=ArrayList<SavedLogin>()
+        var failed=0
         val helper=Helper(context.applicationContext)
         try {
             helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid","updated_at"),
                 "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
-                while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))}catch(_:Exception){}
+                while(c.moveToNext()) {
+                    try {
+                        out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))
+                    } catch(_:Exception) { failed++ }
+                }
             }
         } finally { helper.close() }
-        return out
+        return out to failed
     }
-    /** 只统计无法通过当前 Android Keystore 密钥解密的记录，不返回或记录密码明文。 */
     fun unreadableCount(context:Context,accountId:String?=null):Int {
+        if(!accountId.isNullOrBlank()) return listWithIntegrity(context,accountId).second
         val helper=Helper(context.applicationContext)
         var failed=0
         try {
-            val selection=if(accountId.isNullOrBlank())null else "account_id=?"
-            val args=if(accountId.isNullOrBlank())null else arrayOf(accountId)
-            helper.readableDatabase.query("logins",arrayOf("password"),selection,args,null,null,null).use{cursor->
-                while(cursor.moveToNext()) {
-                    try { decrypt(cursor.getString(0)) } catch(_:Exception) { failed++ }
-                }
+            helper.readableDatabase.query("logins",arrayOf("password"),null,null,null,null,null).use{cursor->
+                while(cursor.moveToNext()) try { decrypt(cursor.getString(0)) } catch(_:Exception) { failed++ }
             }
         } finally { helper.close() }
         return failed
