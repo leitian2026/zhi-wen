@@ -2162,13 +2162,16 @@ class BrowserActivity : Activity() {
                     textSize = 10f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
+                    isSingleLine = true
                     minWidth = dp(16)
                     setPadding(dp(2), 0, dp(2), 0)
-                    elevation = dp(2).toFloat()
+                    elevation = dp(3).toFloat()
+                    // 徽标叠在图标右上角，绝不作为图标旁边的独立控件。
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 }
                 button.addView(badge, FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
-                ).apply { rightMargin = dp(2); topMargin = dp(2) })
+                ).apply { rightMargin = 0; topMargin = 0 })
             }
             badge.text = badgeText.take(4)
             badge.setTextColor(action.badgeTextColor ?: Color.WHITE)
