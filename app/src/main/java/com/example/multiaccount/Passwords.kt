@@ -177,7 +177,21 @@ object PasswordVault {
         return out
     }
 
-    /** 导入恢复：先清空旧密码，再按原账号 ID 写入新设备 Keystore 加密后的记录。 */
+    /** 恢复前验证全部记录；任何无效项都拒绝整个恢复，不能清库后静默跳过。 */
+    fun validateForRestore(entries:List<SavedLogin>, accountIds:Set<String>) {
+        val seen = HashSet<String>()
+        for (x in entries) {
+            require(x.accountId.isNotBlank() && x.accountId in accountIds) { "密码记录关联了不存在的浏览器账号" }
+            require(x.username.isNotBlank() && x.password.isNotEmpty()) { "密码记录缺少用户名或密码" }
+            require(origin(x.origin) != null) { "密码记录包含无效的网站地址" }
+            require(x.formActionOrigin == null || origin(x.formActionOrigin) != null) { "密码记录包含无效的表单地址" }
+            if (x.guid.isNotBlank()) {
+                require(seen.add(x.accountId + "\u0000" + x.guid)) { "备份中存在重复的密码记录标识" }
+            }
+        }
+    }
+
+    /** 导入恢复：验证完成后在 SQLite 事务中整体替换，并用新设备 Keystore 重新加密。 */
     fun replaceAll(context:Context, entries:List<SavedLogin>) {
         val helper=helper(context)
         val db=helper.writableDatabase
@@ -186,8 +200,10 @@ object PasswordVault {
             db.delete("logins",null,null)
             val now=System.currentTimeMillis()
             for (x in entries) {
-                if (x.accountId.isBlank() || x.username.isBlank() || x.password.isEmpty()) continue
-                val normalized=origin(x.origin) ?: continue
+                val normalized=origin(x.origin) ?: error("密码记录包含无效的网站地址")
+                require(x.accountId.isNotBlank() && x.username.isNotBlank() && x.password.isNotEmpty()) {
+                    "密码记录不完整"
+                }
                 val values=ContentValues().apply {
                     put("id",UUID.randomUUID().toString())
                     put("account_id",x.accountId)
@@ -205,7 +221,6 @@ object PasswordVault {
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
-            
         }
     }
 
