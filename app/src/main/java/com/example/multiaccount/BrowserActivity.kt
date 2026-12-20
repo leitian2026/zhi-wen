@@ -243,11 +243,15 @@ class BrowserActivity : Activity() {
             if (session == null || session === current?.session) renderExtensionActions()
         }
 
-        override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? =
-            toggleExtensionPopup(extension, false)
+        override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
+            Toast.makeText(this@BrowserActivity, "收到弹窗请求", Toast.LENGTH_SHORT).show() // 临时诊断，定位后删除
+            return toggleExtensionPopup(extension, false)
+        }
 
-        override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? =
-            toggleExtensionPopup(extension, true)
+        override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
+            Toast.makeText(this@BrowserActivity, "收到弹窗请求", Toast.LENGTH_SHORT).show() // 临时诊断，定位后删除
+            return toggleExtensionPopup(extension, true)
+        }
     }
 
     private val extensionTabDelegate = object : WebExtension.TabDelegate {
@@ -2151,6 +2155,7 @@ class BrowserActivity : Activity() {
         if (button.contentDescription != title) button.contentDescription = title
         // 只更新点击动作，不触碰图标视图；数字变化不会导致图标重绘。
         button.setOnClickListener {
+            Toast.makeText(this, "点击已收到", Toast.LENGTH_SHORT).show() // 临时诊断，定位后删除
             extensionPopupAnchor = button
             action.click()
         }
@@ -2274,7 +2279,13 @@ class BrowserActivity : Activity() {
             ?: extensionActionAnchors[extension.id]?.takeIf { it.isAttachedToWindow }
             ?: urlInput
         extensionPopupAnchor = anchor
-        var shown = try { popup.showAsDropDown(anchor); true } catch (_: Exception) { false }
+        // 弹窗右边缘对齐按钮右边缘、紧贴按钮下方，并限制在屏幕内
+        val loc = IntArray(2)
+        anchor.getLocationOnScreen(loc)
+        val screenW = resources.displayMetrics.widthPixels
+        val margin = dp(8)
+        val left = (loc[0] + anchor.width - width).coerceIn(margin, (screenW - width - margin).coerceAtLeast(margin))
+        var shown = try { popup.showAsDropDown(anchor, left - loc[0], 0); true } catch (_: Exception) { false }
         if (!shown) {
             // 锚点按钮不可用（刚被重建、窗口还没准备好等）：改贴在窗口右上角
             shown = try {
@@ -2287,6 +2298,14 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
             return null
         }
+        Toast.makeText(this, "弹窗已显示", Toast.LENGTH_SHORT).show() // 临时诊断，定位后删除
+        // 从按钮位置向下缩放展开：一次性属性动画，播完就停
+        val decor = view.rootView
+        decor.pivotX = (loc[0] + anchor.width / 2f - left).coerceIn(0f, width.toFloat())
+        decor.pivotY = 0f
+        decor.scaleX = 0.85f
+        decor.scaleY = 0.85f
+        decor.animate().scaleX(1f).scaleY(1f).setDuration(160).start()
         return GeckoResult.fromValue(session)
     }
 
