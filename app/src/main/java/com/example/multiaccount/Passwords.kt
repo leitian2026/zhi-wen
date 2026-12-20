@@ -35,10 +35,10 @@ object PasswordVault {
     }
     fun hasGuid(context:Context,accountId:String,guid:String?):Boolean {
         if(accountId.isBlank()||guid.isNullOrBlank())return false
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         return try {
             helper.readableDatabase.query("logins",arrayOf("id"),"account_id=? AND guid=?",arrayOf(accountId,guid),null,null,null).use{it.moveToFirst()}
-        } finally { helper.close() }
+        } finally {  }
     }
     private fun pendingKey(login:Autocomplete.LoginEntry):String {
         login.guid?.takeIf{it.isNotBlank()}?.let{return "guid:"+it}
@@ -48,6 +48,15 @@ object PasswordVault {
     fun initialize(context:Context) { appContext=context.applicationContext }
     private const val ALIAS="zhiwen.passwords.aes"
     private const val DB="passwords.db"
+    @Volatile private var databaseHelper:Helper?=null
+    private val databaseLock=Any()
+    private fun helper(context:Context):Helper {
+        databaseHelper?.let{return it}
+        synchronized(databaseLock) {
+            databaseHelper?.let{return it}
+            return helper(context).also{databaseHelper=it}
+        }
+    }
 
     private class Helper(c:Context):SQLiteOpenHelper(c,DB,null,1) {
         override fun onCreate(db:SQLiteDatabase) {
@@ -99,7 +108,7 @@ object PasswordVault {
     fun listWithIntegrity(context:Context,accountId:String):Pair<List<SavedLogin>,Int> {
         val out=ArrayList<SavedLogin>()
         var failed=0
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         try {
             helper.readableDatabase.query("logins",arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid","updated_at"),
                 "account_id=?",arrayOf(accountId),null,null,"updated_at DESC").use{c->
@@ -109,18 +118,18 @@ object PasswordVault {
                     } catch(_:Exception) { failed++ }
                 }
             }
-        } finally { helper.close() }
+        } finally {  }
         return out to failed
     }
     fun unreadableCount(context:Context,accountId:String?=null):Int {
         if(!accountId.isNullOrBlank()) return listWithIntegrity(context,accountId).second
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         var failed=0
         try {
             helper.readableDatabase.query("logins",arrayOf("password"),null,null,null,null,null).use{cursor->
                 while(cursor.moveToNext()) try { decrypt(cursor.getString(0)) } catch(_:Exception) { failed++ }
             }
-        } finally { helper.close() }
+        } finally {  }
         return failed
     }
     fun save(context:Context,accountId:String,site:String,user:String,pass:String,guid:String=UUID.randomUUID().toString(),action:String?=null,realm:String?=null){
@@ -128,19 +137,19 @@ object PasswordVault {
         val normalized=origin(site)?:throw IllegalArgumentException("Invalid website origin")
         val now=System.currentTimeMillis()
         val v=ContentValues().apply{put("id",UUID.randomUUID().toString());put("account_id",accountId);put("origin",normalized);put("form_action_origin",action);put("http_realm",realm);put("username",user);put("password",encrypt(pass));put("guid",guid);put("created_at",now);put("updated_at",now)}
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         val db=helper.writableDatabase
         db.beginTransaction()
         try{db.delete("logins","account_id=? AND guid=?",arrayOf(accountId,guid));db.insertOrThrow("logins",null,v);db.setTransactionSuccessful()}
-        finally{db.endTransaction();helper.close()}
+        finally{db.endTransaction();}
     }
     fun delete(context:Context,accountId:String,id:String){
-        val helper=Helper(context.applicationContext)
-        try{helper.writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}finally{helper.close()}
+        val helper=helper(context)
+        try{helper.writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}finally{}
     }
     fun removeAccount(context:Context,accountId:String){
-        val helper=Helper(context.applicationContext)
-        try{helper.writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}finally{helper.close()}
+        val helper=helper(context)
+        try{helper.writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}finally{}
     }
     /** 只从 SQLite 读取当前账号、当前 origin 的记录，再解密匹配结果。 */
     fun listForDomain(context:Context,accountId:String,domain:String):List<SavedLogin> {
@@ -150,7 +159,7 @@ object PasswordVault {
         val port=parsed.port
         val schemes=if(parsed.scheme.equals("http",true)||parsed.scheme.equals("https",true)) listOf(parsed.scheme.lowercase(Locale.ROOT)) else listOf("https","http")
         val origins=schemes.map{scheme->scheme+"://"+hostName+(if(port>=0) ":$port" else "")}
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         val out=ArrayList<SavedLogin>()
         try {
             val placeholders=origins.joinToString(","){"?"}
@@ -159,13 +168,13 @@ object PasswordVault {
                 "account_id=? AND origin IN ($placeholders)",args,null,null,"updated_at DESC").use{c->
                 while(c.moveToNext())try{out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))}catch(_:Exception){}
             }
-        } finally {helper.close()}
+        } finally {}
         return out
     }
 
     /** 导入恢复：先清空旧密码，再按原账号 ID 写入新设备 Keystore 加密后的记录。 */
     fun replaceAll(context:Context, entries:List<SavedLogin>) {
-        val helper=Helper(context.applicationContext)
+        val helper=helper(context)
         val db=helper.writableDatabase
         db.beginTransaction()
         try {
@@ -191,7 +200,7 @@ object PasswordVault {
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
-            helper.close()
+            
         }
     }
 
