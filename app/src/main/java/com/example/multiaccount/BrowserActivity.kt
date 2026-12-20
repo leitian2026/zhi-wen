@@ -212,6 +212,8 @@ class BrowserActivity : Activity() {
     private val extensionActionAnchors = HashMap<String, View>()
     /** 按扩展 ID + Action 类型复用按钮，避免页面加载期间 Action 回调触发整排重建而闪烁。 */
     private val extensionActionViews = LinkedHashMap<String, FrameLayout>()
+    // 用户主动刷新期间，扩展可能短暂回报空角标；保留原数字直到刷新结束。
+    private val refreshingTabs = HashSet<String>()
     private var extensionPopup: PopupWindow? = null
     private var extensionPopupSession: GeckoSession? = null
     private var extensionPopupId: String? = null
@@ -432,7 +434,11 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             sessionOpened(tab, session)
             // 还没有真正开始过加载（只是空白页的结束）：忽略
-            if (!tab.started) return
+            if (!tab.started) {
+                refreshingTabs.remove(tab.id)
+                return
+            }
+            refreshingTabs.remove(tab.id)
             diagLoadEvent(tab, "Gecko onPageStop success=$success")
             diagLoadStarted.remove(tab.id)
             diagProgressLogged.remove(tab.id)
@@ -1451,7 +1457,9 @@ class BrowserActivity : Activity() {
     /** 加载中点击停止；空闲时点击刷新。pendingUri 也可在会话真正开始前取消。 */
     private fun stopOrReload(tab: Tab) {
         if (!tab.loading) {
-            tab.session?.reload()
+            val session = tab.session ?: return
+            refreshingTabs.add(tab.id)
+            session.reload()
             return
         }
         tab.pendingUri = null
@@ -2956,6 +2964,8 @@ class BrowserActivity : Activity() {
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
         var badge = button.findViewWithTag<TextView>("extension-badge")
         if (badgeText == null) {
+            // 刷新导航期间的空值可能只是扩展状态重置，不应立即抹掉用户看到的计数。
+            if (current?.id in refreshingTabs) return
             if (badge != null && badge.visibility != View.GONE) badge.visibility = View.GONE
             return
         }
