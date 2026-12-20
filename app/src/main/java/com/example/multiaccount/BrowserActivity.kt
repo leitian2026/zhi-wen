@@ -2132,6 +2132,7 @@ class BrowserActivity : Activity() {
         }.also {
             button.addView(it, 0, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
         }
+        iconView.tag = icon
         val cached = extensionIconCache.get(icon)
         if (cached != null) {
             iconView.setImageBitmap(cached)
@@ -2147,7 +2148,6 @@ class BrowserActivity : Activity() {
                 GeckoResult.Consumer<Throwable?> { }
             )
         }
-        iconView.tag = icon
 
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
         var badge = button.findViewWithTag<TextView>("extension-badge")
