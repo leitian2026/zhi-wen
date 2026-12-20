@@ -522,6 +522,13 @@ class BrowserActivity : Activity() {
             diagOn = diag
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
         }
+        // 设置页可能导入了书签；回到前台时同步一次共享书签数据。
+        val latestBookmarks = bookmarkStore.load()
+        bookmarks.clear()
+        bookmarks.addAll(latestBookmarks.items)
+        bookmarkFolders.clear()
+        bookmarkFolders.addAll(latestBookmarks.folders)
+        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
         if (consumeRestoreRefresh()) {
             reloadAfterRestore()
         } else if (needEnvRefresh) {
