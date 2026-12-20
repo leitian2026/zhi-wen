@@ -239,6 +239,14 @@ class ExtensionsActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, Ui.dp(context, 10), 0, 0)
         }
+        if (!meta.optionsPageUrl.isNullOrBlank()) {
+            actions.addView(smallButton("设置") {
+                startActivity(Intent(this@ExtensionsActivity, ExtensionOptionsActivity::class.java).apply {
+                    putExtra(ExtensionOptionsActivity.EXTRA_URL, meta.optionsPageUrl)
+                    putExtra(ExtensionOptionsActivity.EXTRA_TITLE, meta.name ?: "扩展设置")
+                })
+            })
+        }
         actions.addView(smallButton(if (meta.enabled) "停用" else "启用") {
             val operation = if (meta.enabled) {
                 controller.disable(extension, WebExtensionController.EnableSource.USER)

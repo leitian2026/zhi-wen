@@ -55,6 +55,9 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.Image
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
 import java.text.Collator
 import java.text.SimpleDateFormat
@@ -178,6 +181,21 @@ class BrowserActivity : Activity() {
     private lateinit var shortcutGrid: GridLayout
     private val shortcuts = ArrayList<Shortcut>()
 
+    // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
+    private lateinit var extensionController: WebExtensionController
+    private lateinit var extensionActionBar: HorizontalScrollView
+    private lateinit var extensionActionRow: LinearLayout
+    private val installedExtensions = LinkedHashMap<String, WebExtension>()
+    private class ExtensionActions(var browser: WebExtension.Action? = null, var page: WebExtension.Action? = null)
+    private val extensionDefaults = HashMap<String, ExtensionActions>()
+    private val extensionSessionActions = HashMap<GeckoSession, HashMap<String, ExtensionActions>>()
+    private val extensionIconCache = LruCache<Image, Bitmap>(24)
+    private val extensionActionAnchors = HashMap<String, View>()
+    private var extensionPopup: PopupWindow? = null
+    private var extensionPopupSession: GeckoSession? = null
+    private var extensionPopupId: String? = null
+    private var needExtensionRefresh = false
+
     private class StripTab(val root: View, val label: TextView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
@@ -201,6 +219,56 @@ class BrowserActivity : Activity() {
     private var seq = 0L
     /** 去过设置页：回来时要重新读账号列表（可能改名、新建、删除）。 */
     private var needEnvRefresh = false
+
+    private val extensionActionDelegate = object : WebExtension.ActionDelegate {
+        override fun onBrowserAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
+            val state = if (session == null) extensionDefaults.getOrPut(extension.id) { ExtensionActions() }
+            else extensionSessionActions.getOrPut(session) { HashMap() }.getOrPut(extension.id) { ExtensionActions() }
+            state.browser = action
+            if (session == null || session === current?.session) renderExtensionActions()
+        }
+
+        override fun onPageAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
+            val state = if (session == null) extensionDefaults.getOrPut(extension.id) { ExtensionActions() }
+            else extensionSessionActions.getOrPut(session) { HashMap() }.getOrPut(extension.id) { ExtensionActions() }
+            state.page = action
+            if (session == null || session === current?.session) renderExtensionActions()
+        }
+
+        override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? =
+            toggleExtensionPopup(extension, false)
+
+        override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? =
+            toggleExtensionPopup(extension, true)
+    }
+
+    private val extensionTabDelegate = object : WebExtension.TabDelegate {
+        override fun onNewTab(source: WebExtension, createDetails: WebExtension.CreateTabDetails): GeckoResult<GeckoSession>? {
+            val envId = current?.envId ?: envs.keys.firstOrNull() ?: return GeckoResult.fromValue(null)
+            val tab = Tab(TabStore.newId(), envId, createDetails.url)
+            tab.awaitingOpen = true
+            val session = newSession(tab)
+            tab.session = session
+            tabs.add(tab)
+            if (stripBuilt) addStripTab(tab)
+            if (createDetails.active == true || current == null) {
+                switcher.visibility = View.GONE
+                selectTab(tab)
+            } else {
+                session.setActive(false)
+                updateTabCount()
+            }
+            return GeckoResult.fromValue(session)
+        }
+
+        override fun onOpenOptionsPage(source: WebExtension) {
+            val url = source.metaData.optionsPageUrl
+            val envId = current?.envId ?: envs.keys.firstOrNull()
+            if (url.isNullOrBlank() || envId == null) {
+                Toast.makeText(this@BrowserActivity, "这个扩展没有可用的设置页面", Toast.LENGTH_SHORT).show()
+            } else openTab(envId, url)
+        }
+    }
 
     private inner class NavDelegate(private val tab: Tab) : GeckoSession.NavigationDelegate {
         override fun onLocationChange(
@@ -338,6 +406,8 @@ class BrowserActivity : Activity() {
         Ui.darkSystemBarIcons(window)
 
         envs = envStore.load().associateBy { it.id }
+        extensionController = Gecko.runtime(this).webExtensionController
+        loadInstalledExtensions()
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
         val first = restoreTabs()
         clearDeletedData()
@@ -363,10 +433,15 @@ class BrowserActivity : Activity() {
             needEnvRefresh = false
             reconcileEnvs()
         }
+        if (needExtensionRefresh) {
+            needExtensionRefresh = false
+            loadInstalledExtensions()
+        }
         current?.session?.setActive(true)
     }
 
     override fun onStop() {
+        extensionPopup?.dismiss()
         current?.session?.setActive(false)
         tabStore.save(tabs, current)
         history.saveIfDirty()
@@ -389,6 +464,12 @@ class BrowserActivity : Activity() {
 
     override fun onDestroy() {
         downloadsPage.hide()
+        extensionPopup?.dismiss()
+        for (extension in installedExtensions.values) {
+            extension.setActionDelegate(null)
+            extension.setTabDelegate(null)
+            for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(extension, null)
+        }
         for (t in tabs) {
             t.session?.close()
             t.session = null
@@ -406,6 +487,10 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (extensionPopup?.isShowing == true) {
+            extensionPopup?.dismiss()
+            return
+        }
         if (downloadsPage.isShowing) {
             downloadsPage.hide()
             return
@@ -457,7 +542,11 @@ class BrowserActivity : Activity() {
     private fun selectTab(tab: Tab) {
         closeFind()
         val prev = current
-        if (prev != null && prev !== tab) prev.session?.setActive(false)
+        if (prev != null && prev !== tab) {
+            prev.session?.setActive(false)
+            prev.session?.let { extensionController.setTabActive(it, false) }
+            if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
+        }
         current = tab
         tab.lastUsed = ++seq
 
@@ -470,6 +559,8 @@ class BrowserActivity : Activity() {
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
         }
+        s?.let { extensionController.setTabActive(it, true) }
+        renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
         styleStripTab(tab)
         scrollStripTo(tab)
@@ -518,6 +609,9 @@ class BrowserActivity : Activity() {
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
         s.setPromptDelegate(prompts.delegate { tab.url?.let { hostOf(it) } ?: "网页提示" })
+        for (extension in installedExtensions.values) {
+            s.webExtensionController.setActionDelegate(extension, extensionActionDelegate)
+        }
         return s
     }
 
@@ -651,6 +745,7 @@ class BrowserActivity : Activity() {
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
         val s = tab.session ?: return
+        extensionSessionActions.remove(s)
         tab.session = null
         tab.awaitingOpen = false
         tab.canGoBack = false
@@ -879,6 +974,7 @@ class BrowserActivity : Activity() {
         updateTabCount()
         val tab = current
         if (tab == null) {
+            renderExtensionActions()
             chip.visibility = View.GONE
             urlInput.isEnabled = false
             urlInput.hint = "先新建标签"
@@ -903,6 +999,7 @@ class BrowserActivity : Activity() {
         emptyPage.visibility = View.GONE
         if (urlInput.hasFocus()) releaseUrlFocus()
         updateLocation(tab)
+        renderExtensionActions()
         setBackEnabled(tab.canGoBack)
         setForwardEnabled(tab.canGoForward)
         if (tab.loading) {
@@ -1064,6 +1161,20 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        extensionActionBar = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            setBackgroundColor(Color.WHITE)
+        }
+        extensionActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), 0, dp(6), 0)
+        }
+        extensionActionBar.addView(extensionActionRow, HorizontalScrollView.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)
+        ))
+        browser.addView(extensionActionBar, LinearLayout.LayoutParams(MATCH, dp(44)))
 
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -1910,6 +2021,138 @@ class BrowserActivity : Activity() {
         startActivity(Intent.createChooser(send, null))
     }
 
+    private fun loadInstalledExtensions() {
+        extensionController.list().accept(
+            GeckoResult.Consumer<List<WebExtension>?> { extensions ->
+                if (isDestroyed) return@Consumer
+                for (old in installedExtensions.values) {
+                    old.setActionDelegate(null)
+                    old.setTabDelegate(null)
+                    for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(old, null)
+                }
+                installedExtensions.clear()
+                extensionDefaults.clear()
+                extensionSessionActions.clear()
+                for (extension in extensions.orEmpty()) {
+                    if (!extension.metaData.enabled) continue
+                    installedExtensions[extension.id] = extension
+                    extensionDefaults[extension.id] = ExtensionActions()
+                    extension.setActionDelegate(extensionActionDelegate)
+                    extension.setTabDelegate(extensionTabDelegate)
+                    for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(extension, extensionActionDelegate)
+                }
+                renderExtensionActions()
+            },
+            GeckoResult.Consumer<Throwable?> { if (!isDestroyed) renderExtensionActions() }
+        )
+    }
+
+    private fun renderExtensionActions() {
+        if (!::extensionActionRow.isInitialized) return
+        extensionActionRow.removeAllViews()
+        extensionActionAnchors.clear()
+        val session = current?.session
+        for (extension in installedExtensions.values.sortedBy { it.metaData.name ?: it.id }) {
+            val defaults = extensionDefaults[extension.id] ?: ExtensionActions()
+            val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
+            val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
+            val pageAction = resolveExtensionAction(override?.page, defaults.page)
+            if (browserAction?.enabled == true) addExtensionActionButton(extension, browserAction)
+            if (pageAction?.enabled == true) addExtensionActionButton(extension, pageAction)
+        }
+        extensionActionBar.visibility = if (extensionActionRow.childCount == 0) View.GONE else View.VISIBLE
+    }
+
+    private fun resolveExtensionAction(override: WebExtension.Action?, defaultAction: WebExtension.Action?): WebExtension.Action? = when {
+        override != null && defaultAction != null -> override.withDefault(defaultAction)
+        override != null -> override
+        else -> defaultAction
+    }
+
+    private fun addExtensionActionButton(extension: WebExtension, action: WebExtension.Action) {
+        val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
+        val button = FrameLayout(this).apply {
+            contentDescription = title
+            background = ripple(20)
+            setOnClickListener { action.click() }
+        }
+        val iconView = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_INSIDE }
+        button.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+        val icon = action.icon ?: extension.metaData.icon
+        val cached = extensionIconCache.get(icon)
+        if (cached != null) iconView.setImageBitmap(cached) else {
+            icon.getBitmap(dp(24)).accept(
+                GeckoResult.Consumer<Bitmap> { bitmap ->
+                    if (!isDestroyed && button.parent != null) {
+                        extensionIconCache.put(icon, bitmap)
+                        iconView.setImageBitmap(bitmap)
+                    }
+                },
+                GeckoResult.Consumer<Throwable?> { }
+            )
+        }
+        val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
+        if (badgeText != null) {
+            val badge = TextView(this).apply {
+                text = badgeText.take(4)
+                textSize = 9f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(action.badgeTextColor ?: Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding(dp(3), 0, dp(3), 0)
+                background = rounded(action.badgeBackgroundColor ?: BLUE, 8)
+            }
+            button.addView(badge, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.END or Gravity.TOP))
+        }
+        extensionActionRow.addView(button, LinearLayout.LayoutParams(dp(44), dp(44)))
+        extensionActionAnchors[extension.id] = button
+    }
+
+    private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {
+        val existing = extensionPopupSession
+        if (existing != null) {
+            if (force && extensionPopupId == extension.id) return GeckoResult.fromValue(existing)
+            extensionPopup?.dismiss()
+            if (!force) return null
+        }
+        val tab = current ?: return null
+        val session = GeckoSession(GeckoSessionSettings.Builder().contextId(tab.envId).build())
+        val view = GeckoView(this).apply { setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW) }
+        val width = minOf(dp(360), resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(240))
+        val height = minOf(dp(480), resources.displayMetrics.heightPixels - dp(160)).coerceAtLeast(dp(240))
+        val popup = PopupWindow(view, width, height, true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.WHITE))
+            elevation = dp(12).toFloat()
+            isOutsideTouchable = true
+            setOnDismissListener {
+                if (extensionPopupSession === session) {
+                    extensionPopup = null
+                    extensionPopupSession = null
+                    extensionPopupId = null
+                    try { view.releaseSession() } catch (_: Exception) { }
+                    try { session.close() } catch (_: Exception) { }
+                }
+            }
+        }
+        session.setContentDelegate(object : GeckoSession.ContentDelegate {
+            override fun onCloseRequest(session: GeckoSession) {
+                if (extensionPopupSession === session) extensionPopup?.dismiss()
+            }
+        })
+        session.open(Gecko.runtime(this))
+        view.setSession(session)
+        extensionPopup = popup
+        extensionPopupSession = session
+        extensionPopupId = extension.id
+        val anchor = extensionActionAnchors[extension.id] ?: urlInput
+        try { popup.showAsDropDown(anchor) } catch (_: Exception) {
+            popup.dismiss()
+            Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
+            return null
+        }
+        return GeckoResult.fromValue(session)
+    }
+
     /** 菜单：锚定在三个点按钮上的下拉菜单（平板在右上角向下展开，手机在底栏向上展开）。 */
     private fun showBrowserMenu(anchor: View) {
         val popup = PopupMenu(this, anchor, Gravity.END)
@@ -1936,6 +2179,7 @@ class BrowserActivity : Activity() {
                 MENU_DOWNLOADS -> downloadsPage.show()
                 MENU_SETTINGS -> {
                     needEnvRefresh = true
+                    needExtensionRefresh = true
                     startActivity(Intent(this, SettingsActivity::class.java))
                 }
             }
