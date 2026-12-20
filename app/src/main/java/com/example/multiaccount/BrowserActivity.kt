@@ -690,6 +690,8 @@ class BrowserActivity : Activity() {
         val prev = current
         if (prev != null && prev !== tab) {
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
+            // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
+            prev.session?.let { holdActive(it, keepBg && isStarted) }
             prev.session?.setActive(keepBg && isStarted)
             if (diagOn) {
                 diagEvent("切走标签 ${prev.id.take(8)}：后台媒体开关=$keepBg，isStarted=$isStarted，旧会话${if (prev.session != null) "有" else "无"}")
@@ -702,6 +704,8 @@ class BrowserActivity : Activity() {
         }
         current = tab
         tab.lastUsed = ++seq
+        // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
+        tab.session?.let { clearHold(it) }
 
         val url = tab.url
         var s = tab.session
@@ -975,8 +979,27 @@ class BrowserActivity : Activity() {
     private fun syncSessionActivity() {
         val keepBackground = isStarted && BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
-            tab.session?.setActive(tab === current || keepBackground)
+            val session = tab.session ?: continue
+            if (tab !== current) holdActive(session, keepBackground)
+            session.setActive(tab === current || keepBackground)
         }
+    }
+
+    /**
+     * GeckoView 的 releaseSession() 会把被摘下的会话强制设成不活跃（页面隐藏，视频暂停）。
+     * hold=true：声明摘下后保持活跃（setKeepActive，实验性 API）；hold=false：取消声明，
+     * 如果 GeckoView 之前因此跳过过停用，现在补一次停用。只在切标签 / 回前台 / 退后台时调用。
+     */
+    @Suppress("UnsafeOptInUsageError")
+    private fun holdActive(session: GeckoSession, hold: Boolean) {
+        val skipped = session.sessionPictureInPicture.setKeepActive(hold)
+        if (!hold && skipped) session.setActive(false)
+    }
+
+    /** 取消“保持活跃”声明；不补停用（调用者随后会让它活跃）。 */
+    @Suppress("UnsafeOptInUsageError")
+    private fun clearHold(session: GeckoSession) {
+        session.sessionPictureInPicture.setKeepActive(false)
     }
 
     /** 默认后台最多保留 MAX_BACKGROUND 个会话；开启后台媒体播放时不回收标签会话。 */

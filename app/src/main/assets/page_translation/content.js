@@ -246,7 +246,7 @@
 
     // YouTube 手机版与桌面版的播放器外层节点名称略有不同。
     const player = document.querySelector(
-      "#player-container-outer, #player-container, ytm-player, ytd-player"
+      "#player-container-outer, #player-container, #player-container-id, ytm-player, ytd-player"
     );
     if (!player || !player.parentElement) {
       diag("找不到直播播放器；页面 " + location.host + location.pathname + " | " + describePlayerCandidates());
@@ -297,7 +297,7 @@
     frame.style.cssText = "display:block;width:100%;height:420px;max-height:65vh;min-height:300px;border:0;background:#fff";
 
     panel.append(heading, frame);
-    const insertionPoint = player.closest("#player-container-outer, #player-container") || player;
+    const insertionPoint = player.closest("#player-container-outer, #player-container, #player-container-id") || player;
     insertionPoint.insertAdjacentElement("afterend", panel);
     port.postMessage({ type: "youtubeChatResult", success: true, expanded: true });
   }
