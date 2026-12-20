@@ -26,7 +26,17 @@ object PasswordVault {
     @Volatile var activeAccountId:String? = null
     @Volatile private var appContext:Context? = null
     private val pendingSaveAccounts=ConcurrentHashMap<String,String>()
-    fun associateSaveAccount(login:Autocomplete.LoginEntry,accountId:String){pendingSaveAccounts[pendingKey(login)]=accountId}
+    fun associateSaveAccount(login:Autocomplete.LoginEntry,accountId:String){
+        if(accountId.isBlank())return
+        pendingSaveAccounts[pendingKey(login)]=accountId
+    }
+    fun hasGuid(context:Context,accountId:String,guid:String?):Boolean {
+        if(accountId.isBlank()||guid.isNullOrBlank())return false
+        val helper=Helper(context.applicationContext)
+        return try {
+            helper.readableDatabase.query("logins",arrayOf("id"),"account_id=? AND guid=?",arrayOf(accountId,guid),null,null,null).use{it.moveToFirst()}
+        } finally { helper.close() }
+    }
     private fun pendingKey(login:Autocomplete.LoginEntry):String {
         login.guid?.takeIf{it.isNotBlank()}?.let{return "guid:"+it}
         val raw=login.origin+"\u0000"+login.username+"\u0000"+login.password
@@ -147,7 +157,7 @@ object PasswordVault {
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
             val guid=login.guid?:UUID.randomUUID().toString()
-            val id=pendingSaveAccounts.remove(pendingKey(login))?:activeAccountId?:return
+            // 只接受对应标签在用户确认弹窗时绑定的账号；禁止回退到当前活动账号，避免切换标签后的错存。\n            val id=pendingSaveAccounts.remove(pendingKey(login))?:return
             val ctx=appContext?:return
             try{save(ctx,id,login.origin,login.username,login.password,guid,login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
         }
