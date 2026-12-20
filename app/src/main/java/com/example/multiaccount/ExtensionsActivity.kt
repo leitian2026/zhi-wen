@@ -196,21 +196,21 @@ class ExtensionsActivity : Activity() {
         statusText.text = "正在读取扩展列表…"
         listBox.removeAllViews()
         controller.list().accept(
-            GeckoResult.Consumer<List<WebExtension>> { extensions ->
+            GeckoResult.Consumer<List<WebExtension>?> { extensions ->
                 if (isFinishing || isDestroyed) return@Consumer
                 listBox.removeAllViews()
-                if (extensions.isEmpty()) {
+                if (extensions.isNullOrEmpty()) {
                     statusText.text = "尚未安装扩展"
                 } else {
                     statusText.text = "已安装 ${extensions.size} 个扩展"
-                    for (extension in extensions.sortedBy { it.metaData.name ?: it.id }) {
+                    for (extension in extensions.orEmpty().sortedBy { it.metaData.name ?: it.id }) {
                         listBox.addView(extensionCard(extension))
                     }
                 }
             },
-            GeckoResult.Consumer<Throwable> { error ->
+            GeckoResult.Consumer<Throwable?> { error ->
                 if (isFinishing || isDestroyed) return@Consumer
-                statusText.text = "读取失败：${error.message ?: "未知错误"}"
+                statusText.text = "读取失败：${error?.message ?: "未知错误"}"
             }
         )
     }
@@ -247,7 +247,7 @@ class ExtensionsActivity : Activity() {
             }
             operation.accept(
                 GeckoResult.Consumer<WebExtension> { refreshExtensions() },
-                GeckoResult.Consumer<Throwable> { showError("操作失败", it) }
+                GeckoResult.Consumer<Throwable?> { showError("操作失败", it) }
             )
         })
         actions.addView(smallButton("检查更新") {
@@ -256,7 +256,7 @@ class ExtensionsActivity : Activity() {
                     if (updated == null) toast("已是最新版本") else toast("扩展已更新")
                     refreshExtensions()
                 },
-                GeckoResult.Consumer<Throwable> { showError("更新失败", it) }
+                GeckoResult.Consumer<Throwable?> { showError("更新失败", it) }
             )
         })
         actions.addView(smallButton("卸载") {
@@ -266,7 +266,7 @@ class ExtensionsActivity : Activity() {
                 .setPositiveButton("卸载") { _, _ ->
                     controller.uninstall(extension).accept(
                         GeckoResult.Consumer<Void> { refreshExtensions() },
-                        GeckoResult.Consumer<Throwable> { showError("卸载失败", it) }
+                        GeckoResult.Consumer<Throwable?> { showError("卸载失败", it) }
                     )
                 }
                 .setNegativeButton("取消", null)
@@ -325,7 +325,7 @@ class ExtensionsActivity : Activity() {
     private fun promptInstallUrl() {
         val input = EditText(this).apply {
             hint = "https://…/extension.xpi"
-            singleLine = true
+            setSingleLine(true)
             setText("https://")
         }
         AlertDialog.Builder(this)
@@ -358,7 +358,7 @@ class ExtensionsActivity : Activity() {
                 toast("扩展安装成功")
                 refreshExtensions()
             },
-            GeckoResult.Consumer<Throwable> { error ->
+            GeckoResult.Consumer<Throwable?> { error ->
                 temporaryFile?.delete()
                 if (isFinishing || isDestroyed) return@Consumer
                 showError("安装失败", error)
@@ -381,11 +381,11 @@ class ExtensionsActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun showError(title: String, error: Throwable) {
+    private fun showError(title: String, error: Throwable?) {
         if (isFinishing || isDestroyed) return
         AlertDialog.Builder(this)
             .setTitle(title)
-            .setMessage(error.message ?: error.javaClass.simpleName)
+            .setMessage(error?.message ?: error?.javaClass?.simpleName ?: "未知错误")
             .setPositiveButton("确定", null)
             .show()
     }
