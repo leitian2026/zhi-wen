@@ -72,7 +72,7 @@ import java.util.Locale
  * 主界面（启动入口），手机布局，多标签。
  *
  * - 一个标签属于一个账号（Env）。会话的 contextId = 账号 id，同账号的多个标签共享登录状态。
- * - 只有当前标签的会话挂在唯一的 GeckoView 上并处于 active；其他标签 setActive(false)。
+ * - 只有当前标签挂在唯一的 GeckoView 上；默认其他标签 inactive，开启后台媒体播放后会保持 active。
  * - 后台最多保留 MAX_BACKGROUND 个还活着的会话，超过的按“最久没用”关闭；再点到它时用保存的网址重新加载。
  * - 还没打开过网页的新标签不创建会话。
  * 所有更新都由用户点击或 GeckoView 回调触发；没有定时器，没有后台工作。
@@ -292,7 +292,7 @@ class BrowserActivity : Activity() {
                 switcher.visibility = View.GONE
                 selectTab(tab)
             } else {
-                session.setActive(false)
+                session.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
                 updateTabCount()
             }
             return GeckoResult.fromValue(session)
@@ -548,14 +548,15 @@ class BrowserActivity : Activity() {
             needExtensionRefresh = false
             loadInstalledExtensions()
         }
-        current?.session?.setActive(true)
+        syncSessionActivity()
+        trimBackground()
         if (pendingExternalUrl != null) handleExternalUrl()
     }
 
     override fun onStop() {
         isStarted = false
         extensionPopup?.dismiss()
-        current?.session?.setActive(false)
+        syncSessionActivity()
         // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
         PasswordVault.activeAccountId = null
         tabStore.save(tabs, current)
@@ -671,7 +672,7 @@ class BrowserActivity : Activity() {
         closeFind()
         val prev = current
         if (prev != null && prev !== tab) {
-            prev.session?.setActive(false)
+            prev.session?.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
             prev.session?.let { extensionController.setTabActive(it, false) }
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
@@ -940,8 +941,17 @@ class BrowserActivity : Activity() {
         s.close()
     }
 
-    /** 后台（不含当前标签）最多保留 MAX_BACKGROUND 个会话，超过的关掉最久没用的。 */
+    /** 同步会话活跃状态；后台媒体开关开启时，前台期间所有已保留标签都保持 active。 */
+    private fun syncSessionActivity() {
+        val keepBackground = isStarted && BrowserPrefs.keepBackgroundMedia(this)
+        for (tab in tabs) {
+            tab.session?.setActive(tab === current || keepBackground)
+        }
+    }
+
+    /** 默认后台最多保留 MAX_BACKGROUND 个会话；开启后台媒体播放时不回收标签会话。 */
     private fun trimBackground() {
+        if (BrowserPrefs.keepBackgroundMedia(this)) return
         while (true) {
             val live = tabs.filter { it.session != null && it !== current }
             if (live.size <= MAX_BACKGROUND) return
