@@ -197,6 +197,7 @@ class ExtensionsActivity : Activity() {
         listBox.removeAllViews()
         controller.list().accept(
             GeckoResult.Consumer<List<WebExtension>> { extensions ->
+                if (isFinishing || isDestroyed) return@Consumer
                 listBox.removeAllViews()
                 if (extensions.isEmpty()) {
                     statusText.text = "尚未安装扩展"
@@ -208,6 +209,7 @@ class ExtensionsActivity : Activity() {
                 }
             },
             GeckoResult.Consumer<Throwable> { error ->
+                if (isFinishing || isDestroyed) return@Consumer
                 statusText.text = "读取失败：${error.message ?: "未知错误"}"
             }
         )
@@ -352,11 +354,13 @@ class ExtensionsActivity : Activity() {
         controller.install(uri, method).accept(
             GeckoResult.Consumer<WebExtension> {
                 temporaryFile?.delete()
+                if (isFinishing || isDestroyed) return@Consumer
                 toast("扩展安装成功")
                 refreshExtensions()
             },
             GeckoResult.Consumer<Throwable> { error ->
                 temporaryFile?.delete()
+                if (isFinishing || isDestroyed) return@Consumer
                 showError("安装失败", error)
                 refreshExtensions()
             }
@@ -403,7 +407,7 @@ class ExtensionsActivity : Activity() {
         text = label
         textSize = 12f
         isAllCaps = false
-        minHeight = Ui.dp(context, 40)
+        minimumHeight = Ui.dp(context, 40)
         setPadding(Ui.dp(context, 8), 0, Ui.dp(context, 8), 0)
         setOnClickListener { action() }
         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
