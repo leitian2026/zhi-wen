@@ -93,6 +93,7 @@ class BrowserActivity : Activity() {
     private lateinit var urlInput: EditText
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
+    private lateinit var refreshButton: ImageView
     private var starState = -1
     private lateinit var chip: TextView
     private lateinit var backButton: ImageView
@@ -396,7 +397,10 @@ class BrowserActivity : Activity() {
             tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
-            if (tab === current) showProgress(PROGRESS_MIN)
+            if (tab === current) {
+                updateRefreshButton(tab)
+                showProgress(PROGRESS_MIN)
+            }
         }
 
         override fun onProgressChange(session: GeckoSession, progress: Int) {
@@ -418,7 +422,10 @@ class BrowserActivity : Activity() {
             tab.progress = 100
             if (success) recordHistory(tab)
             if (tab.started) markPainted(tab)
-            if (tab === current) finishProgress()
+            if (tab === current) {
+                updateRefreshButton(tab)
+                finishProgress()
+            }
         }
     }
 
@@ -672,6 +679,8 @@ class BrowserActivity : Activity() {
         val url = tab.url
         var s = tab.session
         if (s == null && url != null) {
+            tab.loading = true
+            tab.progress = PROGRESS_MIN
             s = createSession(tab)
             attach(s)
             s.loadUri(url)
@@ -1172,6 +1181,7 @@ class BrowserActivity : Activity() {
         updateTranslateBar()
         val tab = current
         if (tab == null) {
+            updateRefreshButton(null)
             renderExtensionActions()
             chip.visibility = View.GONE
             urlInput.isEnabled = false
@@ -1197,6 +1207,7 @@ class BrowserActivity : Activity() {
         emptyPage.visibility = View.GONE
         if (urlInput.hasFocus()) releaseUrlFocus()
         updateLocation(tab)
+        updateRefreshButton(tab)
         renderExtensionActions()
         setBackEnabled(tab.canGoBack)
         setForwardEnabled(tab.canGoForward)
@@ -1279,6 +1290,32 @@ class BrowserActivity : Activity() {
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
         updateStar()
+    }
+
+    /** 刷新 / 停止按钮跟随当前标签的实际加载状态。 */
+    private fun updateRefreshButton(tab: Tab?) {
+        if (!::refreshButton.isInitialized) return
+        val loading = tab?.loading == true
+        refreshButton.setImageDrawable(Icon(
+            if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, ICON, dp(24)
+        ))
+        refreshButton.contentDescription = if (loading) "停止加载" else "刷新"
+    }
+
+    /** 加载中点击停止；空闲时点击刷新。pendingUri 也可在会话真正开始前取消。 */
+    private fun stopOrReload(tab: Tab) {
+        if (!tab.loading) {
+            tab.session?.reload()
+            return
+        }
+        tab.pendingUri = null
+        tab.session?.stop()
+        tab.loading = false
+        tab.progress = 0
+        if (tab === current) {
+            updateRefreshButton(tab)
+            finishProgress()
+        }
     }
 
     /** 按当前标签的网址决定星星的样子：没有网页灰色，未收藏空心，已收藏黄色实心。状态没变就不重画。 */
@@ -1504,10 +1541,10 @@ class BrowserActivity : Activity() {
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
-        val refresh = iconButton(Icon.Kind.REFRESH, "刷新") { current?.session?.reload() }
-        bar.addView(refresh, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
-        refresh.visibility = View.GONE
-        tabletOnly.add(refresh)
+        refreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
+        bar.addView(refreshButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+        refreshButton.visibility = View.GONE
+        tabletOnly.add(refreshButton)
 
         extensionActionBar = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -2139,7 +2176,12 @@ class BrowserActivity : Activity() {
         if (tab === current) updateLocation(tab)
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
-        if (tab === current) showProgress(PROGRESS_MIN)
+        tab.loading = true
+        tab.progress = PROGRESS_MIN
+        if (tab === current) {
+            updateRefreshButton(tab)
+            showProgress(PROGRESS_MIN)
+        }
         tab.pendingUri = uri
         val choreographer = Choreographer.getInstance()
         choreographer.postFrameCallback {
@@ -2794,7 +2836,7 @@ class BrowserActivity : Activity() {
         val popup = PopupMenu(this, anchor, Gravity.END)
         val tab = current
         // 平板工具栏地址栏旁边已经有刷新按钮，菜单里只在手机布局放
-        if (!tablet) popup.menu.add(0, MENU_REFRESH, 0, "刷新")
+        if (!tablet) popup.menu.add(0, MENU_REFRESH, 0, if (tab?.loading == true) "停止加载" else "刷新")
         if (tab != null && tab.url != null) {
             popup.menu.add(0, MENU_DESKTOP, 1, if (tab.desktop) "切换到手机版网站" else "切换到桌面版网站")
             popup.menu.add(0, MENU_FIND, 2, "在页面中查找")
@@ -2816,7 +2858,7 @@ class BrowserActivity : Activity() {
         if (diagOn) popup.menu.add(0, MENU_DIAG, 12, "导出诊断日志")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                MENU_REFRESH -> current?.session?.reload()
+                MENU_REFRESH -> current?.let { stopOrReload(it) }
                 MENU_DESKTOP -> toggleDesktop()
                 MENU_FIND -> openFind()
                 MENU_TRANSLATE -> openTranslateBar()
