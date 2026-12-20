@@ -97,6 +97,6 @@
 ## WebExtensions 第三阶段
 
 - `ExtensionsActivity.kt` 在扩展管理页内接入 Mozilla Add-ons API v5：空关键词浏览 Android 推荐扩展，输入关键词搜索，分页加载结果，按用户点击读取单个扩展详情。
-- `AmoStore.kt` 负责 AMO JSON 解析与 HTTPS 请求；请求限制响应体大小、连接 / 读取超时，只访问 `addons.mozilla.org`。XPI 下载地址必须是 HTTPS 的 Mozilla 官方域名且以 `.xpi` 结尾。
+- `AmoStore.kt` 负责 AMO JSON 解析与 HTTPS 请求；请求限制响应体大小、连接 / 读取超时，只访问 `addons.mozilla.org`。XPI 下载地址必须是 HTTPS 的 Mozilla 官方域名且属于 Mozilla 官方扩展文件下载路径（`/downloads/file/`）或以 `.xpi` 结尾。
 - 用户从详情页点击安装后，先检查扩展 GUID 是否已安装，再调用 GeckoView `WebExtensionController.install`；沿用现有权限确认弹窗和签名验证，不绕过 GeckoView 安装流程。
 - 商店列表不自动加载图标、不预取详情；只在用户主动打开商店、搜索、翻页或打开详情时联网。不自动更新、不轮询、不增加常驻服务。

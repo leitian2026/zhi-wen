@@ -116,7 +116,7 @@ object AmoStore {
         return try {
             val url = URL(URL(API), value)
             if (url.protocol == "https" && url.host.equals("addons.mozilla.org", ignoreCase = true) &&
-                url.path.endsWith(".xpi", ignoreCase = true)
+                (url.path.contains("/downloads/file/") || url.path.endsWith(".xpi", ignoreCase = true))
             ) url.toString() else null
         } catch (_: Exception) {
             null
