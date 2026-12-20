@@ -15,6 +15,7 @@ object BrowserPrefs {
     private const val KEY_DIAG = "diagnostics"
     private const val KEY_TR_ENGINE = "translate_engine"
     private const val KEY_TR_TARGET = "translate_target"
+    private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -114,6 +115,16 @@ object BrowserPrefs {
     fun setTranslateTarget(context: Context, value: String) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putString(KEY_TR_TARGET, value).apply()
+    }
+
+    /** 切换到其他标签后是否继续播放后台标签的媒体；默认关闭。 */
+    fun keepBackgroundMedia(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BACKGROUND_MEDIA, false)
+
+    fun setKeepBackgroundMedia(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BACKGROUND_MEDIA, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {
