@@ -47,7 +47,7 @@ class ExtensionsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        controller = Gecko.runtime(this).webExtensionController
+        controller = BrowserExtensions.controller(this)
         controller.setPromptDelegate(extensionPromptDelegate)
 
         val root = LinearLayout(this).apply {
@@ -82,6 +82,17 @@ class ExtensionsActivity : Activity() {
             setOnClickListener { finish() }
         })
         root.addView(header)
+        root.addView(infoCard(
+            "全浏览器共用",
+            "扩展只安装和管理一次，所有账号的标签页都会使用。账号网站的 Cookie 和站点存储仍按账号隔离；扩展自身保存的数据不保证按账号隔离。"
+        ).apply {
+            setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(Ui.dp(this@ExtensionsActivity, 18), Ui.dp(this@ExtensionsActivity, 10), Ui.dp(this@ExtensionsActivity, 18), 0)
+            }
+        })
 
         val searchRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -351,7 +362,7 @@ class ExtensionsActivity : Activity() {
                     )
                     4 -> AlertDialog.Builder(this@ExtensionsActivity)
                         .setTitle("卸载扩展")
-                        .setMessage("确定卸载“${meta.name ?: extension.id}”吗？该扩展保存的数据也会被删除。")
+                        .setMessage("确定从整个浏览器卸载“${meta.name ?: extension.id}”吗？所有账号的标签页都会失去该扩展；该扩展保存的数据也会被删除。")
                         .setPositiveButton("卸载") { _, _ ->
                             controller.uninstall(extension).accept(
                                 GeckoResult.Consumer<Void> { refreshExtensions() },
