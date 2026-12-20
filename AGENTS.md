@@ -85,6 +85,13 @@
 - 不做指纹伪造和代理。
 
 
+## WebExtensions 全局作用域约束
+
+- 应用进程只创建一个 `GeckoRuntime`；`BrowserExtensions.controller(context)` 是全浏览器唯一的 `WebExtensionController` 入口。禁止按账号 / `contextId` 创建独立扩展管理器。
+- 扩展安装、启用、停用、更新、卸载均为 Runtime 级操作；所有账号的 GeckoSession 共用已安装扩展。`BrowserActivity.loadInstalledExtensions()` 为现有会话注册 Action / Tab delegate，`newSession()` 为新会话注册 Action delegate。
+- 账号隔离继续由 `GeckoSessionSettings.Builder.contextId(tab.envId)` 实现，隔离网页 Cookie 和站点存储。扩展自身的数据不应描述为账号隔离；当前不提供按账号分区扩展 `storage.local` 的机制。不得通过复制安装扩展来模拟隔离。
+- 扩展管理页必须明确显示“全浏览器共用”；停用或卸载提示必须说明会影响所有账号。
+
 ## WebExtensions 第二阶段
 
 - `BrowserActivity.kt` 负责扩展 Action：从 `WebExtensionController.list()` 读取已安装扩展，为运行中的 GeckoSession 注册 `WebExtension.ActionDelegate`；浏览器动作 / 页面动作通过回调更新工具栏，不轮询、不定时刷新。
