@@ -225,6 +225,45 @@
     document.addEventListener("visibilitychange", () => reportMedia("收到visibilitychange"), { once: true });
   }
 
+  // 诊断：直播聊天面板的位置问题——记下播放器外层、同级节点的定位方式和位置（只在用户点展开聊天时跑一次）
+  function layoutBrief(el) {
+    if (!el || !el.tagName) return "?";
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return nodeBrief(el) + "{" + cs.position + " top=" + Math.round(r.top + window.scrollY) +
+      " h=" + Math.round(r.height) + " disp=" + cs.display + "}";
+  }
+
+  function dumpLayout(label, player) {
+    try {
+      const parent = player.parentElement;
+      diag(label + "：窗口 " + window.innerWidth + "x" + window.innerHeight + " scrollY=" + Math.round(window.scrollY) +
+        " | 播放器外层 " + layoutBrief(player) + " | 父节点 " + nodeBrief(parent));
+      const kids = [];
+      for (const el of parent.children) {
+        kids.push(layoutBrief(el));
+        if (kids.length >= 14) break;
+      }
+      diag(label + "：父节点子节点 " + kids.join(" ; "));
+      let n = player.nextElementSibling;
+      for (let i = 0; n && i < 3; i++, n = n.nextElementSibling) {
+        const inner = [];
+        for (const el of n.children) {
+          inner.push(layoutBrief(el));
+          if (inner.length >= 6) break;
+        }
+        diag(label + "：后续同级 " + layoutBrief(n) + " 的子节点 " + (inner.join(" ; ") || "无"));
+      }
+      const pr = player.getBoundingClientRect();
+      const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.min(window.innerHeight - 2, Math.round(pr.bottom + 2)));
+      const chain = [];
+      for (let el = at, i = 0; el && i < 8; el = el.parentElement, i++) chain.push(layoutBrief(el));
+      diag(label + "：播放器下沿处元素链 " + chain.join(" < "));
+    } catch (e) {
+      diag(label + "：布局诊断出错 " + e);
+    }
+  }
+
   function toggleYoutubeChat(message) {
     const videoId = typeof message.videoId === "string" ? message.videoId : "";
     const expanded = message.expanded === true;
@@ -254,6 +293,7 @@
       return;
     }
 
+    dumpLayout("展开前", player);
     const panel = document.createElement("section");
     panel.id = panelId;
     panel.setAttribute("aria-label", "直播实时聊天");
@@ -299,6 +339,7 @@
     panel.append(heading, frame);
     const insertionPoint = player.closest("#player-container-outer, #player-container, #player-container-id") || player;
     insertionPoint.insertAdjacentElement("afterend", panel);
+    diag("展开后：面板 " + layoutBrief(panel) + " | 插入点 " + layoutBrief(insertionPoint));
     port.postMessage({ type: "youtubeChatResult", success: true, expanded: true });
   }
 
