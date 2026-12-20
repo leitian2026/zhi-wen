@@ -103,7 +103,7 @@ class ExtensionsActivity : Activity() {
         storeSearch = EditText(this).apply {
             hint = "⌕  搜索扩展"
             textSize = 14f
-            singleLine = true
+            setSingleLine(true)
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setTextColor(INK)
             setHintTextColor(MUTED)
@@ -116,7 +116,7 @@ class ExtensionsActivity : Activity() {
                 } else false
             }
         }
-        searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
+        searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(this@ExtensionsActivity, 48), 1f))
         searchRow.addView(text("搜索", 14f, BLUE, true).apply {
             gravity = Gravity.CENTER
             setPadding(Ui.dp(context, 14), 0, 0, 0)
