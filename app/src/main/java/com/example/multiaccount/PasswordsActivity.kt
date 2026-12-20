@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.app.KeyguardManager
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.text.Editable
@@ -20,6 +22,10 @@ class PasswordsActivity : Activity() {
     private lateinit var accountId: String
     private lateinit var rows: LinearLayout
     private lateinit var searchInput: EditText
+    private var unlocked = false
+    private var authInProgress = false
+    private var copiedClipLabel: String? = null
+    private var copiedClipManager: ClipboardManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,21 +86,91 @@ class PasswordsActivity : Activity() {
 
         setContentView(root)
         Ui.lightSystemBarIcons(window)
-        refresh()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::rows.isInitialized) refresh()
+        if (!unlocked && !authInProgress) requestDeviceAuthentication()
+        if (unlocked && ::rows.isInitialized) refresh()
+    }
+
+    override fun onPause() {
+        if (!authInProgress) {
+            unlocked = false
+            if (::rows.isInitialized) rows.removeAllViews()
+        }
+        clearCopiedPassword()
+        super.onPause()
+    }
+
+    private fun requestDeviceAuthentication() {
+        val keyguard = getSystemService(KEYGUARD_SERVICE) as KeyguardManager
+        if (!keyguard.isDeviceSecure) {
+            AlertDialog.Builder(this)
+                .setTitle("需要设备锁屏")
+                .setMessage("查看和复制已保存的密码前，请先在 Android 系统设置中设置 PIN、图案或密码。")
+                .setPositiveButton("知道了") { _, _ -> finish() }
+                .setOnCancelListener { finish() }
+                .show()
+            return
+        }
+        val intent = keyguard.createConfirmDeviceCredentialIntent("验证身份", "验证后才能查看和管理已保存的密码")
+        if (intent == null) {
+            Toast.makeText(this, "无法启动设备身份验证", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        authInProgress = true
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQUEST_DEVICE_AUTH)
+    }
+
+    @Deprecated("Deprecated in Android API; retained for minSdk 26 compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_DEVICE_AUTH) return
+        authInProgress = false
+        if (resultCode == RESULT_OK) {
+            unlocked = true
+            refresh()
+        } else {
+            finish()
+        }
+    }
+
+    private fun clearCopiedPassword() {
+        val label = copiedClipLabel ?: return
+        try {
+            if (copiedClipManager?.primaryClipDescription?.label?.toString() == label) {
+                copiedClipManager?.setPrimaryClip(ClipData.newPlainText("已清理", ""))
+            }
+        } catch (_: Exception) {}
+        copiedClipLabel = null
+        copiedClipManager = null
     }
 
     private fun refresh() {
+        if (!unlocked) return
         rows.removeAllViews()
         val query = if (::searchInput.isInitialized) searchInput.text.toString().trim() else ""
         val data = PasswordVault.list(this, accountId).filter {
             query.isBlank() ||
                 it.origin.contains(query, ignoreCase = true) ||
                 it.username.contains(query, ignoreCase = true)
+        }
+
+        if (data.isNotEmpty()) {
+            val passwords = data.map { it.password }
+            val weakCount = data.count { isWeakPassword(it.password) }
+            val duplicateCount = passwords.size - passwords.toSet().size
+            val audit = if (weakCount == 0 && duplicateCount == 0) {
+                "安全检查：未发现明显的弱密码或重复密码"
+            } else {
+                "安全检查：$weakCount 条弱密码，$duplicateCount 条重复密码。建议修改为不同的强密码。"
+            }
+            rows.addView(text(audit, 13f, if (weakCount == 0 && duplicateCount == 0) Color.rgb(45, 125, 75) else Color.rgb(180, 90, 35)).apply {
+                setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
+            })
         }
 
         if (data.isEmpty()) {
@@ -163,12 +239,20 @@ class PasswordsActivity : Activity() {
     }
 
     private fun copy(label: String, value: String, message: String) {
+        if (!unlocked) return
+        clearCopiedPassword()
         val manager = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        manager.setPrimaryClip(ClipData.newPlainText(label, value))
+        val clipLabel = "zhiwen-password-" + System.currentTimeMillis()
+        manager.setPrimaryClip(ClipData.newPlainText(clipLabel, value))
+        if (label == "password") {
+            copiedClipLabel = clipLabel
+            copiedClipManager = manager
+        }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     private fun edit(item: SavedLogin?) {
+        if (!unlocked) return
         val site = EditText(this).apply {
             hint = "网站地址，例如 https://example.com"
             setSingleLine()
@@ -215,6 +299,7 @@ class PasswordsActivity : Activity() {
     }
 
     private fun confirmDelete(item: SavedLogin) {
+        if (!unlocked) return
         AlertDialog.Builder(this)
             .setTitle("删除密码")
             .setMessage("删除 " + item.origin + " 的登录信息？")
@@ -240,7 +325,19 @@ class PasswordsActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
+    private fun isWeakPassword(password: String): Boolean {
+        if (password.length < 10) return true
+        val classes = listOf(
+            password.any { it.isLowerCase() },
+            password.any { it.isUpperCase() },
+            password.any { it.isDigit() },
+            password.any { !it.isLetterOrDigit() }
+        ).count { it }
+        return classes < 3 || password.all { it == password.firstOrNull() }
+    }
+
     companion object {
+        private const val REQUEST_DEVICE_AUTH = 8107
         const val EXTRA_ACCOUNT_ID = "password_account_id"
     }
 }
