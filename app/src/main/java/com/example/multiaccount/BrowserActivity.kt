@@ -407,7 +407,7 @@ class BrowserActivity : Activity() {
         Ui.darkSystemBarIcons(window)
 
         envs = envStore.load().associateBy { it.id }
-        extensionController = Gecko.runtime(this).webExtensionController
+        extensionController = BrowserExtensions.controller(this)
         loadInstalledExtensions()
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
         val first = restoreTabs()
