@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
@@ -388,6 +389,7 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun buildStorePanel() = LinearLayout(this).apply {
+        storePanel = this
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
         setPadding(Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
