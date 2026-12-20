@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.security.SecureRandom
 
 /** 当前浏览器账号的密码管理页。 */
 class PasswordsActivity : Activity() {
@@ -269,13 +270,43 @@ class PasswordsActivity : Activity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setText(item?.password ?: "")
         }
+        val strength = text("", 12f, Color.GRAY).apply {
+            setPadding(Ui.dp(context, 2), Ui.dp(context, 4), 0, Ui.dp(context, 4))
+        }
+        fun updateStrength() {
+            val value = pass.text.toString()
+            val score = passwordStrength(value)
+            strength.text = if (value.isEmpty()) "密码强度：未填写" else "密码强度：" + listOf("弱", "一般", "强", "很强")[score]
+            strength.setTextColor(when (score) {
+                0 -> Color.rgb(190, 65, 55)
+                1 -> Color.rgb(190, 125, 35)
+                2 -> Color.rgb(55, 125, 75)
+                else -> Color.rgb(35, 105, 190)
+            })
+        }
+        val passRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(pass, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
+            addView(actionText("生成") {
+                pass.setText(generatePassword())
+                pass.setSelection(pass.text.length)
+            })
+        }
+        pass.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateStrength()
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 20), Ui.dp(context, 8), Ui.dp(context, 20), 0)
             addView(site)
             addView(user)
-            addView(pass)
+            addView(passRow)
+            addView(strength)
         }
+        updateStrength()
         AlertDialog.Builder(this)
             .setTitle(if (item == null) "添加密码" else "编辑密码")
             .setView(box)
@@ -324,6 +355,44 @@ class PasswordsActivity : Activity() {
             if (bold) typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER_VERTICAL
         }
+
+    private fun generatePassword(length: Int = 20): String {
+        val lower = "abcdefghijkmnopqrstuvwxyz"
+        val upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+        val digits = "23456789"
+        val symbols = "!@#%+=_-"
+        val all = lower + upper + digits + symbols
+        val random = SecureRandom()
+        val chars = ArrayList<Char>(length)
+        chars.add(lower[random.nextInt(lower.length)])
+        chars.add(upper[random.nextInt(upper.length)])
+        chars.add(digits[random.nextInt(digits.length)])
+        chars.add(symbols[random.nextInt(symbols.length)])
+        while (chars.size < length) chars.add(all[random.nextInt(all.length)])
+        for (i in chars.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = chars[i]
+            chars[i] = chars[j]
+            chars[j] = tmp
+        }
+        return chars.joinToString("")
+    }
+
+    private fun passwordStrength(password: String): Int {
+        if (password.isEmpty()) return 0
+        val classes = listOf(
+            password.any { it.isLowerCase() },
+            password.any { it.isUpperCase() },
+            password.any { it.isDigit() },
+            password.any { !it.isLetterOrDigit() }
+        ).count { it }
+        return when {
+            password.length < 8 || classes < 2 -> 0
+            password.length < 12 || classes < 3 -> 1
+            password.length >= 16 && classes >= 4 -> 3
+            else -> 2
+        }
+    }
 
     private fun isWeakPassword(password: String): Boolean {
         if (password.length < 10) return true
