@@ -12,6 +12,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.util.LruCache
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
@@ -1559,8 +1560,30 @@ class BrowserActivity : Activity() {
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
-            progressTintList = ColorStateList.valueOf(BLUE)
-            progressBackgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            // 细轨道 + 圆角进度线：不再使用系统默认的粗实心横条。
+            progressDrawable = LayerDrawable(arrayOf(
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(Color.rgb(224, 231, 239))
+                    cornerRadius = dp(2).toFloat()
+                },
+                ClipDrawable(
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        setColor(BLUE)
+                        cornerRadius = dp(2).toFloat()
+                    },
+                    Gravity.START,
+                    ClipDrawable.HORIZONTAL
+                )
+            )).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+                setLayerHeight(0, dp(1))
+                setLayerGravity(0, Gravity.CENTER_VERTICAL)
+                setLayerHeight(1, dp(2))
+                setLayerGravity(1, Gravity.CENTER_VERTICAL)
+            }
         }
 
         // 中间：网页 / 起始页 / 没有标签时的提示
