@@ -1430,13 +1430,11 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab) {
         val blank = tab.url == null
-        // 没有网址，或者第一个网页还没画出来：显示起始页。有网址时 GeckoView 保持可见（盖在起始页下面），这样才能画出第一帧。
-        val cover = blank || !tab.painted
-        if (cover) {
-            startPage.animate().cancel()
-            startPage.alpha = 1f
-        }
-        startPage.visibility = if (cover) View.VISIBLE else View.GONE
+        // 只有没有网址时显示起始页。开始导航后立即露出 GeckoView 的白色页面底色，
+        // 不再用起始页遮住网页直到 FCP；GeckoView 后续绘制到达时会自然呈现内容。
+        startPage.animate().cancel()
+        startPage.alpha = 1f
+        startPage.visibility = if (blank) View.VISIBLE else View.GONE
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             val text = tab.url ?: ""
@@ -1502,11 +1500,7 @@ class BrowserActivity : Activity() {
         if (tab.painted) return
         tab.painted = true
         if (tab !== current || startPage.visibility != View.VISIBLE) return
-        // 起始页淡出，露出下面的网页
-        startPage.animate().alpha(0f).setDuration(160).withEndAction {
-            startPage.alpha = 1f
-            if (current === tab && tab.painted && tab.url != null) startPage.visibility = View.GONE
-        }.start()
+        // 起始页已在导航开始时撤下；这里只记录首绘状态，不再延迟网页显示或叠加淡出动画。
     }
 
     private fun updateTabCount() {
@@ -1570,7 +1564,10 @@ class BrowserActivity : Activity() {
 
         // 中间：网页 / 起始页 / 没有标签时的提示
         pageFrame = FrameLayout(this).apply { isFocusableInTouchMode = true }
-        geckoView = GeckoView(this)
+        geckoView = GeckoView(this).apply {
+            // 导航开始到网页首批内容绘制之间，先显示空白页面底色，避免起始页遮挡或黑底闪烁。
+            setBackgroundColor(Color.WHITE)
+        }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
         startPage = buildStartPage()
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
