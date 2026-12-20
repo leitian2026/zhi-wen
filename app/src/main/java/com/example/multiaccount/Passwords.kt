@@ -100,6 +100,38 @@ object PasswordVault {
         val helper=Helper(context.applicationContext)
         try{helper.writableDatabase.delete("logins","account_id=?",arrayOf(accountId))}finally{helper.close()}
     }
+    /** 导入恢复：先清空旧密码，再按原账号 ID 写入新设备 Keystore 加密后的记录。 */
+    fun replaceAll(context:Context, entries:List<SavedLogin>) {
+        val helper=Helper(context.applicationContext)
+        val db=helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("logins",null,null)
+            val now=System.currentTimeMillis()
+            for (x in entries) {
+                if (x.accountId.isBlank() || x.username.isBlank() || x.password.isEmpty()) continue
+                val normalized=origin(x.origin) ?: continue
+                val values=ContentValues().apply {
+                    put("id",UUID.randomUUID().toString())
+                    put("account_id",x.accountId)
+                    put("origin",normalized)
+                    put("form_action_origin",x.formActionOrigin)
+                    put("http_realm",x.httpRealm)
+                    put("username",x.username)
+                    put("password",encrypt(x.password))
+                    put("guid",x.guid.ifBlank { UUID.randomUUID().toString() })
+                    put("created_at",now)
+                    put("updated_at",now)
+                }
+                db.insertOrThrow("logins",null,values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+            helper.close()
+        }
+    }
+
     private fun toGecko(x:SavedLogin)=Autocomplete.LoginEntry.Builder().guid(x.guid).origin(x.origin).formActionOrigin(x.formActionOrigin).httpRealm(x.httpRealm).username(x.username).password(x.password).build()
     val storageDelegate=object:Autocomplete.StorageDelegate{
         override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
