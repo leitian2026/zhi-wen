@@ -37,6 +37,8 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var thumb: Bitmap? = null
     /** 这个标签用桌面版网站（桌面 UA + 桌面视口）。会话重建时照此创建；随标签列表保存。 */
     var desktop = false
+    /** 锁定标签：禁止通过标签条、切换页或网页 window.close() 关闭；随标签状态保存。 */
+    var pinned = false
     /** 这个标签里画出过网页内容（onFirstContentfulPaint 来过）。网页新开的标签只触发了下载、从没画过内容时，是“空白页”。不保存。 */
     var hadContent = false
 }
@@ -62,6 +64,7 @@ class TabStore(context: Context) {
                 val tab = Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null })
                 tab.title = o.optString("title", "").ifEmpty { null }
                 tab.desktop = o.optBoolean("desktop", false)
+                tab.pinned = o.optBoolean("pinned", false)
                 list.add(tab)
             }
             Saved(list, root.optString("current", "").ifEmpty { null })
@@ -79,6 +82,7 @@ class TabStore(context: Context) {
             o.put("url", t.url?.takeUnless { it.startsWith("about:") } ?: "")
             o.put("title", t.title ?: "")
             o.put("desktop", t.desktop)
+            o.put("pinned", t.pinned)
             arr.put(o)
         }
         val root = JSONObject()
