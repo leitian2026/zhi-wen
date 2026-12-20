@@ -85,7 +85,7 @@ class SettingsActivity : Activity() {
         diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow(
             "诊断模式",
-            "开启后：菜单里出现“复制诊断日志”，网页控制台信息写入系统日志，点扩展按钮时显示阶段提示。关闭时没有任何额外工作。",
+            "开启后：可导出诊断日志，记录网页 DNS、TCP、TLS、服务器响应、下载和 DOM 加载阶段耗时；网页控制台信息也写入系统日志。关闭时不采集这些诊断信息。",
             diagValue
         ) { chooseDiagnostics() })
         content.addView(sectionTitle("数据管理"))
@@ -121,8 +121,11 @@ class SettingsActivity : Activity() {
         ))
         content.addView(sectionTitle("关于"))
         content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
+        val appVersion = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "未知"
+        } catch (_: Exception) { "未知" }
         content.addView(TextView(this).apply {
-            text = "版本 0.6.0"
+            text = "版本 $appVersion"
             textSize = 12f
             setTextColor(Color.rgb(135, 145, 157))
             setPadding(Ui.dp(context, 4), Ui.dp(context, 10), 0, 0)
