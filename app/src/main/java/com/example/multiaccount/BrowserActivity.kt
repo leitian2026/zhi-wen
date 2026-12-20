@@ -191,6 +191,8 @@ class BrowserActivity : Activity() {
     private val extensionSessionActions = HashMap<GeckoSession, HashMap<String, ExtensionActions>>()
     private val extensionIconCache = LruCache<Image, Bitmap>(24)
     private val extensionActionAnchors = HashMap<String, View>()
+    /** 按扩展 ID + Action 类型复用按钮，避免页面加载期间 Action 回调触发整排重建而闪烁。 */
+    private val extensionActionViews = LinkedHashMap<String, FrameLayout>()
     private var extensionPopup: PopupWindow? = null
     private var extensionPopupSession: GeckoSession? = null
     private var extensionPopupId: String? = null
@@ -1306,12 +1308,16 @@ class BrowserActivity : Activity() {
         extensionActionBar = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             visibility = View.GONE
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
         }
         extensionActionRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(2), 0, dp(2), 0)
+            clipChildren = false
+            clipToPadding = false
         }
         extensionActionBar.addView(extensionActionRow, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
@@ -2059,18 +2065,43 @@ class BrowserActivity : Activity() {
 
     private fun renderExtensionActions() {
         if (!::extensionActionRow.isInitialized) return
-        extensionActionRow.removeAllViews()
-        extensionActionAnchors.clear()
         val session = current?.session
+        val desired = LinkedHashMap<String, Triple<WebExtension, WebExtension.Action, Boolean>>()
         for (extension in installedExtensions.values.sortedBy { it.metaData.name ?: it.id }) {
             val defaults = extensionDefaults[extension.id] ?: ExtensionActions()
             val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
             val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
             val pageAction = resolveExtensionAction(override?.page, defaults.page)
-            if (browserAction?.enabled == true) addExtensionActionButton(extension, browserAction, true)
-            if (pageAction?.enabled == true) addExtensionActionButton(extension, pageAction, false)
+            if (browserAction?.enabled == true) desired["${extension.id}:browser"] = Triple(extension, browserAction, true)
+            if (pageAction?.enabled == true) desired["${extension.id}:page"] = Triple(extension, pageAction, false)
         }
-        extensionActionBar.visibility = if (extensionActionRow.childCount == 0) View.GONE else View.VISIBLE
+
+        // 只移除已消失的 Action；仍存在的按钮和图标视图原位复用，加载进度回调不会造成闪烁。
+        val obsolete = extensionActionViews.keys.filter { it !in desired.keys }
+        for (key in obsolete) {
+            extensionActionViews.remove(key)?.let { extensionActionRow.removeView(it) }
+        }
+        extensionActionAnchors.clear()
+        var index = 0
+        for ((key, item) in desired) {
+            val button = extensionActionViews.getOrPut(key) {
+                FrameLayout(this).also {
+                    it.clipChildren = false
+                    it.clipToPadding = false
+                    extensionActionRow.addView(it, LinearLayout.LayoutParams(dp(40), dp(40)))
+                }
+            }
+            val (extension, action, browserAction) = item
+            updateExtensionActionButton(button, extension, action)
+            val currentIndex = extensionActionRow.indexOfChild(button)
+            if (currentIndex != index) {
+                extensionActionRow.removeView(button)
+                extensionActionRow.addView(button, index)
+            }
+            if (browserAction) extensionActionAnchors[extension.id] = button
+            index++
+        }
+        extensionActionBar.visibility = if (desired.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun resolveExtensionAction(override: WebExtension.Action?, defaultAction: WebExtension.Action?): WebExtension.Action? = when {
@@ -2079,28 +2110,39 @@ class BrowserActivity : Activity() {
         else -> defaultAction
     }
 
-    private fun addExtensionActionButton(
+    private fun updateExtensionActionButton(
+        button: FrameLayout,
         extension: WebExtension,
-        action: WebExtension.Action,
-        browserAction: Boolean
+        action: WebExtension.Action
     ) {
         val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
-        val button = FrameLayout(this).apply {
-            contentDescription = title
-            background = ripple(20)
-            setOnClickListener {
-                extensionPopupAnchor = this
-                action.click()
-            }
+        button.contentDescription = title
+        // 与地址栏工具栏使用相同的白色底，不再给扩展栏单独铺一块不同颜色。
+        button.setBackgroundColor(Color.TRANSPARENT)
+        button.background = ripple(20)
+        button.setOnClickListener {
+            extensionPopupAnchor = button
+            action.click()
         }
-        val iconView = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_INSIDE }
-        button.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
+
         val icon = action.icon ?: extension.metaData.icon
+        var iconView = button.findViewWithTag<ImageView>("extension-icon")
+        if (iconView == null) {
+            iconView = ImageView(this).apply {
+                tag = "extension-icon"
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                isDuplicateParentStateEnabled = true
+            }
+            button.addView(iconView, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        }
         val cached = extensionIconCache.get(icon)
-        if (cached != null) iconView.setImageBitmap(cached) else {
-            icon.getBitmap(dp(24)).accept(
+        if (cached != null) {
+            iconView.setImageBitmap(cached)
+        } else {
+            iconView.setImageDrawable(null)
+            icon.getBitmap(dp(30)).accept(
                 GeckoResult.Consumer<Bitmap> { bitmap ->
-                    if (!isDestroyed && button.parent != null) {
+                    if (!isDestroyed && iconView.parent === button && iconView.getTag(R.id.extension_icon_key) == icon) {
                         extensionIconCache.put(icon, bitmap)
                         iconView.setImageBitmap(bitmap)
                     }
@@ -2108,21 +2150,32 @@ class BrowserActivity : Activity() {
                 GeckoResult.Consumer<Throwable?> { }
             )
         }
+        iconView.setTag(R.id.extension_icon_key, icon)
+
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
-        if (badgeText != null) {
-            val badge = TextView(this).apply {
-                text = badgeText.take(4)
-                textSize = 9f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(action.badgeTextColor ?: Color.WHITE)
-                gravity = Gravity.CENTER
-                setPadding(dp(3), 0, dp(3), 0)
-                background = rounded(action.badgeBackgroundColor ?: BLUE, 8)
+        var badge = button.findViewWithTag<TextView>("extension-badge")
+        if (badgeText == null) {
+            badge?.visibility = View.GONE
+        } else {
+            if (badge == null) {
+                badge = TextView(this).apply {
+                    tag = "extension-badge"
+                    textSize = 11f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    minWidth = dp(19)
+                    setPadding(dp(4), 0, dp(4), 0)
+                    elevation = dp(2).toFloat()
+                }
+                button.addView(badge, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(19), Gravity.TOP or Gravity.END
+                ).apply { rightMargin = dp(1); topMargin = dp(1) })
             }
-            button.addView(badge, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.END or Gravity.TOP))
+            badge.text = badgeText.take(4)
+            badge.setTextColor(action.badgeTextColor ?: Color.WHITE)
+            badge.background = rounded(action.badgeBackgroundColor ?: BLUE, 10)
+            badge.visibility = View.VISIBLE
         }
-        extensionActionRow.addView(button, LinearLayout.LayoutParams(dp(40), dp(40)))
-        if (browserAction) extensionActionAnchors[extension.id] = button
     }
 
     private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {
