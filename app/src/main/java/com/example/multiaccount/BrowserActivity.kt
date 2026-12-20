@@ -646,7 +646,10 @@ class BrowserActivity : Activity() {
     private fun sessionOpened(tab: Tab, session: GeckoSession) {
         if (!tab.awaitingOpen) return
         tab.awaitingOpen = false
-        if (tab === current && tab.session === session) attach(session)
+        if (tab === current && tab.session === session) {
+            attach(session)
+            extensionController.setTabActive(session, true)
+        }
     }
 
     /** 在后台打开链接：只加一个标签，不切换过去、不创建会话（点到它时才加载）。 */
