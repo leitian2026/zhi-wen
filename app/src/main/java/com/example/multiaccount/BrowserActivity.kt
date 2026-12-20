@@ -1732,7 +1732,7 @@ class BrowserActivity : Activity() {
     private fun buildUrlActionsBar(): View {
         urlActionsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
             setPadding(dp(12), dp(2), dp(12), dp(6))
             setBackgroundColor(Color.WHITE)
             visibility = View.GONE
@@ -3095,8 +3095,6 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_REFRESH, if (loading) "停止加载" else "刷新", if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, INK))
         }
         if (tab != null && tab.url != null) {
-            val saved = bookmarks.any { it.url == tab.url }
-            cells.add(MenuCell(MENU_BOOKMARK, if (saved) "移除书签" else "添加书签", if (saved) Icon.Kind.STAR_FILLED else Icon.Kind.STAR, INK))
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
@@ -3192,7 +3190,6 @@ class BrowserActivity : Activity() {
                 if (chatUrl != null) openTab(tab.envId, chatUrl)
             }
             MENU_YOUTUBE_CHAT_INLINE -> current?.let { toggleYoutubeLiveChatBelow(it) }
-            MENU_BOOKMARK -> toggleBookmark()
             MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
             MENU_HISTORY -> showList(LIST_HISTORY)
             MENU_DOWNLOADS -> downloadsPage.show()
@@ -4597,7 +4594,6 @@ class BrowserActivity : Activity() {
         private const val MENU_SETTINGS = 2
         private const val MENU_DESKTOP = 3
         private const val MENU_FIND = 4
-        private const val MENU_BOOKMARK = 5
         private const val MENU_BOOKMARKS = 6
         private const val MENU_HISTORY = 7
         private const val MENU_DOWNLOADS = 8
