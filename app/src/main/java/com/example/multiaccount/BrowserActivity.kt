@@ -2057,8 +2057,8 @@ class BrowserActivity : Activity() {
             val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
             val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
             val pageAction = resolveExtensionAction(override?.page, defaults.page)
-            if (browserAction?.enabled == true) addExtensionActionButton(extension, browserAction)
-            if (pageAction?.enabled == true) addExtensionActionButton(extension, pageAction)
+            if (browserAction?.enabled == true) addExtensionActionButton(extension, browserAction, true)
+            if (pageAction?.enabled == true) addExtensionActionButton(extension, pageAction, false)
         }
         extensionActionBar.visibility = if (extensionActionRow.childCount == 0) View.GONE else View.VISIBLE
     }
@@ -2069,7 +2069,11 @@ class BrowserActivity : Activity() {
         else -> defaultAction
     }
 
-    private fun addExtensionActionButton(extension: WebExtension, action: WebExtension.Action) {
+    private fun addExtensionActionButton(
+        extension: WebExtension,
+        action: WebExtension.Action,
+        browserAction: Boolean
+    ) {
         val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
         val button = FrameLayout(this).apply {
             contentDescription = title
@@ -2105,7 +2109,7 @@ class BrowserActivity : Activity() {
             button.addView(badge, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.END or Gravity.TOP))
         }
         extensionActionRow.addView(button, LinearLayout.LayoutParams(dp(44), dp(44)))
-        extensionActionAnchors[extension.id] = button
+        if (browserAction) extensionActionAnchors[extension.id] = button
     }
 
     private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {

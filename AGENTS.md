@@ -83,3 +83,12 @@
 - 选中文字的选项条：`SelectionBar.kt`，实现 `GeckoSession.SelectionActionDelegate`，`newSession` 里给每个会话设上。原因：不设的话 GeckoView 会用 `BasicSelectionActionDelegate`（系统浮动工具栏 ActionMode），在用户的设备上长按网页文字没有任何选项。选项条是 `pageFrame` 里一层普通视图（默认隐藏），按钮：复制、剪切、粘贴、全选（按 `Selection.isActionAvailable` 决定显示哪些），搜索 / 分享（选中的文字非空且不是密码框时显示；搜索 = 用默认搜索引擎在当前账号下新开标签，分享 = 系统分享）。`onShowActionRequest` 显示并用 `Selection.screenRect`（选区的屏幕坐标，可空，空时退回最近一次按下的位置）定位在选区上方，放不下放下方；`onHideAction` 任何原因都隐藏（Gecko 之后会再来一次 show）；切换 / 摘下会话（`attach` / `discardSession`）时也隐藏。复制后和系统一样取消选中（`ACTION_COLLAPSE_TO_END` → `ACTION_UNSELECT` → `ACTION_HIDE` 取第一个可用的）。API（`Selection.text` / `flags` / `screenRect` / `isActionAvailable` / `execute`、`ACTION_*`、`FLAG_IS_PASSWORD`、`onShowActionRequest` / `onHideAction`）对照 mozilla-central 主干源码核对（不是 162 的）；触发只来自 GeckoView 回调，没有后台工作。没法编译验证的是实机效果：选项条的位置和 GeckoView 选择手柄会不会互相挡住，要实机看。
 - 被回收的后台标签重新加载时，页面内的滚动位置、表单输入和该标签的后退历史会丢失（登录状态不丢）。
 - 不做指纹伪造和代理。
+
+
+## WebExtensions 第二阶段
+
+- `BrowserActivity.kt` 负责扩展 Action：从 `WebExtensionController.list()` 读取已安装扩展，为运行中的 GeckoSession 注册 `WebExtension.ActionDelegate`；浏览器动作 / 页面动作通过回调更新工具栏，不轮询、不定时刷新。
+- 扩展动作图标使用 GeckoView `Image.getBitmap()` 按需解码，并使用有限容量内存缓存；页面动作仅在 GeckoView 报告启用时显示。
+- 扩展弹出窗口由 `onTogglePopup` / `onOpenPopup` 回调创建独立 GeckoSession，并在可关闭的 PopupWindow 中承载；关闭时释放视图和会话。
+- `WebExtension.TabDelegate` 负责扩展新标签与 `runtime.openOptionsPage`；扩展设置页由 `ExtensionOptionsActivity.kt` 显示。
+- 扩展自身后台脚本的耗电由扩展决定；浏览器不增加常驻服务、定时器或轮询。
