@@ -154,6 +154,17 @@ class PasswordsActivity : Activity() {
         if (!unlocked) return
         rows.removeAllViews()
         val query = if (::searchInput.isInitialized) searchInput.text.toString().trim() else ""
+        val unreadableCount = PasswordVault.unreadableCount(this, accountId)
+        if (unreadableCount > 0) {
+            rows.addView(text(
+                "密码库异常：有 $unreadableCount 条记录无法解密，已暂时隐藏。请勿清除应用数据或卸载应用；如果有此前的加密备份，请保留并通过备份恢复。当前备份也会因这些记录而被阻止，避免生成不完整文件。",
+                13f,
+                Color.rgb(175, 55, 45)
+            ).apply {
+                setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
+                setBackgroundColor(Color.rgb(255, 238, 235))
+            })
+        }
         val data = PasswordVault.list(this, accountId).filter {
             query.isBlank() ||
                 it.origin.contains(query, ignoreCase = true) ||
