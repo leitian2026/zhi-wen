@@ -103,9 +103,9 @@ class BrowserActivity : Activity() {
     private lateinit var chip: TextView
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
-    private lateinit var progressBar: ProgressBar
+    private lateinit var progressBar: View
     /** 进度条已经排好延迟淡入、还没显示出来。 */
-    private var progressPending = false
+    private var progressStage = 0 // 0=隐藏，1=连接中浅色，2=加载中实色
     /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
     private lateinit var menuAnchor: View
     /** 最近一次手指按下的屏幕坐标（只在 ACTION_DOWN 时记两个数），长按菜单用它定位。 */
@@ -415,7 +415,7 @@ class BrowserActivity : Activity() {
             tab.progress = PROGRESS_MIN
             if (tab === current) {
                 updateRefreshButton(tab)
-                showProgress(PROGRESS_MIN)
+                showLoadingProgress()
             }
         }
 
@@ -427,10 +427,10 @@ class BrowserActivity : Activity() {
             if (progress > 0 && diagProgressLogged.add(tab.id)) diagLoadEvent(tab, "首次收到页面进度")
             if (tab.progress < 10 && progress >= 10) diagLoadEvent(tab, "页面进度达到 10%")
             if (tab.progress < 50 && progress >= 50) diagLoadEvent(tab, "页面进度达到 50%")
-            // 进度只往前走，并且用动画平滑推进
+            // 不逐帧推进视觉进度；到达一半时只确认进入实色加载状态。
             val p = maxOf(progress, tab.progress)
             tab.progress = p
-            if (tab === current) progressBar.setProgress(p, true)
+            if (tab === current && progress >= 50 && progressStage != 2) showLoadingProgress()
         }
 
         override fun onPageStop(session: GeckoSession, success: Boolean) {
@@ -1368,57 +1368,52 @@ class BrowserActivity : Activity() {
         setForwardEnabled(tab.canGoForward)
         if (tab.loading) {
             cancelProgressAnim()
+            progressBar.animate().cancel()
+            progressBar.setBackgroundColor(if (tab.started) BLUE else PROGRESS_CONNECTING)
             progressBar.alpha = 1f
-            progressBar.progress = tab.progress
             progressBar.visibility = View.VISIBLE
+            progressStage = if (tab.started) 2 else 1
         } else {
             hideProgress()
         }
     }
 
-    // ───────────────────────── 进度条 / 过渡动画（都是一次性的属性动画，播完就结束） ─────────────────────────
+    // ───────────────────────── 三状态细线（仅事件回调更新，无连续进度动画） ─────────────────────────
 
     private fun cancelProgressAnim() {
         progressBar.animate().cancel()
-        progressPending = false
     }
 
-    /**
-     * 显示进度条并动画推进到 p。第一次不是马上出现，而是等 PROGRESS_DELAY_MS 之后才淡入：
-     * 加载在这之前就结束的话进度条一次也不会显示，快的页面上不会一闪而过。（一次性属性动画，没有定时器。）
-     */
-    private fun showProgress(p: Int) {
-        if (progressPending) {
-            // 已经排好延迟淡入，只更新进度值
-        } else if (progressBar.visibility != View.VISIBLE) {
-            cancelProgressAnim()
-            progressBar.setProgress(0, false)
-            progressBar.alpha = 0f
-            progressBar.visibility = View.VISIBLE
-            progressPending = true
-            progressBar.animate().alpha(1f).setStartDelay(PROGRESS_DELAY_MS).setDuration(120)
-                .withEndAction { progressPending = false }.start()
-        } else {
-            // 已经显示着（或正在淡出）：接着用
-            cancelProgressAnim()
-            progressBar.alpha = 1f
-        }
-        if (progressBar.progress > p) progressBar.setProgress(p, false)
-        progressBar.setProgress(p, true)
+    /** load() 发起导航：整条浅色细线立即出现，表示正在连接。 */
+    private fun showConnectingProgress() {
+        cancelProgressAnim()
+        progressBar.setBackgroundColor(PROGRESS_CONNECTING)
+        progressBar.alpha = 1f
+        progressBar.visibility = View.VISIBLE
+        progressStage = 1
     }
 
-    /** 加载结束：走到 100%，停一下再淡出，不是瞬间消失。还没显示出来就结束了的，直接收起。 */
+    /** onPageStart / 进度到一半：整条线变为实色，不做填充或逐帧推进。 */
+    private fun showLoadingProgress() {
+        if (progressStage == 2 && progressBar.visibility == View.VISIBLE) return
+        cancelProgressAnim()
+        progressBar.setBackgroundColor(BLUE)
+        progressBar.alpha = 1f
+        progressBar.visibility = View.VISIBLE
+        progressStage = 2
+    }
+
+    /** 加载结束后只做一次淡出；没有中间动画或延迟任务。 */
     private fun finishProgress() {
-        if (progressBar.visibility != View.VISIBLE) return
-        if (progressPending) {
-            hideProgress()
+        if (progressBar.visibility != View.VISIBLE) {
+            progressStage = 0
             return
         }
-        progressBar.setProgress(100, true)
-        progressBar.animate().alpha(0f).setStartDelay(200).setDuration(250).withEndAction {
+        cancelProgressAnim()
+        progressBar.animate().alpha(0f).setDuration(180).withEndAction {
             progressBar.visibility = View.GONE
             progressBar.alpha = 1f
-            progressBar.progress = 0
+            progressStage = 0
         }.start()
     }
 
@@ -1426,7 +1421,7 @@ class BrowserActivity : Activity() {
         cancelProgressAnim()
         progressBar.alpha = 1f
         progressBar.visibility = View.GONE
-        progressBar.setProgress(0, false)
+        progressStage = 0
     }
 
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
@@ -1557,22 +1552,9 @@ class BrowserActivity : Activity() {
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
+        progressBar = View(this).apply {
             visibility = View.GONE
-            // Edge 风格：不画底轨，只显示一条贴着工具栏下沿的细蓝色进度线。
-            progressDrawable = LayerDrawable(arrayOf(
-                ClipDrawable(
-                    GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        setColor(BLUE)
-                    },
-                    Gravity.START,
-                    ClipDrawable.HORIZONTAL
-                )
-            )).apply {
-                setId(0, android.R.id.progress)
-            }
+            setBackgroundColor(PROGRESS_CONNECTING)
         }
 
         // 中间：网页 / 起始页 / 没有标签时的提示
@@ -2427,10 +2409,11 @@ class BrowserActivity : Activity() {
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
         tab.loading = true
+        tab.started = false
         tab.progress = PROGRESS_MIN
         if (tab === current) {
             updateRefreshButton(tab)
-            showProgress(PROGRESS_MIN)
+            showConnectingProgress()
         }
         tab.pendingUri = uri
         diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
@@ -4640,10 +4623,8 @@ class BrowserActivity : Activity() {
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
-        /** 开始加载时进度条的起始进度，让人一眼看到“开始了”。 */
-        private const val PROGRESS_MIN = 8
-        /** 加载超过这么久才显示进度条（毫秒），更快结束的不显示。 */
-        private const val PROGRESS_DELAY_MS = 300L
+        /** 连接阶段浅色细线；开始加载后切换为 BLUE 实色。 */
+        private val PROGRESS_CONNECTING = Color.rgb(170, 195, 220)
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 
         private val BLUE = Color.rgb(35, 105, 190)
