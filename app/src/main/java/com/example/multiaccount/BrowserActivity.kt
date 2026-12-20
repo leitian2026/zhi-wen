@@ -92,6 +92,8 @@ class BrowserActivity : Activity() {
     private lateinit var geckoView: GeckoView
     private lateinit var pageFrame: FrameLayout
     private lateinit var urlInput: EditText
+    /** 地址栏获得焦点时显示的复制 / 编辑快捷操作。 */
+    private lateinit var urlActionsBar: LinearLayout
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
     private lateinit var refreshButton: ImageView
@@ -1501,6 +1503,7 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        browser.addView(buildUrlActionsBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -1614,6 +1617,7 @@ class BrowserActivity : Activity() {
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
+                urlActionsBar.visibility = if (hasFocus) View.VISIBLE else View.GONE
                 if (!hasFocus) hideSuggestions()
             }
             // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
@@ -1675,6 +1679,52 @@ class BrowserActivity : Activity() {
             tabletOnly.add(v)
         }
         return bar
+    }
+
+    /** 地址栏快捷操作：仅在地址栏获得焦点时显示，位于顶栏正下方。 */
+    private fun buildUrlActionsBar(): View {
+        urlActionsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(2), dp(12), dp(6))
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        fun action(label: String, onClick: () -> Unit): View =
+            TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(INK)
+                gravity = Gravity.CENTER
+                setPadding(dp(18), dp(7), dp(18), dp(7))
+                background = rounded(FIELD, 18)
+                isClickable = true
+                isFocusable = false
+                setOnClickListener { onClick() }
+            }
+        urlActionsBar.addView(
+            action("复制") {
+                val value = current?.url ?: urlInput.text.toString()
+                if (value.isNotBlank()) {
+                    val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("网页地址", value))
+                    Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+                }
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        )
+        urlActionsBar.addView(
+            action("编辑") {
+                urlInput.requestFocus()
+                urlInput.setSelection(0, urlInput.text.length)
+                val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT)
+            },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                leftMargin = dp(8)
+            }
+        )
+        return urlActionsBar
     }
 
     private fun buildBottomBar(): View {
