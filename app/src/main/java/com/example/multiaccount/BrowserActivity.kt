@@ -2204,7 +2204,7 @@ class BrowserActivity : Activity() {
                 val pending = pendingTranslationTab
                 pendingTranslationTab = null
                 if (pending != null && tabs.contains(pending)) selectTab(pending)
-                Toast.makeText(this, "翻译组件加载失败：\${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "翻译组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             }
         )
     }
@@ -2576,11 +2576,11 @@ class BrowserActivity : Activity() {
         for ((i, entry) in extensionMenuActions.withIndex()) {
             val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
             val name = entry.first.metaData.name ?: entry.first.id
-            popup.menu.add(0, MENU_EXT_BASE + i, 6, if (badgeText != null) "$name（$badgeText）" else name)
+            popup.menu.add(0, MENU_EXT_BASE + i, 9, if (badgeText != null) "$name（$badgeText）" else name)
         }
-        popup.menu.add(0, MENU_EXTENSIONS, 7, "扩展管理")
-        popup.menu.add(0, MENU_SETTINGS, 8, "设置")
-        if (diagOn) popup.menu.add(0, MENU_DIAG, 9, "导出诊断日志")
+        popup.menu.add(0, MENU_EXTENSIONS, 10, "扩展管理")
+        popup.menu.add(0, MENU_SETTINGS, 11, "设置")
+        if (diagOn) popup.menu.add(0, MENU_DIAG, 12, "导出诊断日志")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_REFRESH -> current?.session?.reload()
