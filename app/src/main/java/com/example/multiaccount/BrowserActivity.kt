@@ -194,6 +194,7 @@ class BrowserActivity : Activity() {
     private var extensionPopup: PopupWindow? = null
     private var extensionPopupSession: GeckoSession? = null
     private var extensionPopupId: String? = null
+    private var extensionPopupAnchor: View? = null
     private var needExtensionRefresh = false
 
     private class StripTab(val root: View, val label: TextView)
@@ -2081,7 +2082,10 @@ class BrowserActivity : Activity() {
         val button = FrameLayout(this).apply {
             contentDescription = title
             background = ripple(20)
-            setOnClickListener { action.click() }
+            setOnClickListener {
+                extensionPopupAnchor = this
+                action.click()
+            }
         }
         val iconView = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_INSIDE }
         button.addView(iconView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
@@ -2136,6 +2140,7 @@ class BrowserActivity : Activity() {
                     extensionPopup = null
                     extensionPopupSession = null
                     extensionPopupId = null
+                    extensionPopupAnchor = null
                     try { view.releaseSession() } catch (_: Exception) { }
                     try { session.close() } catch (_: Exception) { }
                 }
@@ -2151,7 +2156,9 @@ class BrowserActivity : Activity() {
         extensionPopup = popup
         extensionPopupSession = session
         extensionPopupId = extension.id
-        val anchor = extensionActionAnchors[extension.id] ?: urlInput
+        val anchor = extensionPopupAnchor?.takeIf { it.isAttachedToWindow }
+            ?: extensionActionAnchors[extension.id]
+            ?: urlInput
         try { popup.showAsDropDown(anchor) } catch (_: Exception) {
             popup.dismiss()
             Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
