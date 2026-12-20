@@ -19,6 +19,8 @@ object Gecko {
             val created = GeckoRuntime.create(context.applicationContext)
             PasswordVault.initialize(context.applicationContext)
             created.settings.setLoginAutofillEnabled(true)
+            // 忽略网站 viewport 中的 user-scalable=no，允许用户在所有网站双指缩放。
+            created.settings.setForceUserScalableEnabled(true)
             created.setAutocompleteStorageDelegate(PasswordVault.storageDelegate)
             // 诊断模式开着时，网页控制台信息写进系统日志（默认关，关时没有任何额外开销）
             if (BrowserPrefs.diagnostics(context.applicationContext)) {
