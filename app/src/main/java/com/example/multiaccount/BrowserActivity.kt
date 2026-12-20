@@ -56,6 +56,7 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
@@ -122,6 +123,10 @@ class BrowserActivity : Activity() {
     private lateinit var switcher: View
     private lateinit var switcherTitle: TextView
     private lateinit var switcherList: LinearLayout
+    private lateinit var switcherAddTabButton: View
+    private lateinit var phoneAddTabButton: View
+    private var accountPickerPopup: PopupWindow? = null
+    private var lastPreconnectOrigin: String? = null
 
     // 页内查找条、地址栏联想、书签 / 历史页（都由用户操作触发，没有后台工作）
     private lateinit var findBar: LinearLayout
@@ -638,6 +643,8 @@ class BrowserActivity : Activity() {
 
     override fun onDestroy() {
         downloadsPage.hide()
+        accountPickerPopup?.dismiss()
+        accountPickerPopup = null
         extensionPopup?.dismiss()
         for (port in translationPorts.values) try { port.disconnect() } catch (_: Exception) { }
         translationPorts.clear()
@@ -663,6 +670,11 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (accountPickerPopup?.isShowing == true) {
+            accountPickerPopup?.dismiss()
+            accountPickerPopup = null
+            return
+        }
         if (extensionPopup?.isShowing == true) {
             extensionPopup?.dismiss()
             return
@@ -1161,22 +1173,84 @@ class BrowserActivity : Activity() {
     }
 
     /** 新建标签：先选账号。没有账号时直接让用户起名新建。 */
-    private fun newTab() {
+    private fun newTab(anchor: View? = null) {
         val list = envs.values.toList()
         if (list.isEmpty()) {
             createAccountAndOpen()
             return
         }
-        val labels = Array<CharSequence>(list.size + 1) { i ->
-            if (i < list.size) coloredName(list[i]) else "＋ 新建账号"
+        val target = anchor ?: if (tablet) addTabButton else phoneAddTabButton
+        showAccountPicker(target, list)
+    }
+
+    /** 从新建标签的加号旁原地展开账号选择面板，不使用屏幕中央的系统对话框。 */
+    private fun showAccountPicker(anchor: View, accounts: List<Env>) {
+        accountPickerPopup?.dismiss()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
+            setPadding(0, dp(6), 0, dp(6))
         }
-        AlertDialog.Builder(this)
-            .setTitle("选择账号")
-            .setItems(labels) { _, which ->
-                if (which < list.size) openTab(list[which].id, startUrl()) else createAccountAndOpen()
+        fun addRow(label: String, color: Int?, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                setPadding(dp(16), 0, dp(18), 0)
+                background = rowRipple()
+                isClickable = true
+                setOnClickListener {
+                    accountPickerPopup?.dismiss()
+                    action()
+                }
             }
-            .setNegativeButton("取消", null)
-            .show()
+            if (color != null) {
+                row.addView(View(this).apply { background = Ui.dot(context, color, 9) },
+                    LinearLayout.LayoutParams(dp(9), dp(9)).apply { rightMargin = dp(12) })
+            } else {
+                row.addView(ImageView(this).apply {
+                    setImageDrawable(Icon(Icon.Kind.ADD, BLUE, dp(20)))
+                    scaleType = ImageView.ScaleType.CENTER
+                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { rightMargin = dp(8) })
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 15f
+                typeface = if (color == null) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(if (color == null) BLUE else INK)
+                gravity = Gravity.CENTER_VERTICAL
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(ImageView(this).apply {
+                setImageDrawable(Icon(Icon.Kind.FORWARD, MUTED, dp(16)))
+                scaleType = ImageView.ScaleType.CENTER
+            }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            content.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        for (env in accounts) addRow(env.name, env.color) { openTab(env.id, startUrl()) }
+        if (accounts.isNotEmpty()) content.addView(View(this).apply { setBackgroundColor(DIVIDER) },
+            LinearLayout.LayoutParams(MATCH, dp(1)).apply { topMargin = dp(4); bottomMargin = dp(4) })
+        addRow("新建账号", null) { createAccountAndOpen() }
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = accounts.size > 6
+            addView(content, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val maxHeight = minOf(dp(360), (resources.displayMetrics.heightPixels * 0.55f).toInt())
+        val width = minOf(dp(280), resources.displayMetrics.widthPixels - dp(32))
+        val popup = PopupWindow(scroll, width, minOf(maxHeight, ViewGroup.LayoutParams.WRAP_CONTENT), true).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(12).toFloat()
+            setOnDismissListener { if (accountPickerPopup === this) accountPickerPopup = null }
+        }
+        accountPickerPopup = popup
+        scroll.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(maxHeight, View.MeasureSpec.AT_MOST)
+        )
+        popup.height = minOf(scroll.measuredHeight, maxHeight)
+        popup.showAsDropDown(anchor, 0, dp(4), Gravity.START)
     }
 
     private fun createAccountAndOpen(url: String? = startUrl()) {
@@ -1740,6 +1814,7 @@ class BrowserActivity : Activity() {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     updateSuggestions()
+                    if (urlInput.hasFocus()) maybePreconnect(s?.toString().orEmpty())
                 }
             })
         }
@@ -1910,7 +1985,8 @@ class BrowserActivity : Activity() {
         val cell = { LinearLayout.LayoutParams(0, MATCH, 1f) }
         actions.addView(backButton, cell())
         actions.addView(forwardButton, cell())
-        actions.addView(iconButton(Icon.Kind.ADD, "新建标签") { newTab() }, cell())
+        phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
+        actions.addView(phoneAddTabButton, cell())
         actions.addView(tabCountButton(), cell())
         val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
         moreButton.setOnClickListener { showBrowserMenu(it) }
@@ -1967,10 +2043,8 @@ class BrowserActivity : Activity() {
             setPadding(dp(8), 0, 0, 0)
         }
         header.addView(switcherTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        header.addView(
-            iconButton(Icon.Kind.ADD, "新建标签") { newTab() },
-            LinearLayout.LayoutParams(dp(48), dp(48))
-        )
+        switcherAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(switcherAddTabButton) }
+        header.addView(switcherAddTabButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         box.addView(header, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(View(this).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(MATCH, dp(1)))
 
@@ -2090,7 +2164,7 @@ class BrowserActivity : Activity() {
             addView(tabsRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MATCH))
         }
         // “＋”跟在最后一个标签后面，和标签一起滚动
-        addTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab() }
+        addTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(addTabButton) }
         tabsRow.addView(
             addTabButton,
             LinearLayout.LayoutParams(dp(40), dp(STRIP_H - 6)).apply { leftMargin = dp(2) }
@@ -2575,6 +2649,25 @@ class BrowserActivity : Activity() {
     private fun releaseUrlFocus() {
         urlInput.clearFocus()
         if (!geckoView.requestFocus()) pageFrame.requestFocus()
+    }
+
+    /** 用户输入完整 HTTP(S) 地址时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
+    private fun maybePreconnect(input: String) {
+        val value = input.trim()
+        if (value.isEmpty() || value.contains(' ')) return
+        val candidate = if (value.contains("://")) value else if (value.contains('.')) "https://$value" else return
+        val uri = try { Uri.parse(candidate) } catch (_: Exception) { return }
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return
+        if ((scheme != "http" && scheme != "https") || host.isBlank()) return
+        val origin = "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}"
+        if (origin == lastPreconnectOrigin) return
+        lastPreconnectOrigin = origin
+        try {
+            GeckoWebExecutor(Gecko.runtime(this)).speculativeConnect(origin)
+        } catch (_: Exception) {
+            // 预连接失败不影响正常导航；页面加载仍由 GeckoSession 处理。
+        }
     }
 
     private fun loadFromInput() {
