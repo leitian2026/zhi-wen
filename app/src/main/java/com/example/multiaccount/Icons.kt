@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -73,7 +73,7 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                 canvas.drawLine(6f, 6f, 18f, 18f, stroke)
                 canvas.drawLine(18f, 6f, 6f, 18f, stroke)
             }
-            Kind.STAR -> {
+            Kind.STAR, Kind.STAR_FILLED -> {
                 // 五角星轮廓：外圈半径 9、内圈半径 3.9，从正上方开始
                 for (i in 0 until 10) {
                     val r = if (i % 2 == 0) 9f else 3.9f
@@ -83,6 +83,7 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 path.close()
+                if (kind == Kind.STAR_FILLED) canvas.drawPath(path, fill)
                 canvas.drawPath(path, stroke)
             }
             Kind.HISTORY -> {

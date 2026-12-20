@@ -78,6 +78,9 @@ class BrowserActivity : Activity() {
     private lateinit var geckoView: GeckoView
     private lateinit var pageFrame: FrameLayout
     private lateinit var urlInput: EditText
+    /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
+    private lateinit var starButton: ImageView
+    private var starState = -1
     private lateinit var chip: TextView
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
@@ -840,6 +843,7 @@ class BrowserActivity : Activity() {
             urlInput.isEnabled = false
             urlInput.hint = "先新建标签"
             urlInput.setText("")
+            updateStar()
             startPage.visibility = View.GONE
             emptyPage.visibility = View.VISIBLE
             setBackEnabled(false)
@@ -939,6 +943,31 @@ class BrowserActivity : Activity() {
             val text = tab.url ?: ""
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
+        updateStar()
+    }
+
+    /** 按当前标签的网址决定星星的样子：没有网页灰色，未收藏空心，已收藏黄色实心。状态没变就不重画。 */
+    private fun updateStar() {
+        val url = current?.url
+        setStarState(
+            when {
+                url == null -> 0
+                bookmarks.any { it.url == url } -> 2
+                else -> 1
+            }
+        )
+    }
+
+    private fun setStarState(state: Int) {
+        if (!::starButton.isInitialized || state == starState) return
+        starState = state
+        starButton.setImageDrawable(
+            when (state) {
+                0 -> Icon(Icon.Kind.STAR, MUTED, dp(22))
+                1 -> Icon(Icon.Kind.STAR, ICON, dp(22))
+                else -> Icon(Icon.Kind.STAR_FILLED, STAR_ON, dp(22))
+            }
+        )
     }
 
     /** 第一个网页画出来了（或加载已结束，包括失败显示错误页）：撤掉起始页。 */
@@ -1094,7 +1123,7 @@ class BrowserActivity : Activity() {
             textSize = 14f
             setSingleLine(true)
             setSelectAllOnFocus(true)
-            setPadding(dp(16), 0, dp(16), 0)
+            setPadding(dp(16), 0, dp(44), 0) // 右边留给星星
             background = rounded(FIELD, 20)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -1116,7 +1145,17 @@ class BrowserActivity : Activity() {
                 }
             })
         }
-        bar.addView(urlInput, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+        // 地址框右端叠一个书签星星（手机和平板共用同一个地址框）
+        starButton = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "书签"
+            background = ripple()
+            setOnClickListener { toggleBookmark() }
+        }
+        val urlBox = FrameLayout(this)
+        urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
+        urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
+        bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
 
         // 平板：刷新 标签数 菜单
         val refresh = iconButton(Icon.Kind.REFRESH, "刷新") { current?.session?.reload() }
@@ -2007,13 +2046,56 @@ class BrowserActivity : Activity() {
         val i = bookmarks.indexOfFirst { it.url == url }
         if (i >= 0) {
             bookmarks.removeAt(i)
+            bookmarkStore.save(bookmarks)
+            updateStar()
             Toast.makeText(this, "已移除书签", Toast.LENGTH_SHORT).show()
         } else {
             val title = tab.title?.takeIf { it.isNotBlank() } ?: hostOf(url)
-            bookmarks.add(0, Bookmark(title, url))
-            Toast.makeText(this, "已添加书签", Toast.LENGTH_SHORT).show()
+            setStarState(2) // 点了立刻变色；弹窗点取消 / 按返回时 updateStar() 会还原
+            showBookmarkDialog(url, title)
         }
-        bookmarkStore.save(bookmarks)
+    }
+
+    /** 添加书签的小窗：可改名称，网址只显示。点“完成”才保存；点“取消”或按返回就不收藏。 */
+    private fun showBookmarkDialog(url: String, defaultTitle: String) {
+        val nameInput = EditText(this).apply {
+            setText(defaultTitle)
+            textSize = 16f
+            setTextColor(INK)
+            setSingleLine(true)
+            setSelectAllOnFocus(true)
+        }
+        val urlText = TextView(this).apply {
+            text = url
+            textSize = 12f
+            setTextColor(MUTED)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(4), dp(10), dp(4), 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(nameInput, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(urlText, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("添加书签")
+            .setView(box)
+            .setPositiveButton("完成") { _, _ ->
+                val title = nameInput.text.toString().trim().ifBlank { defaultTitle }
+                if (bookmarks.none { it.url == url }) {
+                    bookmarks.add(0, Bookmark(title, url))
+                    bookmarkStore.save(bookmarks)
+                }
+                updateStar()
+                Toast.makeText(this, "已添加书签", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消") { _, _ -> updateStar() }
+            .setOnCancelListener { updateStar() }
+            .create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.show()
     }
 
     private fun buildSuggestBox(): View {
@@ -2352,6 +2434,7 @@ class BrowserActivity : Activity() {
         if (ref is Bookmark) {
             bookmarks.remove(ref)
             bookmarkStore.save(bookmarks)
+            updateStar() // 当前网页正好是这条书签时，星星变回未收藏
         } else if (ref is History.Entry) {
             history.remove(ref)
         }
@@ -2427,6 +2510,7 @@ class BrowserActivity : Activity() {
         private val MUTED = Color.rgb(125, 135, 148)
         private val ICON = Color.rgb(55, 65, 80)
         private val FIELD = Color.rgb(238, 241, 245)
+        private val STAR_ON = Color.rgb(240, 170, 30)
         private val DIVIDER = Color.rgb(228, 232, 237)
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */

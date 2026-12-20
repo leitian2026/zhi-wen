@@ -442,10 +442,8 @@ class DownloadsPage(
                     popup.menu.add(0, M_RENAME, 2, "重命名")
                 }
             }
-            popup.menu.add(0, M_REMOVE, 3, "删除记录")
-            if (item.state == DownloadItem.DONE && item.uri != null) {
-                popup.menu.add(0, M_REMOVE_FILE, 4, "删除记录和文件")
-            }
+            // 有文件地址的已完成下载：删除 = 记录和文件一起删；其他（失败 / 已取消 / Android 10 以下没有地址）只能删记录
+            popup.menu.add(0, M_REMOVE, 3, if (hasFile(item)) "删除" else "删除记录")
         }
         popup.setOnMenuItemClickListener { m ->
             val app = activity.applicationContext
@@ -455,8 +453,7 @@ class DownloadsPage(
                 M_RENAME -> rename(item)
                 M_OPEN -> open(item)
                 M_SHARE -> share(item)
-                M_REMOVE -> DownloadCenter.remove(app, item, false)
-                M_REMOVE_FILE -> DownloadCenter.remove(app, item, true)
+                M_REMOVE -> DownloadCenter.remove(app, item, hasFile(item))
             }
             true
         }
@@ -481,6 +478,8 @@ class DownloadsPage(
             Toast.makeText(activity, "打不开，文件可能已被删除", Toast.LENGTH_SHORT).show()
         }
     }
+
+    private fun hasFile(item: DownloadItem) = item.state == DownloadItem.DONE && item.uri != null
 
     /** 给已下载的文件改名：先查有没有同名文件，再改系统里的文件名，成功后同步记录。 */
     private fun rename(item: DownloadItem) {
@@ -539,7 +538,6 @@ class DownloadsPage(
         const val M_OPEN = 2
         const val M_SHARE = 3
         const val M_REMOVE = 4
-        const val M_REMOVE_FILE = 5
         const val M_PAUSE = 6
         const val M_RENAME = 7
         val BLUE = Color.rgb(35, 105, 190)
