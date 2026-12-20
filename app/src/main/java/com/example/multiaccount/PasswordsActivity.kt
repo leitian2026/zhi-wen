@@ -167,8 +167,9 @@ class PasswordsActivity : Activity() {
 
     private fun reloadData() {
         if (!unlocked) return
-        cachedUnreadableCount = PasswordVault.unreadableCount(this, accountId)
-        cachedLogins = PasswordVault.list(this, accountId)
+        val snapshot = PasswordVault.listWithIntegrity(this, accountId)
+        cachedLogins = snapshot.first
+        cachedUnreadableCount = snapshot.second
         val data = cachedLogins.orEmpty()
         val weakCount = data.count { isWeakPassword(it.password) }
         val duplicateCount = data.map { it.password }.let { it.size - it.toSet().size }
@@ -191,7 +192,7 @@ class PasswordsActivity : Activity() {
                 setBackgroundColor(Color.rgb(255, 238, 235))
             })
         }
-        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }
+        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }.sortedWith(compareBy<SavedLogin> { it.origin.lowercase(Locale.ROOT) }.thenByDescending { it.updatedAt })
         if (data.isNotEmpty() && cachedAuditText.isNotEmpty()) {
             rows.addView(text(cachedAuditText, 13f, cachedAuditColor).apply {
                 setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
