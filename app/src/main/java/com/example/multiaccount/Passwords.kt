@@ -13,6 +13,7 @@ import java.net.URI
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -25,7 +26,12 @@ object PasswordVault {
     @Volatile var activeAccountId:String? = null
     @Volatile private var appContext:Context? = null
     private val pendingSaveAccounts=ConcurrentHashMap<String,String>()
-    fun associateSaveAccount(guid:String?,accountId:String){if(!guid.isNullOrBlank())pendingSaveAccounts[guid]=accountId}
+    fun associateSaveAccount(login:Autocomplete.LoginEntry,accountId:String){pendingSaveAccounts[pendingKey(login)]=accountId}
+    private fun pendingKey(login:Autocomplete.LoginEntry):String {
+        login.guid?.takeIf{it.isNotBlank()}?.let{return "guid:"+it}
+        val raw=login.origin+"\u0000"+login.username+"\u0000"+login.password
+        return "hash:"+Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8)),Base64.NO_WRAP)
+    }
     fun initialize(context:Context) { appContext=context.applicationContext }
     private const val ALIAS="zhiwen.passwords.aes"
     private const val DB="passwords.db"
@@ -109,7 +115,7 @@ object PasswordVault {
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
             val guid=login.guid?:UUID.randomUUID().toString()
-            val id=pendingSaveAccounts.remove(guid)?:activeAccountId?:return
+            val id=pendingSaveAccounts.remove(pendingKey(login))?:activeAccountId?:return
             val ctx=appContext?:return
             try{save(ctx,id,login.origin,login.username,login.password,guid,login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
         }
