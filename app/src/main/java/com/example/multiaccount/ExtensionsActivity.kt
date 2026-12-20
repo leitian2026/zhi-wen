@@ -558,7 +558,11 @@ class ExtensionsActivity : Activity() {
         addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         addView(text("获取", 14f, BLUE, true).apply {
             gravity = Gravity.CENTER
-            background = rounded(Color.WHITE, 8)
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = Ui.dp(context, 8).toFloat()
+                setStroke(Ui.dp(context, 1), BLUE)
+            }
             setPadding(Ui.dp(context, 10), Ui.dp(context, 8), Ui.dp(context, 10), Ui.dp(context, 8))
             isClickable = true
             isFocusable = true
