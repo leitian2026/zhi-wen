@@ -53,6 +53,10 @@ object LocalBackup {
 
     fun export(context: android.content.Context, password: CharArray): ByteArray {
         require(password.size >= 10) { "备份密码至少需要 10 个字符" }
+        val unreadableCount = PasswordVault.unreadableCount(context)
+        require(unreadableCount == 0) {
+            "密码库完整性检查失败：有 $unreadableCount 条记录无法解密。为避免生成缺少密码的备份，已停止操作。请勿清除应用数据或卸载应用。"
+        }
         val root = JSONObject().put("format", FORMAT).put("version", VERSION)
             .put("created_at", System.currentTimeMillis())
         val prefs = JSONObject()
