@@ -94,6 +94,7 @@ class BrowserActivity : Activity() {
     private lateinit var urlInput: EditText
     /** 地址栏获得焦点时显示的复制 / 编辑快捷操作。 */
     private lateinit var urlActionsBar: LinearLayout
+    private var urlActionsPopup: PopupWindow? = null
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
     private lateinit var refreshButton: ImageView
@@ -1558,7 +1559,7 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        browser.addView(buildUrlActionsBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
@@ -1672,7 +1673,7 @@ class BrowserActivity : Activity() {
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
-                urlActionsBar.visibility = if (hasFocus) View.VISIBLE else View.GONE
+                if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
                 if (!hasFocus) hideSuggestions()
             }
             // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
@@ -1736,14 +1737,13 @@ class BrowserActivity : Activity() {
         return bar
     }
 
-    /** 地址栏快捷功能面板：全屏宽度，位于地址栏下方；新增功能直接追加为新单元格。 */
+    /** 地址栏快捷功能面板：由 PopupWindow 悬浮在网页上方，不参与页面布局。 */
     private fun buildUrlActionsBar(): View {
         urlActionsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
             elevation = dp(8).toFloat()
         }
         fun action(label: String, onClick: () -> Unit): View =
@@ -1762,6 +1762,7 @@ class BrowserActivity : Activity() {
         urlActionsBar.addView(
             action("复制") {
                 val value = current?.url ?: urlInput.text.toString()
+                hideUrlActionsPopup()
                 if (value.isNotBlank()) {
                     val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("网页地址", value))
@@ -1772,6 +1773,7 @@ class BrowserActivity : Activity() {
         )
         urlActionsBar.addView(
             action("编辑") {
+                hideUrlActionsPopup()
                 urlInput.requestFocus()
                 urlInput.setSelection(0, urlInput.text.length)
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
@@ -1780,6 +1782,30 @@ class BrowserActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         return urlActionsBar
+    }
+
+    /** 展开在地址栏下方；PopupWindow 覆盖网页内容，不改变 GeckoView 的尺寸或位置。 */
+    private fun showUrlActionsPopup() {
+        if (urlActionsPopup?.isShowing == true || !::topBar.isInitialized) return
+        val popup = PopupWindow(
+            urlActionsBar,
+            MATCH,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            false
+        ).apply {
+            setBackgroundDrawable(ColorDrawable(Color.WHITE))
+            isOutsideTouchable = true
+            elevation = dp(8).toFloat()
+            setOnDismissListener { if (urlActionsPopup === this) urlActionsPopup = null }
+        }
+        urlActionsPopup = popup
+        popup.showAsDropDown(topBar)
+    }
+
+    private fun hideUrlActionsPopup() {
+        val popup = urlActionsPopup ?: return
+        urlActionsPopup = null
+        if (popup.isShowing) popup.dismiss()
     }
 
     private fun buildBottomBar(): View {
