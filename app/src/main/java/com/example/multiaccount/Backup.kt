@@ -349,17 +349,17 @@ class BackupActivity : Activity() {
                 } catch (e: Exception) {
                     Toast.makeText(this, "恢复失败：" + (e.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
                 } finally {
-                    password.fill('\\u0000')
+                    password.fill('\u0000')
                     clearPending()
                 }
             }.setNegativeButton("取消") { _, _ ->
-                password.fill('\\u0000')
+                password.fill('\u0000')
                 clearPending()
             }.show()
     }
 
     private fun clearPending() {
-        pendingPassword?.fill('\\u0000')
+        pendingPassword?.fill('\u0000')
         pendingPassword = null
         pendingRecoveryKey = null
         pendingBackup = null
