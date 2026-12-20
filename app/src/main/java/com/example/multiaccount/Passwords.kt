@@ -12,6 +12,7 @@ import org.mozilla.geckoview.GeckoResult
 import java.net.URI
 import java.security.KeyStore
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -23,6 +24,8 @@ data class SavedLogin(val id:String,val accountId:String,val origin:String,val f
 object PasswordVault {
     @Volatile var activeAccountId:String? = null
     @Volatile private var appContext:Context? = null
+    private val pendingSaveAccounts=ConcurrentHashMap<String,String>()
+    fun associateSaveAccount(guid:String?,accountId:String){if(!guid.isNullOrBlank())pendingSaveAccounts[guid]=accountId}
     fun initialize(context:Context) { appContext=context.applicationContext }
     private const val ALIAS="zhiwen.passwords.aes"
     private const val DB="passwords.db"
@@ -92,8 +95,10 @@ object PasswordVault {
             return GeckoResult.fromValue(list(ctx,id).map{toGecko(it)}.toTypedArray())
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
-            val id=activeAccountId?:return;val ctx=appContext?:return
-            try{save(ctx,id,login.origin,login.username,login.password,login.guid?:UUID.randomUUID().toString(),login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
+            val guid=login.guid?:UUID.randomUUID().toString()
+            val id=pendingSaveAccounts.remove(guid)?:activeAccountId?:return
+            val ctx=appContext?:return
+            try{save(ctx,id,login.origin,login.username,login.password,guid,login.formActionOrigin,login.httpRealm)}catch(_:Exception){}
         }
     }
 }
