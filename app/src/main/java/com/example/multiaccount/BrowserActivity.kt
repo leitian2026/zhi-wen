@@ -2181,7 +2181,8 @@ class BrowserActivity : Activity() {
         popup.menu.add(0, MENU_BOOKMARKS, 4, "书签")
         popup.menu.add(0, MENU_HISTORY, 5, "历史记录")
         popup.menu.add(0, MENU_DOWNLOADS, 6, "下载")
-        popup.menu.add(0, MENU_SETTINGS, 7, "设置")
+        popup.menu.add(0, MENU_EXTENSIONS, 7, "扩展管理")
+        popup.menu.add(0, MENU_SETTINGS, 8, "设置")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 MENU_REFRESH -> current?.session?.reload()
@@ -2191,6 +2192,11 @@ class BrowserActivity : Activity() {
                 MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
                 MENU_HISTORY -> showList(LIST_HISTORY)
                 MENU_DOWNLOADS -> downloadsPage.show()
+                MENU_EXTENSIONS -> {
+                    needEnvRefresh = true
+                    needExtensionRefresh = true
+                    startActivity(Intent(this, ExtensionsActivity::class.java))
+                }
                 MENU_SETTINGS -> {
                     needEnvRefresh = true
                     needExtensionRefresh = true
@@ -3416,6 +3422,7 @@ class BrowserActivity : Activity() {
         private const val MENU_BOOKMARKS = 6
         private const val MENU_HISTORY = 7
         private const val MENU_DOWNLOADS = 8
+        private const val MENU_EXTENSIONS = 9
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2
