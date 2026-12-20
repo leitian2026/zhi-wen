@@ -98,6 +98,21 @@ object PasswordVault {
         } finally { helper.close() }
         return out
     }
+    /** 只统计无法通过当前 Android Keystore 密钥解密的记录，不返回或记录密码明文。 */
+    fun unreadableCount(context:Context,accountId:String?=null):Int {
+        val helper=Helper(context.applicationContext)
+        var failed=0
+        try {
+            val selection=if(accountId.isNullOrBlank())null else "account_id=?"
+            val args=if(accountId.isNullOrBlank())null else arrayOf(accountId)
+            helper.readableDatabase.query("logins",arrayOf("password"),selection,args,null,null,null).use{cursor->
+                while(cursor.moveToNext()) {
+                    try { decrypt(cursor.getString(0)) } catch(_:Exception) { failed++ }
+                }
+            }
+        } finally { helper.close() }
+        return failed
+    }
     fun save(context:Context,accountId:String,site:String,user:String,pass:String,guid:String=UUID.randomUUID().toString(),action:String?=null,realm:String?=null){
         require(accountId.isNotBlank()&&user.isNotBlank()&&pass.isNotEmpty())
         val normalized=origin(site)?:throw IllegalArgumentException("Invalid website origin")
