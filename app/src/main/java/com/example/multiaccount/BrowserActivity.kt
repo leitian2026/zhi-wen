@@ -2965,7 +2965,7 @@ class BrowserActivity : Activity() {
         var badge = button.findViewWithTag<TextView>("extension-badge")
         if (badgeText == null) {
             // 刷新导航期间的空值可能只是扩展状态重置，不应立即抹掉用户看到的计数。
-            if (current?.id in refreshingTabs) return
+            if (current?.id?.let { it in refreshingTabs } == true) return
             if (badge != null && badge.visibility != View.GONE) badge.visibility = View.GONE
             return
         }
