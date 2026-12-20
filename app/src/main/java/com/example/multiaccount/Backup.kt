@@ -25,6 +25,8 @@ object LocalBackup {
     private const val FORMAT = "zhi-wen-local-backup"
     private const val VERSION = 1
     private const val ITERATIONS = 240_000
+    const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
+    const val MAX_RECOVERY_KEY_BYTES = 16 * 1024
     private val preferenceFiles = listOf("envs", "tabs", "bookmarks", "history", "shortcuts", "browser_settings")
 
     /** 自动生成不可猜测的随机备份密码；密码通过独立恢复密钥文件迁移到新设备。 */
@@ -48,7 +50,11 @@ object LocalBackup {
         }
         val raw = Base64.decode(root.getString("key"), Base64.NO_WRAP)
         require(raw.size == 44) { "恢复密钥文件已损坏" }
-        return String(raw, Charsets.UTF_8).toCharArray()
+        val key = String(raw, Charsets.UTF_8)
+        require(key.matches(Regex("[A-Za-z0-9+/]{43}=")) && Base64.decode(key, Base64.NO_WRAP).size == 32) {
+            "恢复密钥文件已损坏"
+        }
+        return key.toCharArray()
     }
 
     fun export(context: android.content.Context, password: CharArray): ByteArray {
@@ -274,6 +280,13 @@ object LocalBackup {
 
 /** 通过系统文件选择器导出 / 导入加密备份及独立恢复密钥。 */
 class BackupActivity : Activity() {
+    private data class PendingState(
+        val password: CharArray?,
+        val recoveryKey: ByteArray?,
+        val backup: ByteArray?,
+        val legacy: Boolean
+    )
+
     private var pendingPassword: CharArray? = null
     private var pendingRecoveryKey: ByteArray? = null
     private var pendingBackup: ByteArray? = null
@@ -281,6 +294,12 @@ class BackupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        (lastCustomNonConfigurationInstance as? PendingState)?.let {
+            pendingPassword = it.password
+            pendingRecoveryKey = it.recoveryKey
+            pendingBackup = it.backup
+            legacyRestore = it.legacy
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 20), Ui.dp(context, 16), Ui.dp(context, 20), Ui.dp(context, 24))
@@ -308,6 +327,25 @@ class BackupActivity : Activity() {
         })
         setContentView(root)
         Ui.lightSystemBarIcons(window)
+    }
+
+    override fun onRetainNonConfigurationInstance(): Any =
+        PendingState(pendingPassword, pendingRecoveryKey, pendingBackup, legacyRestore)
+
+    private fun readLimited(uri: android.net.Uri, limit: Int): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                total += count
+                require(total <= limit) { "所选文件超过允许大小限制" }
+                output.write(buffer, 0, count)
+            }
+        } ?: error("无法打开所选文件")
+        return output.toByteArray()
     }
 
     private fun startAutomaticExport() {
@@ -383,7 +421,7 @@ class BackupActivity : Activity() {
                     Toast.makeText(this, "加密备份和恢复密钥已分别保存", Toast.LENGTH_LONG).show()
                 }
                 REQUEST_OPEN_BACKUP -> {
-                    val bytes = contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                    val bytes = readLimited(uri, LocalBackup.MAX_BACKUP_BYTES)
                     if (legacyRestore) {
                         val password = pendingPassword ?: error("未提供旧版备份密码")
                         confirmRestore(bytes, password)
@@ -395,7 +433,7 @@ class BackupActivity : Activity() {
                 REQUEST_OPEN_KEY -> {
                     val backup = pendingBackup ?: error("备份文件不存在")
                     val password = LocalBackup.readRecoveryKey(
-                        contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                        readLimited(uri, LocalBackup.MAX_RECOVERY_KEY_BYTES)
                     )
                     confirmRestore(backup, password)
                 }
