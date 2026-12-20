@@ -2126,13 +2126,11 @@ class BrowserActivity : Activity() {
         }
 
         val icon = action.icon ?: extension.metaData.icon
-        var iconView = button.getChildAt(0) as? ImageView
-        if (iconView == null) {
-            iconView = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                isDuplicateParentStateEnabled = true
-            }
-            button.addView(iconView, 0, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        val iconView = (button.getChildAt(0) as? ImageView) ?: ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            isDuplicateParentStateEnabled = true
+        }.also {
+            button.addView(it, 0, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
         }
         val cached = extensionIconCache.get(icon)
         if (cached != null) {
