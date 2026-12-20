@@ -2086,6 +2086,7 @@ class BrowserActivity : Activity() {
         for ((key, item) in desired) {
             val button = extensionActionViews.getOrPut(key) {
                 FrameLayout(this).also {
+                    it.tag = key
                     it.clipChildren = false
                     it.clipToPadding = false
                     it.background = ripple(20)
@@ -2102,7 +2103,8 @@ class BrowserActivity : Activity() {
             if (browserAction) extensionActionAnchors[extension.id] = button
             index++
         }
-        extensionActionBar.visibility = if (desired.isEmpty()) View.GONE else View.VISIBLE
+        val wantedVisibility = if (desired.isEmpty()) View.GONE else View.VISIBLE
+        if (extensionActionBar.visibility != wantedVisibility) extensionActionBar.visibility = wantedVisibility
     }
 
     private fun resolveExtensionAction(override: WebExtension.Action?, defaultAction: WebExtension.Action?): WebExtension.Action? = when {
@@ -2132,16 +2134,17 @@ class BrowserActivity : Activity() {
             // 图标和徽标全部限制在 40dp 工具栏按钮内部，与标签数量按钮同尺寸。
             button.addView(it, 0, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         }
-        // 只有图标资源真正变化时才重新加载；缓存未命中时保留旧图，避免先清空再闪现。
-        if (iconView.tag != icon) {
-            iconView.tag = icon
+        // GeckoView 在网页加载期间会多次回调 Action 状态；静态扩展图标只初始化一次，
+        // 避免每次回调都重新请求、替换图标而产生闪烁。
+        if (iconView.tag != true) {
+            iconView.tag = true
             val cached = extensionIconCache.get(icon)
             if (cached != null) {
                 iconView.setImageBitmap(cached)
             } else {
                 icon.getBitmap(dp(24)).accept(
                     GeckoResult.Consumer<Bitmap> { bitmap ->
-                        if (!isDestroyed && iconView.parent === button && iconView.tag == icon) {
+                        if (!isDestroyed && iconView.parent === button) {
                             extensionIconCache.put(icon, bitmap)
                             iconView.setImageBitmap(bitmap)
                         }
@@ -2173,10 +2176,16 @@ class BrowserActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
                 ).apply { rightMargin = 0; topMargin = 0 })
             }
-            badge.text = badgeText.take(4)
-            badge.setTextColor(action.badgeTextColor ?: Color.WHITE)
-            badge.background = rounded(action.badgeBackgroundColor ?: BLUE, 10)
-            badge.visibility = View.VISIBLE
+            val shownText = badgeText.take(4)
+            if (badge.text.toString() != shownText) badge.text = shownText
+            val textColor = action.badgeTextColor ?: Color.WHITE
+            if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
+            val backgroundColor = action.badgeBackgroundColor ?: BLUE
+            if (badge.tag != backgroundColor) {
+                badge.background = rounded(backgroundColor, 10)
+                badge.tag = backgroundColor
+            }
+            if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
         }
     }
 
