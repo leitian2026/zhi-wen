@@ -1736,25 +1736,27 @@ class BrowserActivity : Activity() {
         return bar
     }
 
-    /** 地址栏快捷操作：仅在地址栏获得焦点时显示，位于顶栏正下方。 */
+    /** 地址栏快捷功能面板：全屏宽度，位于地址栏下方；新增功能直接追加为新单元格。 */
     private fun buildUrlActionsBar(): View {
         urlActionsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            setPadding(dp(12), dp(2), dp(12), dp(6))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(Color.WHITE)
             visibility = View.GONE
+            elevation = dp(8).toFloat()
         }
         fun action(label: String, onClick: () -> Unit): View =
             TextView(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 14f
                 setTextColor(INK)
                 gravity = Gravity.CENTER
-                setPadding(dp(18), dp(7), dp(18), dp(7))
-                background = rounded(FIELD, 18)
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                background = ripple(24)
                 isClickable = true
                 isFocusable = false
+                minHeight = dp(44)
                 setOnClickListener { onClick() }
             }
         urlActionsBar.addView(
@@ -1766,7 +1768,7 @@ class BrowserActivity : Activity() {
                     Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
                 }
             },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         urlActionsBar.addView(
             action("编辑") {
@@ -1775,9 +1777,7 @@ class BrowserActivity : Activity() {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT)
             },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
-                leftMargin = dp(8)
-            }
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         return urlActionsBar
     }
