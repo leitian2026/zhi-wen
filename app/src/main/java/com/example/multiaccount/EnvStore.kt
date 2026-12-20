@@ -89,6 +89,25 @@ class EnvStore(context: Context) {
         return ids
     }
 
+    /**
+     * 记下“这个账号的网站数据要清掉，但账号保留”。和 remove 一样，真正清数据由 BrowserActivity
+     * 在关闭该账号所有会话之后做。
+     */
+    fun requestWipe(id: String) {
+        val pending = HashSet<String>(prefs.getStringSet(KEY_WIPE, null) ?: emptySet())
+        pending.add(id)
+        prefs.edit().putStringSet(KEY_WIPE, pending).apply()
+    }
+
+    /** 取出所有“要清网站数据”的账号 id，并清空记录。 */
+    fun takePendingWipe(): List<String> {
+        val set = prefs.getStringSet(KEY_WIPE, null) ?: return emptyList()
+        if (set.isEmpty()) return emptyList()
+        val ids = ArrayList<String>(set)
+        prefs.edit().remove(KEY_WIPE).apply()
+        return ids
+    }
+
     private fun pickColor(used: Set<Int>, count: Int): Int =
         PALETTE.firstOrNull { it !in used } ?: PALETTE[count % PALETTE.size]
 
@@ -108,6 +127,7 @@ class EnvStore(context: Context) {
     private companion object {
         const val KEY = "list"
         const val KEY_PENDING = "pending_clear"
+        const val KEY_WIPE = "pending_wipe"
 
         val PALETTE = listOf(
             Color.rgb(35, 105, 190),

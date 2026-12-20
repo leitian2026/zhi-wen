@@ -234,6 +234,9 @@ class BrowserActivity : Activity() {
     private var seq = 0L
     /** 去过设置页：回来时要重新读账号列表（可能改名、新建、删除）。 */
     private var needEnvRefresh = false
+    /** 其他应用传来、还没处理的链接（onCreate / onNewIntent 记下，界面可见时在 onStart / onNewIntent 里弹账号选择）。 */
+    private var pendingExternalUrl: String? = null
+    private var isStarted = false
 
     private val extensionActionDelegate = object : WebExtension.ActionDelegate {
         override fun onBrowserAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
@@ -429,6 +432,8 @@ class BrowserActivity : Activity() {
         diagOn = BrowserPrefs.diagnostics(this)
         loadInstalledExtensions()
         val requestedEnvId = intent.getStringExtra(EXTRA_ID)
+        // 别的应用点链接打开：只在全新启动时处理（进程被杀后系统恢复界面时 intent 还是旧的，不能再开一次）
+        if (savedInstanceState == null) pendingExternalUrl = externalUrlOf(intent)
         val first = restoreTabs()
         clearDeletedData()
         applyLayoutMode()
@@ -442,13 +447,59 @@ class BrowserActivity : Activity() {
             first != null -> selectTab(first)
             else -> {
                 updateChrome()
-                newTab()
+                // 带着外部链接启动时不先弹“选择账号”，由 onStart 弹“用哪个账号打开”
+                if (pendingExternalUrl == null) newTab()
             }
         }
     }
 
+    /** 别的应用要打开链接（本浏览器已在运行，singleTask 把新 intent 送到这里）。 */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingExternalUrl = externalUrlOf(intent) ?: return
+        // 界面已经可见（没经过 onStart）就现在处理；否则等 onStart
+        if (isStarted) handleExternalUrl()
+    }
+
+    /** 只接受 http / https 的 VIEW 意图，其他一律忽略。 */
+    private fun externalUrlOf(intent: Intent?): String? {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        val scheme = data.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return null
+        return data.toString()
+    }
+
+    /** 弹“用哪个账号打开”，选好后在该账号下新开一个标签。取消就什么都不做。 */
+    private fun handleExternalUrl() {
+        val url = pendingExternalUrl ?: return
+        pendingExternalUrl = null
+        // 盖在网页上的面板先收起来，免得新标签被挡住
+        if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+        if (listPage.visibility == View.VISIBLE) closeList()
+        downloadsPage.hide()
+        hideSuggestions()
+        val list = envs.values.toList()
+        if (list.isEmpty()) {
+            createAccountAndOpen(url)
+            return
+        }
+        val labels = Array<CharSequence>(list.size + 1) { i ->
+            if (i < list.size) coloredName(list[i]) else "＋ 新建账号"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("用哪个账号打开 ${hostOf(url)}")
+            .setItems(labels) { _, which ->
+                if (which < list.size) openTab(list[which].id, url) else createAccountAndOpen(url)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     override fun onStart() {
         super.onStart()
+        isStarted = true
         // 从设置页回来：诊断开关变了就同步网页控制台输出（立即生效，不用重启）
         val diag = BrowserPrefs.diagnostics(this)
         if (diag != diagOn) {
@@ -464,9 +515,11 @@ class BrowserActivity : Activity() {
             loadInstalledExtensions()
         }
         current?.session?.setActive(true)
+        if (pendingExternalUrl != null) handleExternalUrl()
     }
 
     override fun onStop() {
+        isStarted = false
         extensionPopup?.dismiss()
         current?.session?.setActive(false)
         tabStore.save(tabs, current)
@@ -824,13 +877,40 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 清掉已删除账号的网站数据。必须在它们的会话都关闭之后调用。 */
+    /**
+     * 清掉已删除账号的网站数据，以及用户要求“清除网站数据”的账号的网站数据。
+     * 必须在这些账号的会话都关闭之后清（官方文档要求）。
+     */
     private fun clearDeletedData() {
         val ids = envStore.takePendingClear()
+        if (ids.isNotEmpty()) {
+            val storage = Gecko.runtime(this).storageController
+            for (id in ids) storage.clearDataForSessionContext(id)
+            history.removeEnvs(ids)
+        }
+        wipePendingData()
+    }
+
+    /**
+     * 只清网站数据、账号和标签保留：先关掉这些账号所有标签的会话（标签和网址保留），再清数据；
+     * 当前标签属于它的话，清完后重新加载。历史记录不动。只在用户确认后做一次。
+     */
+    private fun wipePendingData() {
+        val ids = envStore.takePendingWipe()
         if (ids.isEmpty()) return
+        val wanted = ids.filter { envs.containsKey(it) }
+        if (wanted.isEmpty()) return
+        var reloadCurrent = false
+        for (t in tabs) {
+            if (t.envId !in wanted || t.session == null) continue
+            if (t === current) reloadCurrent = true
+            discardSession(t)
+        }
         val storage = Gecko.runtime(this).storageController
-        for (id in ids) storage.clearDataForSessionContext(id)
-        history.removeEnvs(ids)
+        for (id in wanted) storage.clearDataForSessionContext(id)
+        val names = wanted.mapNotNull { envs[it]?.name }.joinToString("、")
+        Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
+        if (reloadCurrent) current?.let { selectTab(it) }
     }
 
     /** 新建标签：先选账号。没有账号时直接让用户起名新建。 */
@@ -852,11 +932,11 @@ class BrowserActivity : Activity() {
             .show()
     }
 
-    private fun createAccountAndOpen() {
+    private fun createAccountAndOpen(url: String? = startUrl()) {
         Ui.promptName(this, "新建账号", "账号 ${envs.size + 1}") { name ->
             val env = envStore.add(name)
             envs = envs + (env.id to env)
-            openTab(env.id, startUrl())
+            openTab(env.id, url)
         }
     }
 

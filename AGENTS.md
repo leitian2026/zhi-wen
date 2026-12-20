@@ -32,7 +32,7 @@
 - `History.kt`：`History`（历史记录）。**按账号分开保存**（和账号隔离的初衷一致），最新在前，同账号同网址只留一条，最多 500 条。读进内存后，页面加载完成（`onPageStop` 成功且是 http/https）只改内存并标记 dirty，真正写盘只在 `onStop` 时一次（`saveIfDirty`）；进程被直接杀掉会丢最近的历史。删除账号时 `clearDeletedData` 顺带 `removeEnvs`。
 - `Shortcuts.kt`：`Shortcut`（名称 + 网址；`icon` 只在内存里）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
-- `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 删除）、默认搜索引擎、新标签的起始页。
+- `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 清除网站数据 / 删除）、默认搜索引擎、新标签的起始页、“设为默认浏览器”（只是打开系统的默认应用设置页）。
 - `ExtensionsActivity.kt`：Firefox WebExtension 管理页。仅在用户打开该页时读取扩展列表；XPI 导入、HTTPS 安装、权限确认、启用 / 禁用、手动更新和卸载均由用户操作触发。
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
 - `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）。
@@ -51,6 +51,9 @@
 - 多标签新增用到的 API，已对照 gecko-dev 主干源码核对（不是 162 的 javadoc）：`GeckoView.setSession` / `releaseSession` / `getSession`（源码注释要求已有会话时先 `releaseSession` 再 `setSession`，代码里照做）、`GeckoSession.close` / `setActive` / `open` / `loadUri` / `reload` / `goBack` / `goForward`。升级 GeckoView 后若构建报错，以对应版本的 javadoc 为准。
 
 ## 已知限制
+
+- **清除账号网站数据**（设置 → 账号 → 清除网站数据）：只清这一个账号的 Cookie、网站存储和缓存（`clearDataForSessionContext` 不能选类型，是整个账号的网站数据一起清），账号、标签、历史记录、书签、快捷方式都保留。设置页确认后只调 `EnvStore.requestWipe`（记入 `pending_wipe`，和删账号的 `pending_clear` 分开）；`BrowserActivity.wipePendingData`（`clearDeletedData` 末尾调用，onCreate 和从设置页回来的 `reconcileEnvs` 都会走）先 `discardSession` 关掉该账号所有标签的会话（标签和网址保留），再清数据；当前标签属于该账号的话清完 `selectTab` 重新加载。`clearDataForSessionContext` 返回 void，没有完成回调：靠“先关会话、再清、再开新会话”的调用顺序，没法编译 / 静态验证，要实机测（清完重新加载的页面是不是已退出登录）。只在用户确认后做一次，没有后台工作。
+- **接收外部链接**：Manifest 里 `BrowserActivity` 改成 `launchMode="singleTask"`（避免从别的应用点链接时开出第二个浏览器界面），并加了 `VIEW` + `BROWSABLE` + `DEFAULT`、`http` / `https` 的 intent-filter，系统才会把它列为浏览器。`onCreate`（只在 `savedInstanceState == null` 时）/ `onNewIntent` 用 `externalUrlOf` 取出链接（只认 http / https），记进 `pendingExternalUrl`；界面可见时（`isStarted`，onStart 置 true、onStop 置 false）在 `onNewIntent` 里、否则在 `onStart` 末尾调 `handleExternalUrl`：先收起切换页 / 书签历史页 / 下载页，再弹“用哪个账号打开 域名”（和新建标签同样的账号列表，含“＋ 新建账号”），选好后 `openTab(账号, 链接)`；取消什么都不做；没有账号时直接让用户新建。带外部链接冷启动时不先弹普通的“选择账号”。只由别的应用的点击触发，没有后台工作。没法编译验证，要实机测：冷启动点链接、已运行时点链接、从设置页上面点链接。
 
 - 标签切换页的卡片：左边是缩略图，右边是账号名、网页标题（没有时域名）和网址。缩略图只在内存里，不保存：每次打开切换页时给**当前标签**用 `GeckoView.capturePixels()` 截一张（缩到 240px 宽），其他标签用它们上一次被截的图；从没截过的显示账号色底。重启应用后缩略图都没有。
 - 点主页回到起始页后，该标签原来的后退历史没有了。

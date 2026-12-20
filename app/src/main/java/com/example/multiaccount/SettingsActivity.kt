@@ -4,13 +4,16 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /** 浏览器设置页。 */
 class SettingsActivity : Activity() {
@@ -72,6 +75,11 @@ class SettingsActivity : Activity() {
             "开启后：菜单里出现“复制诊断日志”，网页控制台信息写入系统日志，点扩展按钮时显示阶段提示。关闭时没有任何额外工作。",
             diagValue
         ) { chooseDiagnostics() })
+        content.addView(settingRow(
+            "设为默认浏览器",
+            "设为默认后，其他应用里点开的链接会用本浏览器打开，并让你选择用哪个账号",
+            itemText("前往系统设置", 13f, Color.rgb(35, 105, 190))
+        ) { openDefaultAppsSettings() })
         content.addView(sectionTitle("隐私与隔离"))
         content.addView(infoCard(
             "独立存储空间",
@@ -80,6 +88,10 @@ class SettingsActivity : Activity() {
         content.addView(infoCard(
             "删除账号",
             "在上方“账号”里点按账号并选择“删除”，该账号的所有标签会关闭，登录状态和网站数据会一并清除。"
+        ))
+        content.addView(infoCard(
+            "清除网站数据",
+            "在上方“账号”里点按账号并选择“清除网站数据”，只清这一个账号的 Cookie、网站存储和缓存，账号、标签、历史记录都保留。"
         ))
         content.addView(sectionTitle("关于"))
         content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
@@ -141,16 +153,32 @@ class SettingsActivity : Activity() {
     private fun showAccountMenu(env: Env) {
         AlertDialog.Builder(this)
             .setTitle(env.name)
-            .setItems(arrayOf("重命名", "删除")) { _, which ->
-                if (which == 0) {
-                    Ui.promptName(this, "重命名", env.name) { name ->
+            .setItems(arrayOf("重命名", "清除网站数据", "删除")) { _, which ->
+                when (which) {
+                    0 -> Ui.promptName(this, "重命名", env.name) { name ->
                         store.rename(env.id, name)
                         refreshAccounts()
                     }
-                } else {
-                    confirmDelete(env)
+                    1 -> confirmWipe(env)
+                    else -> confirmDelete(env)
                 }
             }
+            .show()
+    }
+
+    private fun confirmWipe(env: Env) {
+        AlertDialog.Builder(this)
+            .setTitle("清除网站数据")
+            .setMessage(
+                "会清除“${env.name}”里所有网站的 Cookie（登录状态）、网站存储和缓存，" +
+                    "该账号需要重新登录各个网站。账号和它的标签会保留，标签会重新加载。" +
+                    "其他账号、历史记录、书签、快捷方式都不受影响。"
+            )
+            .setPositiveButton("清除") { _, _ ->
+                store.requestWipe(env.id)
+                Toast.makeText(this, "返回浏览器后清除", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -175,6 +203,14 @@ class SettingsActivity : Activity() {
         homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
         downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
         diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
+    }
+
+    private fun openDefaultAppsSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "请在系统设置的“默认应用”里选择浏览器", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun chooseDiagnostics() {
