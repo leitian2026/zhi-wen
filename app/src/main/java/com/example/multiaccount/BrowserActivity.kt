@@ -2119,74 +2119,74 @@ class BrowserActivity : Activity() {
         action: WebExtension.Action
     ) {
         val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
-        button.contentDescription = title
-        // 按钮背景只在创建时设置；Action 更新时不重设背景，避免加载期间闪烁。
+        if (button.contentDescription != title) button.contentDescription = title
+        // 只更新点击动作，不触碰图标视图；数字变化不会导致图标重绘。
         button.setOnClickListener {
             extensionPopupAnchor = button
             action.click()
         }
+        updateExtensionActionIcon(button, action.icon ?: extension.metaData.icon)
+        updateExtensionActionBadge(button, action)
+    }
 
-        val icon = action.icon ?: extension.metaData.icon
+    /** 图标独立更新：只有扩展真正换了图标资源时才解码并替换 ImageView。 */
+    private fun updateExtensionActionIcon(button: FrameLayout, icon: WebExtension.Icon) {
         val iconView = (button.getChildAt(0) as? ImageView) ?: ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
         }.also {
-            // 图标和徽标全部限制在 40dp 工具栏按钮内部，与标签数量按钮同尺寸。
             button.addView(it, 0, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         }
-        // GeckoView 在网页加载期间会多次回调 Action 状态；静态扩展图标只初始化一次，
-        // 避免每次回调都重新请求、替换图标而产生闪烁。
-        if (iconView.tag != true) {
-            iconView.tag = true
-            val cached = extensionIconCache.get(icon)
-            if (cached != null) {
-                iconView.setImageBitmap(cached)
-            } else {
-                icon.getBitmap(dp(24)).accept(
-                    GeckoResult.Consumer<Bitmap> { bitmap ->
-                        if (!isDestroyed && iconView.parent === button) {
-                            extensionIconCache.put(icon, bitmap)
-                            iconView.setImageBitmap(bitmap)
-                        }
-                    },
-                    GeckoResult.Consumer<Throwable?> { }
-                )
-            }
+        if (iconView.tag == icon) return
+        iconView.tag = icon
+        val cached = extensionIconCache.get(icon)
+        if (cached != null) {
+            iconView.setImageBitmap(cached)
+            return
         }
+        icon.getBitmap(dp(24)).accept(
+            GeckoResult.Consumer<Bitmap> { bitmap ->
+                if (!isDestroyed && iconView.parent === button && iconView.tag == icon) {
+                    extensionIconCache.put(icon, bitmap)
+                    iconView.setImageBitmap(bitmap)
+                }
+            },
+            GeckoResult.Consumer<Throwable?> { }
+        )
+    }
 
+    /** 徽标独立更新：只修改数字 / 徽标样式，不访问或重绘图标 ImageView。 */
+    private fun updateExtensionActionBadge(button: FrameLayout, action: WebExtension.Action) {
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
         var badge = button.findViewWithTag<TextView>("extension-badge")
         if (badgeText == null) {
-            badge?.visibility = View.GONE
-        } else {
-            if (badge == null) {
-                badge = TextView(this).apply {
-                    tag = "extension-badge"
-                    textSize = 10f
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    isSingleLine = true
-                    minWidth = dp(16)
-                    setPadding(dp(2), 0, dp(2), 0)
-                    elevation = dp(3).toFloat()
-                    // 徽标叠在图标右上角，绝不作为图标旁边的独立控件。
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                button.addView(badge, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
-                ).apply { rightMargin = 0; topMargin = 0 })
-            }
-            val shownText = badgeText.take(4)
-            if (badge.text.toString() != shownText) badge.text = shownText
-            val textColor = action.badgeTextColor ?: Color.WHITE
-            if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
-            val backgroundColor = action.badgeBackgroundColor ?: BLUE
-            val currentBackgroundColor = (badge.background as? GradientDrawable)?.color?.defaultColor
-            if (currentBackgroundColor != backgroundColor) {
-                badge.background = rounded(backgroundColor, 10)
-            }
-            if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
+            if (badge != null && badge.visibility != View.GONE) badge.visibility = View.GONE
+            return
         }
+        if (badge == null) {
+            badge = TextView(this).apply {
+                tag = "extension-badge"
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                minWidth = dp(16)
+                setPadding(dp(2), 0, dp(2), 0)
+                elevation = dp(3).toFloat()
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            button.addView(badge, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
+            ))
+        }
+        val shownText = badgeText.take(4)
+        if (badge.text.toString() != shownText) badge.text = shownText
+        val textColor = action.badgeTextColor ?: Color.WHITE
+        if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
+        val backgroundColor = action.badgeBackgroundColor ?: BLUE
+        val currentBackgroundColor = (badge.background as? GradientDrawable)?.color?.defaultColor
+        if (currentBackgroundColor != backgroundColor) badge.background = rounded(backgroundColor, 10)
+        if (badge.visibility != View.VISIBLE) badge.visibility = View.VISIBLE
     }
 
     private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {
