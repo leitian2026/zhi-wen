@@ -1560,29 +1560,18 @@ class BrowserActivity : Activity() {
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             visibility = View.GONE
-            // 细轨道 + 圆角进度线：不再使用系统默认的粗实心横条。
+            // Edge 风格：不画底轨，只显示一条贴着工具栏下沿的细蓝色进度线。
             progressDrawable = LayerDrawable(arrayOf(
-                GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    setColor(Color.rgb(224, 231, 239))
-                    cornerRadius = dp(2).toFloat()
-                },
                 ClipDrawable(
                     GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         setColor(BLUE)
-                        cornerRadius = dp(2).toFloat()
                     },
                     Gravity.START,
                     ClipDrawable.HORIZONTAL
                 )
             )).apply {
-                setId(0, android.R.id.background)
-                setId(1, android.R.id.progress)
-                setLayerHeight(0, dp(1))
-                setLayerGravity(0, Gravity.CENTER_VERTICAL)
-                setLayerHeight(1, dp(2))
-                setLayerGravity(1, Gravity.CENTER_VERTICAL)
+                setId(0, android.R.id.progress)
             }
         }
 
@@ -1605,7 +1594,7 @@ class BrowserActivity : Activity() {
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
         // 进度条盖在页面顶端，不占布局空间（显示 / 隐藏时页面不会跳动）
-        pageFrame.addView(progressBar, FrameLayout.LayoutParams(MATCH, dp(3), Gravity.TOP))
+        pageFrame.addView(progressBar, FrameLayout.LayoutParams(MATCH, dp(1), Gravity.TOP))
         pageFrame.addView(
             buildFindBar(),
             FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
