@@ -20,6 +20,7 @@ class SettingsActivity : Activity() {
     private lateinit var searchValue: TextView
     private lateinit var homeValue: TextView
     private lateinit var downloadValue: TextView
+    private lateinit var diagValue: TextView
     private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,6 +66,12 @@ class SettingsActivity : Activity() {
         content.addView(settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) {
             chooseDownloadAsk()
         })
+        diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
+        content.addView(settingRow(
+            "诊断模式",
+            "开启后：菜单里出现“复制诊断日志”，网页控制台信息写入系统日志，点扩展按钮时显示阶段提示。关闭时没有任何额外工作。",
+            diagValue
+        ) { chooseDiagnostics() })
         content.addView(sectionTitle("隐私与隔离"))
         content.addView(infoCard(
             "独立存储空间",
@@ -167,6 +174,18 @@ class SettingsActivity : Activity() {
         }
         homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
         downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
+        diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
+    }
+
+    private fun chooseDiagnostics() {
+        val labels = arrayOf("已关闭", "已开启")
+        val selected = if (BrowserPrefs.diagnostics(this)) 1 else 0
+        AlertDialog.Builder(this).setTitle("诊断模式")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setDiagnostics(this, which == 1)
+                dialog.dismiss()
+                refreshValues()
+            }.setNegativeButton("取消", null).show()
     }
 
     private fun chooseDownloadAsk() {

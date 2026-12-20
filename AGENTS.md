@@ -122,4 +122,5 @@
 - 左上角账号名（`chip`）：点一下用当前标签的账号新开标签（`openTab(envId, startUrl())`，不弹选账号窗）。显示名由 `chipName` 决定：默认名“账号 N”只显示数字，自己起的名字最多 4 个字加省略号；账号名本身不改。
 - 标签条上标签的文字颜色用账号色（`styleStripTab`），当前标签加粗；新建标签的“选择账号”窗口里账号名整个用账号色（`coloredName`）。
 - 标签数方框 18dp（和刷新图标画出来的大小一致），平板工具栏里它的格子宽 32dp（方框两边各留 7dp，手机底栏不变）；扩展图标 20dp，格子宽 36dp、图标水平垂直居中（两边各留 8dp），数字角标贴在格子右上角（`marginEnd` 2dp）。
-- 扩展弹窗（`toggleExtensionPopup`）：显示失败时必须调用 `releaseExtensionPopup` 清掉残留状态；上一次残留的弹窗（`isShowing == false`）在下一次点击时先清掉，否则之后每次点击都会被当成“关闭”。锚点按钮不可用时退回贴在窗口右上角。弹窗右边缘对齐按钮右边缘、紧贴按钮下方（限制在屏幕内），用一次性缩放动画从按钮处展开。0.9.3 里点击盾牌时有三条临时诊断 Toast（“点击已收到”“收到弹窗请求”“弹窗已显示”，代码里标了“临时诊断”），定位到问题后要删掉。
+- 扩展弹窗（`toggleExtensionPopup`）：显示失败时必须调用 `releaseExtensionPopup` 清掉残留状态；上一次残留的弹窗（`isShowing == false`）在下一次点击时先清掉，否则之后每次点击都会被当成“关闭”。锚点按钮不可用时退回贴在窗口右上角。弹窗右边缘对齐按钮右边缘、紧贴按钮下方（限制在屏幕内），用一次性缩放动画从按钮处展开。
+- **诊断模式**（设置 →“诊断模式”，`BrowserPrefs.diagnostics`，默认关；`BrowserActivity.diagOn` 在 onCreate / onStart 读一次）：开着时 ① 菜单最后多一项“复制诊断日志”（`copyDiagnosticLog`：只在点它时用一次性后台线程跑一次 `logcat -d -t 5000`，按 `DIAG_FILTER` 筛 Gecko / 扩展 / 本应用相关的最近 400 行，前面加状态摘要 `diagnosticHeader`，复制到剪贴板；只能读到本应用主进程的日志，读不到不重试）；② `GeckoRuntimeSettings.setConsoleOutputEnabled(true)`，网页 / 浏览器侧 JS 控制台信息写进系统日志（`Gecko.runtime` 创建时按开关设，设置页回来 `onStart` 里开关变了立即同步）；③ 点扩展按钮时依次弹“点击已收到”“收到弹窗请求”“弹窗已显示”三条阶段提示。关着时三项都不做，没有任何额外工作。日志可能含访问过的网址。

@@ -17,6 +17,10 @@ object Gecko {
         synchronized(this) {
             runtime?.let { return it }
             val created = GeckoRuntime.create(context.applicationContext)
+            // 诊断模式开着时，网页控制台信息写进系统日志（默认关，关时没有任何额外开销）
+            if (BrowserPrefs.diagnostics(context.applicationContext)) {
+                created.settings.setConsoleOutputEnabled(true)
+            }
             runtime = created
             return created
         }

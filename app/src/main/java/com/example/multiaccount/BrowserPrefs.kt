@@ -12,6 +12,7 @@ object BrowserPrefs {
     private const val KEY_BOOKMARK_SORT = "bookmark_sort"
     private const val KEY_HISTORY_SORT = "history_sort"
     private const val KEY_EXT_HIDDEN = "ext_hidden"
+    private const val KEY_DIAG = "diagnostics"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -82,6 +83,15 @@ object BrowserPrefs {
         val set = HashSet(prefs.getStringSet(KEY_EXT_HIDDEN, emptySet()) ?: emptySet())
         val changed = if (hidden) set.add(id) else set.remove(id)
         if (changed) prefs.edit().putStringSet(KEY_EXT_HIDDEN, set).apply()
+    }
+
+    /** 诊断模式（默认关）：开了才显示“复制诊断日志”、才把网页控制台信息写进系统日志、点扩展按钮时才显示阶段提示。 */
+    fun diagnostics(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_DIAG, false)
+
+    fun setDiagnostics(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DIAG, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {
