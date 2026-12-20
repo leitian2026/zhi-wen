@@ -167,6 +167,64 @@
     pump(); // 没有可翻译的文字时也要通知“完成”
   }
 
+  // 诊断：只在用户触发直播聊天失败、或切走标签（诊断模式开着）时发一条文字给浏览器，浏览器没开诊断就忽略
+  function diag(text) {
+    try { port.postMessage({ type: "diag", text: String(text).slice(0, 1500) }); } catch (_) {}
+  }
+
+  function nodeBrief(el) {
+    if (!el || !el.tagName) return "?";
+    let s = el.tagName.toLowerCase();
+    if (el.id) s += "#" + el.id;
+    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+    if (cls) s += "." + cls;
+    return s;
+  }
+
+  function describePlayerCandidates() {
+    const parts = [];
+    const video = document.querySelector("video");
+    if (video) {
+      const chain = [];
+      let el = video;
+      for (let i = 0; el && i < 10; i++, el = el.parentElement) chain.push(nodeBrief(el));
+      parts.push("video祖先链: " + chain.join(" < "));
+    } else {
+      parts.push("没有video元素");
+    }
+    const ids = [];
+    for (const el of document.querySelectorAll("[id*='player' i]")) {
+      ids.push(nodeBrief(el));
+      if (ids.length >= 12) break;
+    }
+    parts.push("id含player: " + (ids.join(", ") || "无"));
+    const tags = new Set();
+    for (const el of document.querySelectorAll("*")) {
+      const t = el.tagName.toLowerCase();
+      if ((t.startsWith("ytm-") || t.startsWith("ytd-")) && /player|watch|live/.test(t)) tags.add(t);
+      if (tags.size >= 12) break;
+    }
+    parts.push("yt自定义标签: " + (Array.from(tags).join(", ") || "无"));
+    return parts.join(" | ");
+  }
+
+  let mediaWatching = false;
+  function reportMedia(label) {
+    const v = document.querySelector("video");
+    diag(label + "：video=" + (v ? ("paused=" + v.paused + " ended=" + v.ended + " readyState=" + v.readyState) : "无") +
+      " document.hidden=" + document.hidden + " visibilityState=" + document.visibilityState);
+  }
+
+  // 切走标签时由浏览器请求：立刻报一次状态，并只监听一次 pause / visibilitychange（事件触发，不轮询）
+  function diagMedia() {
+    reportMedia("切走时");
+    if (mediaWatching) return;
+    mediaWatching = true;
+    const v = document.querySelector("video");
+    if (v) v.addEventListener("pause", () => { mediaWatching = false; reportMedia("收到pause事件"); }, { once: true });
+    document.addEventListener("visibilitychange", () => reportMedia("收到visibilitychange"), { once: true });
+  }
+
   function toggleYoutubeChat(message) {
     const videoId = typeof message.videoId === "string" ? message.videoId : "";
     const expanded = message.expanded === true;
@@ -191,6 +249,7 @@
       "#player-container-outer, #player-container, ytm-player, ytd-player"
     );
     if (!player || !player.parentElement) {
+      diag("找不到直播播放器；页面 " + location.host + location.pathname + " | " + describePlayerCandidates());
       port.postMessage({ type: "youtubeChatResult", success: false, expanded: false, error: "找不到直播播放器，请等页面加载完成后重试" });
       return;
     }
@@ -247,6 +306,10 @@
     if (!message || typeof message !== "object") return;
     if (message.type === "youtubeChatToggle") {
       toggleYoutubeChat(message);
+      return;
+    }
+    if (message.type === "diagMedia") {
+      diagMedia();
       return;
     }
     if (message.type === "translate") {

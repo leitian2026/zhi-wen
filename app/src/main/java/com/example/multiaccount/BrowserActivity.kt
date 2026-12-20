@@ -689,7 +689,14 @@ class BrowserActivity : Activity() {
         closeFind()
         val prev = current
         if (prev != null && prev !== tab) {
-            prev.session?.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
+            val keepBg = BrowserPrefs.keepBackgroundMedia(this)
+            prev.session?.setActive(keepBg && isStarted)
+            if (diagOn) {
+                diagEvent("切走标签 ${prev.id.take(8)}：后台媒体开关=$keepBg，isStarted=$isStarted，旧会话${if (prev.session != null) "有" else "无"}")
+                try {
+                    translationPorts[prev.id]?.postMessage(JSONObject().put("type", "diagMedia"))
+                } catch (_: Exception) { }
+            }
             prev.session?.let { extensionController.setTabActive(it, false) }
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
@@ -2533,6 +2540,10 @@ class BrowserActivity : Activity() {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                         val data = message as? JSONObject ?: return
                         when (data.optString("type")) {
+                            "diag" -> {
+                                val text = data.optString("text")
+                                runOnUiThread { if (!isDestroyed) diagEvent("网页 ${tab.id.take(8)}：$text") }
+                            }
                             "youtubeChatResult" -> runOnUiThread {
                                 if (isDestroyed || translationPorts[tab.id] !== port) return@runOnUiThread
                                 val expanded = data.optBoolean("expanded")
