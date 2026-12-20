@@ -2088,6 +2088,7 @@ class BrowserActivity : Activity() {
                 FrameLayout(this).also {
                     it.clipChildren = false
                     it.clipToPadding = false
+                    it.background = ripple(20)
                     extensionActionRow.addView(it, LinearLayout.LayoutParams(dp(40), dp(40)))
                 }
             }
@@ -2117,9 +2118,7 @@ class BrowserActivity : Activity() {
     ) {
         val title = action.title?.takeIf { it.isNotBlank() } ?: extension.metaData.name ?: extension.id
         button.contentDescription = title
-        // 与地址栏工具栏使用相同的白色底，不再给扩展栏单独铺一块不同颜色。
-        button.setBackgroundColor(Color.TRANSPARENT)
-        button.background = ripple(20)
+        // 按钮背景只在创建时设置；Action 更新时不重设背景，避免加载期间闪烁。
         button.setOnClickListener {
             extensionPopupAnchor = button
             action.click()
@@ -2130,23 +2129,26 @@ class BrowserActivity : Activity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
         }.also {
-            button.addView(it, 0, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+            // 图标和徽标全部限制在 40dp 工具栏按钮内部，与标签数量按钮同尺寸。
+            button.addView(it, 0, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
         }
-        iconView.tag = icon
-        val cached = extensionIconCache.get(icon)
-        if (cached != null) {
-            iconView.setImageBitmap(cached)
-        } else {
-            iconView.setImageDrawable(null)
-            icon.getBitmap(dp(30)).accept(
-                GeckoResult.Consumer<Bitmap> { bitmap ->
-                    if (!isDestroyed && iconView.parent === button && iconView.tag === icon) {
-                        extensionIconCache.put(icon, bitmap)
-                        iconView.setImageBitmap(bitmap)
-                    }
-                },
-                GeckoResult.Consumer<Throwable?> { }
-            )
+        // 只有图标资源真正变化时才重新加载；缓存未命中时保留旧图，避免先清空再闪现。
+        if (iconView.tag != icon) {
+            iconView.tag = icon
+            val cached = extensionIconCache.get(icon)
+            if (cached != null) {
+                iconView.setImageBitmap(cached)
+            } else {
+                icon.getBitmap(dp(24)).accept(
+                    GeckoResult.Consumer<Bitmap> { bitmap ->
+                        if (!isDestroyed && iconView.parent === button && iconView.tag == icon) {
+                            extensionIconCache.put(icon, bitmap)
+                            iconView.setImageBitmap(bitmap)
+                        }
+                    },
+                    GeckoResult.Consumer<Throwable?> { }
+                )
+            }
         }
 
         val badgeText = action.badgeText?.takeIf { it.isNotBlank() }
@@ -2157,16 +2159,16 @@ class BrowserActivity : Activity() {
             if (badge == null) {
                 badge = TextView(this).apply {
                     tag = "extension-badge"
-                    textSize = 11f
+                    textSize = 10f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
-                    minWidth = dp(19)
-                    setPadding(dp(4), 0, dp(4), 0)
+                    minWidth = dp(16)
+                    setPadding(dp(2), 0, dp(2), 0)
                     elevation = dp(2).toFloat()
                 }
                 button.addView(badge, FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(19), Gravity.TOP or Gravity.END
-                ).apply { rightMargin = dp(1); topMargin = dp(1) })
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
+                ).apply { rightMargin = dp(2); topMargin = dp(2) })
             }
             badge.text = badgeText.take(4)
             badge.setTextColor(action.badgeTextColor ?: Color.WHITE)
