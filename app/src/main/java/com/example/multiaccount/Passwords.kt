@@ -157,7 +157,8 @@ object PasswordVault {
         val parsed=try{URI(if(raw.contains("://"))raw else "https://"+raw)}catch(_:Exception){return emptyList()}
         val hostName=parsed.host?.lowercase(Locale.ROOT)?.trimEnd('.')?.takeIf{it.isNotBlank()} ?: return emptyList()
         val port=parsed.port
-        val schemes=if(parsed.scheme.equals("http",true)||parsed.scheme.equals("https",true)) listOf(parsed.scheme.lowercase(Locale.ROOT)) else listOf("https","http")
+        val hasExplicitScheme=raw.contains("://")
+        val schemes=if(hasExplicitScheme) listOf(parsed.scheme.lowercase(Locale.ROOT)) else listOf("https","http")
         val origins=schemes.map{scheme->scheme+"://"+hostName+(if(port>=0) ":$port" else "")}
         val helper=helper(context)
         val out=ArrayList<SavedLogin>()
