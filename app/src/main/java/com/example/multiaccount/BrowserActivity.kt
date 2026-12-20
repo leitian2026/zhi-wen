@@ -111,6 +111,7 @@ class BrowserActivity : Activity() {
     private var lastDownX = -1f
     private var lastDownY = -1f
     private lateinit var startPage: View
+    private lateinit var pageCover: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
@@ -1430,11 +1431,12 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab) {
         val blank = tab.url == null
-        // 只有没有网址时显示起始页。开始导航后立即露出 GeckoView 的白色页面底色，
-        // 不再用起始页遮住网页直到 FCP；GeckoView 后续绘制到达时会自然呈现内容。
+        // 有网址但新页面尚未首绘时，用纯白遮罩挡住 GeckoView 可能残留的旧 Surface 帧。
+        // 首次内容绘制回调到达后由 markPainted 撤掉；不影响 Gecko 的网页缓存。
         startPage.animate().cancel()
         startPage.alpha = 1f
         startPage.visibility = if (blank) View.VISIBLE else View.GONE
+        pageCover.visibility = if (!blank && !tab.painted) View.VISIBLE else View.GONE
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             val text = tab.url ?: ""
@@ -1495,12 +1497,11 @@ class BrowserActivity : Activity() {
         )
     }
 
-    /** 第一个网页画出来了（或加载已结束，包括失败显示错误页）：撤掉起始页。 */
+    /** 新页面首绘后撤掉白色遮罩，避免重新挂载会话时露出上一页面的残留帧。 */
     private fun markPainted(tab: Tab) {
         if (tab.painted) return
         tab.painted = true
-        if (tab !== current || startPage.visibility != View.VISIBLE) return
-        // 起始页已在导航开始时撤下；这里只记录首绘状态，不再延迟网页显示或叠加淡出动画。
+        if (tab === current) pageCover.visibility = View.GONE
     }
 
     private fun updateTabCount() {
@@ -1569,6 +1570,13 @@ class BrowserActivity : Activity() {
             setBackgroundColor(Color.WHITE)
         }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
+        // 新页面首帧到达前遮住 GeckoView 可能残留的上一页面 Surface 帧。
+        pageCover = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+            isClickable = true
+        }
+        pageFrame.addView(pageCover, FrameLayout.LayoutParams(MATCH, MATCH))
         startPage = buildStartPage()
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
@@ -2394,7 +2402,7 @@ class BrowserActivity : Activity() {
     private fun load(tab: Tab, uri: String) {
         diagLoadEvent(tab, "进入 load() host=${hostOf(uri)}")
         val old = tab.url
-        // 从起始页打开第一个网页：网页画出来之前起始页继续盖着（见 updateLocation / markPainted）
+        // 从起始页打开网页：先显示白色遮罩，直到新页面首绘（见 updateLocation / markPainted）
         if (old == null) {
             tab.painted = false
             tab.started = false
