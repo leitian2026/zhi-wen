@@ -12,6 +12,7 @@ import org.mozilla.geckoview.GeckoResult
 import java.net.URI
 import java.security.KeyStore
 import java.util.UUID
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -79,7 +80,13 @@ object PasswordVault {
         if((scheme!="http"&&scheme!="https")||host.isNullOrBlank())null
         else scheme+"://"+host+(if(u.port>=0)":"+u.port else "")
     }catch(_:Exception){null}
-    private fun host(value:String):String?=try{URI(value).host?.lowercase()}catch(_:Exception){null}
+    private fun host(value:String):String?=try {
+        val raw=value.trim()
+        val parsed=URI(if(raw.contains("://")) raw else "https://"+raw)
+        parsed.host?.lowercase(Locale.ROOT)?.trimEnd('.')?.takeIf{it.isNotBlank()}
+    }catch(_:Exception){null}
+    /** GeckoView 传入的 domain 可能是主机名，也可能带 scheme / 端口；只按规范化后的精确主机匹配。 */
+    private fun domainHost(value:String):String?=host(value)
     fun list(context:Context,accountId:String):List<SavedLogin>{
         val out=ArrayList<SavedLogin>()
         val helper=Helper(context.applicationContext)
@@ -147,7 +154,9 @@ object PasswordVault {
         override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
             if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
-            val hostName=domain.lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val hostName=domainHost(domain) ?: return GeckoResult.fromValue(emptyArray())
+            // 同一网站可保存多组账号；全部返回给 GeckoView，由 onLoginSelect 让用户选择。
+            // 只匹配完全相同的主机名，不向相邻子域名泄露凭据。
             return GeckoResult.fromValue(list(ctx,id).filter{host(it.origin)==hostName}.map{toGecko(it)}.toTypedArray())
         }
         override fun onLoginFetch():GeckoResult<Array<Autocomplete.LoginEntry>>{
