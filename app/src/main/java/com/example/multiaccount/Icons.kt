@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -101,6 +101,22 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                 path.moveTo(3.5f, 6f); path.lineTo(9.5f, 6f); path.lineTo(11.5f, 8.5f)
                 path.lineTo(20.5f, 8.5f); path.lineTo(20.5f, 19f); path.lineTo(3.5f, 19f); path.close()
                 canvas.drawPath(path, fill)
+            }
+            Kind.SORT -> {
+                canvas.drawLine(5f, 7f, 19f, 7f, stroke)
+                canvas.drawLine(8f, 12f, 16f, 12f, stroke)
+                canvas.drawLine(10.5f, 17f, 13.5f, 17f, stroke)
+            }
+            Kind.FOLDER_ADD -> {
+                path.moveTo(3.5f, 6f); path.lineTo(9.5f, 6f); path.lineTo(11.5f, 8.5f)
+                path.lineTo(20.5f, 8.5f); path.lineTo(20.5f, 19f); path.lineTo(3.5f, 19f); path.close()
+                canvas.drawPath(path, stroke)
+                canvas.drawLine(12f, 11.2f, 12f, 16.2f, stroke)
+                canvas.drawLine(9.5f, 13.7f, 14.5f, 13.7f, stroke)
+            }
+            Kind.CHECK -> {
+                path.moveTo(5f, 12.5f); path.lineTo(10f, 17.5f); path.lineTo(19f, 7f)
+                canvas.drawPath(path, stroke)
             }
             Kind.FILE -> {
                 path.moveTo(7f, 3.5f); path.lineTo(14f, 3.5f); path.lineTo(18f, 7.5f)

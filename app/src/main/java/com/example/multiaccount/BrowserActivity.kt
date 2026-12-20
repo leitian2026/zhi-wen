@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.util.LruCache
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.BitmapDrawable
@@ -45,6 +46,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.Toast
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -54,6 +56,12 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
+import java.text.Collator
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
 
 /**
  * 主界面（启动入口），手机布局，多标签。
@@ -117,7 +125,11 @@ class BrowserActivity : Activity() {
     private lateinit var listHistIcon: ImageView
     private lateinit var listHistLine: View
     private lateinit var listTitle: TextView
-    private lateinit var listClear: TextView
+    private lateinit var listSort: ImageView
+    private lateinit var listAddFolder: ImageView
+    private lateinit var listHistBar: View
+    private lateinit var listAccount: TextView
+    private lateinit var listView: ListView
     private lateinit var listEmpty: TextView
     private lateinit var listAdapter: PageListAdapter
     private val listRows = ArrayList<ListRow>()
@@ -125,7 +137,21 @@ class BrowserActivity : Activity() {
     private var listEnvId: String? = null
     private lateinit var bookmarkStore: BookmarkStore
     private val bookmarks = ArrayList<Bookmark>()
+    private val bookmarkFolders = ArrayList<BookmarkFolder>()
+    /** 书签页当前打开的文件夹 id；null = 最外层。 */
+    private var listFolder: String? = null
+    private var bookmarkSort = SORT_OPENED
+    private var historySort = HSORT_NEWEST
+    private val collator: Collator by lazy(LazyThreadSafetyMode.NONE) { Collator.getInstance(Locale.CHINA) }
     private lateinit var history: History
+
+    // 书签 / 历史页的网站图标：解码后的小图放在内存里（最多 ICON_CACHE 个，关页清空）；
+    // 没有图标的网站排队，一次只拉一个，只拉还在屏幕上的行（见 queueIcon / pumpIcons）
+    private val iconCache = LruCache<String, Bitmap>(ICON_CACHE)
+    private val iconQueue = ArrayDeque<String>()
+    private val iconQueued = HashSet<String>()
+    private var iconFetching: String? = null
+    private var iconPumpPosted = false
     /** 菜单里的“下载”页（见 DownloadsPage.kt）；网页文字选中后的选项条（见 SelectionBar.kt）。 */
     private lateinit var downloadsPage: DownloadsPage
     private lateinit var selectionBar: SelectionBar
@@ -155,9 +181,19 @@ class BrowserActivity : Activity() {
     private class StripTab(val root: View, val label: TextView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
-    /** 书签 / 历史页里的一行；ref 是对应的 Bookmark 或 History.Entry。 */
-    private class ListRow(val title: String, val url: String, val ref: Any)
-    private class ListHolder(val root: View, val title: TextView, val url: TextView, val del: View)
+    /** 书签 / 历史页里的一行；kind 见 ROW_*，ref 是对应的 Bookmark / BookmarkFolder / History.Entry（分组标题没有）。 */
+    private class ListRow(val kind: Int, val title: String, val url: String = "", val ref: Any? = null, val count: Int = 0) {
+        val host: String by lazy(LazyThreadSafetyMode.NONE) { Uri.parse(url).host ?: url }
+        val site: String? by lazy(LazyThreadSafetyMode.NONE) { if (url.isEmpty()) null else Favicons.site(url) }
+    }
+    private class ListHolder(
+        val root: View, val badge: View, val pic: ImageView, val letter: TextView,
+        val title: TextView, val sub: TextView, val action: View,
+        val light: Drawable, val dark: Drawable, val folderIcon: Drawable
+    ) {
+        /** 这一行当前显示的网站（图标拉到后按它找到要刷新的行）。 */
+        var site: String? = null
+    }
 
     private var envs: Map<String, Env> = emptyMap()
     private val tabs = ArrayList<Tab>()
@@ -291,7 +327,11 @@ class BrowserActivity : Activity() {
         shortcutStore = ShortcutStore(this)
         shortcuts.addAll(shortcutStore.load())
         bookmarkStore = BookmarkStore(this)
-        bookmarks.addAll(bookmarkStore.load())
+        val bookmarkData = bookmarkStore.load()
+        bookmarks.addAll(bookmarkData.items)
+        bookmarkFolders.addAll(bookmarkData.folders)
+        bookmarkSort = BrowserPrefs.bookmarkSort(this)
+        historySort = BrowserPrefs.historySort(this)
         history = History(this)
 
         setContentView(buildUi())
@@ -371,7 +411,7 @@ class BrowserActivity : Activity() {
             return
         }
         if (listPage.visibility == View.VISIBLE) {
-            closeList()
+            listBackAction()
             return
         }
         if (switcher.visibility == View.VISIBLE) {
@@ -2046,7 +2086,7 @@ class BrowserActivity : Activity() {
         val i = bookmarks.indexOfFirst { it.url == url }
         if (i >= 0) {
             bookmarks.removeAt(i)
-            bookmarkStore.save(bookmarks)
+            saveBookmarks()
             updateStar()
             Toast.makeText(this, "已移除书签", Toast.LENGTH_SHORT).show()
         } else {
@@ -2073,11 +2113,35 @@ class BrowserActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
             setPadding(dp(4), dp(10), dp(4), 0)
         }
+        // 文件夹：默认最外层；一个文件夹都没有时不显示这一行
+        var pickedFolder: String? = null
+        fun folderLabel(): String =
+            "文件夹：" + (bookmarkFolders.firstOrNull { it.id == pickedFolder }?.name ?: "全部书签")
+        val folderRow = TextView(this).apply {
+            text = folderLabel()
+            textSize = 14f
+            setTextColor(BLUE)
+            setPadding(dp(4), dp(14), dp(4), dp(4))
+            visibility = if (bookmarkFolders.isEmpty()) View.GONE else View.VISIBLE
+            setOnClickListener {
+                val names = ArrayList<String>()
+                names.add("全部书签")
+                for (f in bookmarkFolders) names.add(f.name)
+                AlertDialog.Builder(this@BrowserActivity)
+                    .setTitle("文件夹")
+                    .setItems(names.toTypedArray()) { _, which ->
+                        pickedFolder = if (which == 0) null else bookmarkFolders[which - 1].id
+                        text = folderLabel()
+                    }
+                    .show()
+            }
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(8), dp(24), 0)
             addView(nameInput, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(urlText, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(folderRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle("添加书签")
@@ -2085,8 +2149,8 @@ class BrowserActivity : Activity() {
             .setPositiveButton("完成") { _, _ ->
                 val title = nameInput.text.toString().trim().ifBlank { defaultTitle }
                 if (bookmarks.none { it.url == url }) {
-                    bookmarks.add(0, Bookmark(title, url))
-                    bookmarkStore.save(bookmarks)
+                    bookmarks.add(0, Bookmark(title, url, pickedFolder, System.currentTimeMillis()))
+                    saveBookmarks()
                 }
                 updateStar()
                 Toast.makeText(this, "已添加书签", Toast.LENGTH_SHORT).show()
@@ -2179,51 +2243,120 @@ class BrowserActivity : Activity() {
         releaseUrlFocus()
     }
 
-    /** 书签 / 历史共用的全屏列表页。ListView 只给看得见的行绑定数据。 */
+    /**
+     * 书签 / 历史共用的列表页。ListView 只给看得见的行绑定数据。
+     * 行有三种视图：分组标题、历史行（右边圆形 ×）、书签 / 文件夹行（右边 ⋮）。
+     */
     private inner class PageListAdapter : BaseAdapter() {
         override fun getCount(): Int = listRows.size
         override fun getItem(position: Int): Any = listRows[position]
         override fun getItemId(position: Int): Long = position.toLong()
+        override fun getViewTypeCount(): Int = 3
+        override fun getItemViewType(position: Int): Int = when (listRows[position].kind) {
+            ROW_HEADER -> 0
+            ROW_HISTORY -> 1
+            else -> 2
+        }
+        override fun areAllItemsEnabled(): Boolean = false
+        override fun isEnabled(position: Int): Boolean = listRows[position].kind != ROW_HEADER
+
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val holder = (convertView?.tag as? ListHolder) ?: buildListRow().also { it.root.tag = it }
             val row = listRows[position]
+            if (row.kind == ROW_HEADER) {
+                val tv = (convertView as? TextView) ?: buildHeaderRow()
+                tv.text = row.title
+                return tv
+            }
+            val holder = (convertView?.tag as? ListHolder)
+                ?: buildListRow(row.kind == ROW_HISTORY).also { it.root.tag = it }
             holder.title.text = row.title
-            holder.url.text = row.url
-            holder.del.setOnClickListener { deleteListRow(row) }
+            if (row.kind == ROW_FOLDER) {
+                holder.sub.text = "${row.count} 个书签"
+                holder.site = null
+                holder.letter.visibility = View.GONE
+                holder.pic.visibility = View.VISIBLE
+                holder.pic.setImageDrawable(holder.folderIcon)
+                holder.badge.background = holder.light
+            } else {
+                holder.sub.text = row.host
+                holder.site = row.site
+                bindRowIcon(holder, row.title, row.site)
+            }
+            holder.action.setOnClickListener { onRowAction(row, holder.action) }
             return holder.root
         }
     }
 
-    private fun buildListRow(): ListHolder {
+    private fun buildHeaderRow(): TextView = TextView(this).apply {
+        textSize = 14f
+        setTextColor(Color.rgb(70, 80, 95))
+        setPadding(dp(16), dp(18), dp(16), dp(8))
+    }
+
+    private fun buildListRow(history: Boolean): ListHolder {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(8), dp(4), dp(8))
+            setPadding(dp(16), dp(8), dp(8), dp(8))
         }
-        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val light = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(228, 236, 250)) }
+        val dark = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(142, 150, 162)) }
+        val badge = FrameLayout(this)
+        val pic = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+        }
+        val letter = TextView(this).apply {
+            textSize = 17f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        badge.addView(pic, FrameLayout.LayoutParams(MATCH, MATCH))
+        badge.addView(letter, FrameLayout.LayoutParams(MATCH, MATCH))
+        root.addView(badge, LinearLayout.LayoutParams(dp(40), dp(40)))
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(8), 0)
+        }
         val title = TextView(this).apply {
-            textSize = 15f
+            textSize = 16f
             setTextColor(INK)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val url = TextView(this).apply {
-            textSize = 12f
+        val sub = TextView(this).apply {
+            textSize = 13f
             setTextColor(MUTED)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         info.addView(title)
-        info.addView(url)
+        info.addView(sub)
         root.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val del = iconButton(Icon.Kind.CLOSE, "删除") {}
-        root.addView(del, LinearLayout.LayoutParams(dp(44), dp(44)))
-        return ListHolder(root, title, url, del)
+        val action: View
+        if (history) {
+            // 历史行：圆形的 ×，点它删除这一条
+            action = ImageView(this).apply {
+                setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(16)))
+                scaleType = ImageView.ScaleType.CENTER
+                contentDescription = "删除"
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(233, 236, 240)) }
+                foreground = ripple(16)
+            }
+            root.addView(action, LinearLayout.LayoutParams(dp(32), dp(32)).apply { rightMargin = dp(8) })
+        } else {
+            action = iconButton(Icon.Kind.MORE, "更多") {}
+            root.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        return ListHolder(root, badge, pic, letter, title, sub, action, light, dark, Icon(Icon.Kind.FOLDER, BLUE, dp(22)))
     }
 
     /**
      * 书签 / 历史页。平板（宽度 >= TABLET_DP）：贴右的面板 + 半透明遮罩，顶上一排图标（书签 / 历史 / 下载 / 关闭），
      * 和下载页一样；手机：全屏，顶部是返回箭头。两种形式用同一套视图，只在 layoutListPanel 里切换显示。
+     * 大标题右边是排序图标（书签页还有新建文件夹图标）；历史页标题下面是“删除浏览数据…”。
      */
     private fun buildListPage(): FrameLayout {
         val outer = FrameLayout(this).apply {
@@ -2238,7 +2371,7 @@ class BrowserActivity : Activity() {
         outer.addView(listScrim, FrameLayout.LayoutParams(MATCH, MATCH))
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(245, 247, 250))
+            setBackgroundColor(Color.WHITE)
             isClickable = true
         }
         listPanel = box
@@ -2262,16 +2395,17 @@ class BrowserActivity : Activity() {
         val closeIcon = ImageView(this).apply { setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(26))) }
         listTabsRow.addView(listTabCell(closeIcon, null) { closeList() }, LinearLayout.LayoutParams(0, MATCH, 1f))
         box.addView(listTabsRow, LinearLayout.LayoutParams(MATCH, dp(52)))
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
+            setPadding(dp(4), dp(8), dp(4), dp(4))
             setBackgroundColor(Color.WHITE)
         }
-        listBack = iconButton(Icon.Kind.BACK, "返回") { closeList() }
+        listBack = iconButton(Icon.Kind.BACK, "返回") { listBackAction() }
         header.addView(listBack, LinearLayout.LayoutParams(dp(48), dp(48)))
         listTitle = TextView(this).apply {
-            textSize = 18f
+            textSize = 24f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(INK)
             setPadding(dp(8), 0, 0, 0)
@@ -2279,26 +2413,47 @@ class BrowserActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         header.addView(listTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        listClear = TextView(this).apply {
-            text = "清空"
+        listSort = iconButton(Icon.Kind.SORT, "排序") { showSortMenu(listSort) }
+        header.addView(listSort, LinearLayout.LayoutParams(dp(44), dp(44)))
+        listAddFolder = iconButton(Icon.Kind.FOLDER_ADD, "新建文件夹") { promptNewFolder() }
+        header.addView(listAddFolder, LinearLayout.LayoutParams(dp(44), dp(44)))
+        box.addView(header, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 只有历史页显示：蓝色的“删除浏览数据…”，右边是当前账号名
+        val histBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        val clearLink = TextView(this).apply {
+            text = "删除浏览数据…"
             textSize = 15f
             setTextColor(BLUE)
-            gravity = Gravity.CENTER
-            setPadding(dp(16), 0, dp(16), 0)
-            background = rowRipple()
+            setPadding(0, dp(10), dp(12), dp(10))
             setOnClickListener { confirmClearHistory() }
         }
-        header.addView(listClear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)))
-        box.addView(header, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        histBar.addView(clearLink, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        listAccount = TextView(this).apply {
+            textSize = 13f
+            setTextColor(MUTED)
+            gravity = Gravity.END
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        histBar.addView(listAccount, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        listHistBar = histBar
+        box.addView(histBar, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(View(this).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(MATCH, dp(1)))
 
         val frame = FrameLayout(this)
         listAdapter = PageListAdapter()
-        val list = ListView(this).apply {
+        listView = ListView(this).apply {
             setBackgroundColor(Color.WHITE)
             adapter = listAdapter
-            divider = ColorDrawable(DIVIDER)
-            dividerHeight = dp(1)
+            divider = null
+            dividerHeight = 0
             setOnItemClickListener { _, _, position, _ ->
                 listRows.getOrNull(position)?.let { openFromList(it) }
             }
@@ -2309,7 +2464,7 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
-        frame.addView(list, FrameLayout.LayoutParams(MATCH, MATCH))
+        frame.addView(listView, FrameLayout.LayoutParams(MATCH, MATCH))
         frame.addView(listEmpty, FrameLayout.LayoutParams(MATCH, MATCH))
         box.addView(frame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         return outer
@@ -2335,8 +2490,6 @@ class BrowserActivity : Activity() {
         if (wide) {
             listScrim.visibility = View.VISIBLE
             listTabs.visibility = View.VISIBLE
-            listBack.visibility = View.GONE
-            listTitle.setPadding(dp(16), 0, 0, 0)
             lp.width = maxOf(dp(360), widthPx / 2).coerceAtMost(widthPx)
             lp.height = MATCH
             lp.gravity = Gravity.END or Gravity.TOP
@@ -2344,14 +2497,22 @@ class BrowserActivity : Activity() {
         } else {
             listScrim.visibility = View.GONE
             listTabs.visibility = View.GONE
-            listBack.visibility = View.VISIBLE
-            listTitle.setPadding(dp(8), 0, 0, 0)
             lp.width = MATCH
             lp.height = MATCH
             lp.gravity = Gravity.TOP
             lp.topMargin = 0
         }
         listPanel.layoutParams = lp
+        updateListBack()
+    }
+
+    /** 返回箭头：手机一直显示；平板只在书签的文件夹里显示（回上一级）。 */
+    private fun updateListBack() {
+        val wide = resources.configuration.screenWidthDp >= TABLET_DP
+        val inFolder = listMode == LIST_BOOKMARKS && listFolder != null
+        val show = !wide || inFolder
+        listBack.visibility = if (show) View.VISIBLE else View.GONE
+        listTitle.setPadding(if (show) dp(8) else dp(16), 0, 0, 0)
     }
 
     /** v 的顶边相对整个界面（listPage 的父布局）的位置：沿着父视图一路把 top 加上去。 */
@@ -2383,71 +2544,545 @@ class BrowserActivity : Activity() {
         }
         listMode = mode
         listEnvId = tab?.envId
-        listRows.clear()
-        if (mode == LIST_BOOKMARKS) {
-            for (b in bookmarks) listRows.add(ListRow(b.title.ifBlank { hostOf(b.url) }, b.url, b))
-        } else {
-            for (e in history.all()) {
-                if (e.envId == listEnvId) listRows.add(ListRow(e.title.ifBlank { hostOf(e.url) }, e.url, e))
-            }
-        }
+        listFolder = null
+        rebuildListRows()
         refreshListHeader()
         refreshListTabs()
         listAdapter.notifyDataSetChanged()
+        listView.setSelection(0)
         layoutListPanel()
         listPage.visibility = View.VISIBLE
     }
 
+    private fun rebuildListRows() {
+        listRows.clear()
+        if (listMode == LIST_BOOKMARKS) buildBookmarkRows() else buildHistoryRows()
+    }
+
+    private fun <T> sortItems(
+        src: List<T>, mode: Int,
+        label: (T) -> String, added: (T) -> Long, opened: (T) -> Long
+    ): List<T> = when (mode) {
+        SORT_MANUAL -> src
+        SORT_NEWEST -> src.sortedByDescending { added(it) }
+        SORT_OLDEST -> src.asReversed().sortedBy { added(it) }
+        SORT_OPENED -> src.sortedByDescending { opened(it) }
+        SORT_AZ -> src.sortedWith(Comparator { a, b -> collator.compare(label(a), label(b)) })
+        else -> src.sortedWith(Comparator { a, b -> collator.compare(label(b), label(a)) })
+    }
+
+    /** 书签页的行：最外层先是文件夹，再是没放进文件夹的书签；在文件夹里只有这个文件夹的书签。 */
+    private fun buildBookmarkRows() {
+        val folderId = listFolder
+        if (folderId == null) {
+            val fs = sortItems(bookmarkFolders, bookmarkSort, { it.name }, { it.added }, { it.opened })
+            for (f in fs) {
+                listRows.add(ListRow(ROW_FOLDER, f.name, "", f, bookmarks.count { it.folder == f.id }))
+            }
+        }
+        val items = bookmarks.filter { it.folder == folderId }
+        val sorted = sortItems(items, bookmarkSort, { it.title.ifBlank { hostOf(it.url) } }, { it.added }, { it.opened })
+        for (b in sorted) listRows.add(ListRow(ROW_BOOKMARK, b.title.ifBlank { hostOf(b.url) }, b.url, b))
+    }
+
+    private fun historyRow(e: History.Entry) = ListRow(ROW_HISTORY, e.title.ifBlank { hostOf(e.url) }, e.url, e)
+
+    /** 历史页的行：按日期 / 网站分组的带标题行，或 A–Z、Z–A 的平铺列表。 */
+    private fun buildHistoryRows() {
+        val envId = listEnvId
+        val src = history.all().filter { it.envId == envId } // 最新在前
+        when (historySort) {
+            HSORT_NEWEST -> addDateGroups(src)
+            HSORT_OLDEST -> addDateGroups(src.asReversed())
+            HSORT_SITE -> {
+                val groups = LinkedHashMap<String, ArrayList<History.Entry>>()
+                for (e in src) groups.getOrPut(hostOf(e.url)) { ArrayList() }.add(e)
+                for ((host, entries) in groups) {
+                    listRows.add(ListRow(ROW_HEADER, host))
+                    for (e in entries) listRows.add(historyRow(e))
+                }
+            }
+            else -> {
+                val mode = if (historySort == HSORT_AZ) SORT_AZ else SORT_ZA
+                val sorted = sortItems(src, mode, { it.title.ifBlank { hostOf(it.url) } }, { it.time }, { it.time })
+                for (e in sorted) listRows.add(historyRow(e))
+            }
+        }
+    }
+
+    private fun zeroTime(cal: Calendar) {
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+    }
+
+    /** 按天分组：今天 – 日期、昨天 – 日期、更早的只写日期。list 已经按时间排好，换一天就加一个标题行。 */
+    private fun addDateGroups(list: List<History.Entry>) {
+        val fmt = SimpleDateFormat("yyyy年M月d日", Locale.CHINA)
+        val cal = Calendar.getInstance()
+        zeroTime(cal)
+        val todayStart = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        val yesterdayStart = cal.timeInMillis
+        var curStart = 0L
+        var curEnd = 0L // 起点 = 终点 = 0：第一条一定会开一个新分组
+        for (e in list) {
+            if (e.time < curStart || e.time >= curEnd) {
+                cal.timeInMillis = e.time
+                zeroTime(cal)
+                curStart = cal.timeInMillis
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+                curEnd = cal.timeInMillis
+                val date = fmt.format(Date(curStart))
+                val head = when (curStart) {
+                    todayStart -> "今天 – $date"
+                    yesterdayStart -> "昨天 – $date"
+                    else -> date
+                }
+                listRows.add(ListRow(ROW_HEADER, head))
+            }
+            listRows.add(historyRow(e))
+        }
+    }
+
+    /** 标题（书签 / 文件夹名 / 历史记录）、各个按钮的显示、空列表提示。 */
     private fun refreshListHeader() {
-        if (listMode == LIST_BOOKMARKS) {
-            listTitle.text = "书签 · ${listRows.size}"
-            listClear.visibility = View.GONE
-            listEmpty.text = "还没有书签，在网页的菜单里选“添加书签”"
-        } else {
+        val bm = listMode == LIST_BOOKMARKS
+        val folder = listFolder?.let { id -> bookmarkFolders.firstOrNull { it.id == id } }
+        listTitle.text = if (bm) (folder?.name ?: "书签") else "历史记录"
+        listAddFolder.visibility = if (bm && folder == null) View.VISIBLE else View.GONE
+        listHistBar.visibility = if (bm) View.GONE else View.VISIBLE
+        if (!bm) {
             val name = listEnvId?.let { envs[it]?.name } ?: ""
-            listTitle.text = "历史记录 · $name"
-            listClear.visibility = if (listRows.isEmpty()) View.GONE else View.VISIBLE
-            listEmpty.text = "这个账号还没有历史记录"
+            listAccount.text = "账号：$name"
+        }
+        listEmpty.text = when {
+            !bm -> "这个账号还没有历史记录"
+            folder != null -> "这个文件夹是空的"
+            else -> "还没有书签，在网页的菜单里选“添加书签”"
         }
         listEmpty.visibility = if (listRows.isEmpty()) View.VISIBLE else View.GONE
+        updateListBack()
     }
 
     private fun closeList() {
         listPage.visibility = View.GONE
         listMode = LIST_NONE
+        listFolder = null
         listRows.clear()
         listAdapter.notifyDataSetChanged()
+        // 关页后不再拉图标，也不占内存：队列清空，解码的小图丢掉（下次要用再从文件读）
+        iconQueue.clear()
+        iconQueued.clear()
+        iconCache.evictAll()
+    }
+
+    /** 返回箭头 / 返回键：在书签的文件夹里回最外层，否则关闭列表页。 */
+    private fun listBackAction() {
+        if (listMode == LIST_BOOKMARKS && listFolder != null) {
+            listFolder = null
+            showCurrentList()
+        } else {
+            closeList()
+        }
+    }
+
+    /** 重新排行并刷新（只在用户改排序 / 进出文件夹 / 编辑移动书签时调用），回到列表顶部。 */
+    private fun showCurrentList() {
+        rebuildListRows()
+        refreshListHeader()
+        listAdapter.notifyDataSetChanged()
+        listView.setSelection(0)
     }
 
     private fun openFromList(row: ListRow) {
-        val tab = current
-        if (tab == null) {
-            Toast.makeText(this, "先新建标签", Toast.LENGTH_SHORT).show()
-            return
+        when (row.kind) {
+            ROW_HEADER -> {}
+            ROW_FOLDER -> {
+                val f = row.ref as? BookmarkFolder ?: return
+                f.opened = System.currentTimeMillis()
+                saveBookmarks()
+                listFolder = f.id
+                showCurrentList()
+            }
+            else -> {
+                val tab = current
+                if (tab == null) {
+                    Toast.makeText(this, "先新建标签", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (row.kind == ROW_BOOKMARK) {
+                    (row.ref as? Bookmark)?.let {
+                        it.opened = System.currentTimeMillis()
+                        saveBookmarks()
+                    }
+                }
+                closeList()
+                load(tab, row.url)
+            }
         }
-        closeList()
-        load(tab, row.url)
     }
 
-    private fun deleteListRow(row: ListRow) {
-        val ref = row.ref
-        if (ref is Bookmark) {
-            bookmarks.remove(ref)
-            bookmarkStore.save(bookmarks)
-            updateStar() // 当前网页正好是这条书签时，星星变回未收藏
-        } else if (ref is History.Entry) {
-            history.remove(ref)
+    private fun saveBookmarks() {
+        bookmarkStore.save(bookmarks, bookmarkFolders)
+    }
+
+    /** 从列表里去掉一行（不重排）；它是某个分组里的最后一行时，分组标题也一起去掉。 */
+    private fun removeListRow(row: ListRow) {
+        val i = listRows.indexOf(row)
+        if (i < 0) return
+        listRows.removeAt(i)
+        if (i > 0 && listRows[i - 1].kind == ROW_HEADER && (i >= listRows.size || listRows[i].kind == ROW_HEADER)) {
+            listRows.removeAt(i - 1)
         }
-        listRows.remove(row)
         refreshListHeader()
         listAdapter.notifyDataSetChanged()
     }
 
+    /** 行右边按钮：历史行 = 删除这一条；书签 / 文件夹 = 弹 ⋮ 菜单。 */
+    private fun onRowAction(row: ListRow, anchor: View) {
+        when (row.kind) {
+            ROW_HISTORY -> {
+                val e = row.ref as? History.Entry ?: return
+                history.remove(e)
+                removeListRow(row)
+            }
+            ROW_BOOKMARK -> (row.ref as? Bookmark)?.let { showBookmarkMenu(anchor, it, row) }
+            ROW_FOLDER -> (row.ref as? BookmarkFolder)?.let { showFolderMenu(anchor, it, row) }
+        }
+    }
+
+    /** 手动顺序下，书签 i 在同一个文件夹里往 dir（-1 上 / +1 下）方向的邻居位置；没有返回 -1。 */
+    private fun bookmarkPeer(i: Int, dir: Int): Int {
+        val f = bookmarks[i].folder
+        var j = i + dir
+        while (j in bookmarks.indices) {
+            if (bookmarks[j].folder == f) return j
+            j += dir
+        }
+        return -1
+    }
+
+    private fun showBookmarkMenu(anchor: View, b: Bookmark, row: ListRow) {
+        val popup = PopupMenu(this, anchor, Gravity.END)
+        popup.menu.add(0, LMENU_EDIT, 0, "编辑")
+        popup.menu.add(0, LMENU_MOVE, 1, "移到文件夹")
+        if (bookmarkSort == SORT_MANUAL) {
+            val i = bookmarks.indexOf(b)
+            if (i >= 0 && bookmarkPeer(i, -1) >= 0) popup.menu.add(0, LMENU_UP, 2, "上移")
+            if (i >= 0 && bookmarkPeer(i, 1) >= 0) popup.menu.add(0, LMENU_DOWN, 3, "下移")
+        }
+        popup.menu.add(0, LMENU_DELETE, 4, "删除")
+        popup.setOnMenuItemClickListener { m ->
+            when (m.itemId) {
+                LMENU_EDIT -> showEditBookmarkDialog(b)
+                LMENU_MOVE -> showMoveDialog(b)
+                LMENU_UP, LMENU_DOWN -> {
+                    val i = bookmarks.indexOf(b)
+                    val j = if (i >= 0) bookmarkPeer(i, if (m.itemId == LMENU_UP) -1 else 1) else -1
+                    if (j >= 0) {
+                        Collections.swap(bookmarks, i, j)
+                        saveBookmarks()
+                        rebuildListRows()
+                        listAdapter.notifyDataSetChanged()
+                    }
+                }
+                LMENU_DELETE -> {
+                    bookmarks.remove(b)
+                    saveBookmarks()
+                    updateStar() // 当前网页正好是这条书签时，星星变回未收藏
+                    removeListRow(row)
+                }
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun showFolderMenu(anchor: View, f: BookmarkFolder, row: ListRow) {
+        val popup = PopupMenu(this, anchor, Gravity.END)
+        popup.menu.add(0, LMENU_RENAME, 0, "重命名")
+        if (bookmarkSort == SORT_MANUAL) {
+            val i = bookmarkFolders.indexOf(f)
+            if (i > 0) popup.menu.add(0, LMENU_UP, 1, "上移")
+            if (i >= 0 && i < bookmarkFolders.size - 1) popup.menu.add(0, LMENU_DOWN, 2, "下移")
+        }
+        popup.menu.add(0, LMENU_DELETE, 3, "删除")
+        popup.setOnMenuItemClickListener { m ->
+            when (m.itemId) {
+                LMENU_RENAME -> Ui.promptName(this, "重命名文件夹", f.name) { name ->
+                    f.name = name
+                    saveBookmarks()
+                    rebuildListRows()
+                    listAdapter.notifyDataSetChanged()
+                }
+                LMENU_UP, LMENU_DOWN -> {
+                    val i = bookmarkFolders.indexOf(f)
+                    val j = if (m.itemId == LMENU_UP) i - 1 else i + 1
+                    if (i >= 0 && j in bookmarkFolders.indices) {
+                        Collections.swap(bookmarkFolders, i, j)
+                        saveBookmarks()
+                        rebuildListRows()
+                        listAdapter.notifyDataSetChanged()
+                    }
+                }
+                LMENU_DELETE -> confirmDeleteFolder(f, row)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun confirmDeleteFolder(f: BookmarkFolder, row: ListRow) {
+        val n = bookmarks.count { it.folder == f.id }
+        AlertDialog.Builder(this)
+            .setTitle("删除文件夹")
+            .setMessage(if (n == 0) "删除文件夹“${f.name}”？" else "删除文件夹“${f.name}”和里面的 $n 个书签？")
+            .setPositiveButton("删除") { _, _ ->
+                bookmarks.removeAll { it.folder == f.id }
+                bookmarkFolders.remove(f)
+                saveBookmarks()
+                updateStar() // 当前网页的书签可能在这个文件夹里
+                removeListRow(row)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun promptNewFolder() {
+        Ui.promptName(this, "新建文件夹", "") { name ->
+            bookmarkFolders.add(0, BookmarkFolder(BookmarkFolder.newId(), name, System.currentTimeMillis()))
+            saveBookmarks()
+            showCurrentList()
+        }
+    }
+
+    private fun showMoveDialog(b: Bookmark) {
+        if (bookmarkFolders.isEmpty()) {
+            Toast.makeText(this, "还没有文件夹，先点右上角的图标新建", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = ArrayList<String>()
+        names.add("全部书签")
+        for (f in bookmarkFolders) names.add(f.name)
+        AlertDialog.Builder(this)
+            .setTitle("移到文件夹")
+            .setItems(names.toTypedArray()) { _, which ->
+                val target = if (which == 0) null else bookmarkFolders[which - 1].id
+                if (target != b.folder) {
+                    b.folder = target
+                    saveBookmarks()
+                    rebuildListRows()
+                    refreshListHeader()
+                    listAdapter.notifyDataSetChanged()
+                }
+            }
+            .show()
+    }
+
+    /** 编辑书签：改名称和网址。网址没写协议时补 https://；和别的书签重复就不保存。 */
+    private fun showEditBookmarkDialog(b: Bookmark) {
+        val nameInput = EditText(this).apply {
+            setText(b.title)
+            hint = "名称"
+            textSize = 16f
+            setTextColor(INK)
+            setSingleLine(true)
+        }
+        val editUrl = EditText(this).apply {
+            setText(b.url)
+            hint = "网址"
+            textSize = 14f
+            setTextColor(INK)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(nameInput, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(editUrl, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("编辑书签")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                var u = editUrl.text.toString().trim()
+                if (u.isEmpty()) {
+                    Toast.makeText(this, "网址不能为空", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                if (!u.contains("://")) u = "https://$u"
+                if (bookmarks.any { it !== b && it.url == u }) {
+                    Toast.makeText(this, "已有相同网址的书签", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                b.title = nameInput.text.toString().trim().ifBlank { hostOf(u) }
+                b.url = u
+                saveBookmarks()
+                updateStar()
+                rebuildListRows()
+                listAdapter.notifyDataSetChanged()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 排序下拉菜单：圆角白卡片，当前选中的那一项右边打钩；选择会记住。 */
+    private fun showSortMenu(anchor: View) {
+        val bm = listMode == LIST_BOOKMARKS
+        val names = if (bm) {
+            arrayOf("按手动顺序排序", "从新到旧排序", "从旧到新排序", "按上次打开时间排序", "从 A 到 Z 排序", "从 Z 到 A 排序")
+        } else {
+            arrayOf("从新到旧排序", "从旧到新排序", "按网站分组", "从 A 到 Z 排序", "从 Z 到 A 排序")
+        }
+        val selected = if (bm) bookmarkSort else historySort
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(8))
+        }
+        var popup: PopupWindow? = null
+        for (i in names.indices) {
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
+                setPadding(dp(20), 0, dp(16), 0)
+                background = rowRipple()
+                setOnClickListener {
+                    popup?.dismiss()
+                    chooseSort(i)
+                }
+            }
+            line.addView(TextView(this).apply {
+                text = names[i]
+                textSize = 16f
+                setTextColor(INK)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            line.addView(ImageView(this).apply {
+                setImageDrawable(Icon(Icon.Kind.CHECK, BLUE, dp(22)))
+                visibility = if (i == selected) View.VISIBLE else View.INVISIBLE
+            }, LinearLayout.LayoutParams(dp(24), dp(24)))
+            box.addView(line, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val p = PopupWindow(box, dp(270), ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        p.setBackgroundDrawable(rounded(Color.WHITE, 14))
+        p.elevation = dp(10).toFloat()
+        popup = p
+        p.showAsDropDown(anchor, 0, 0, Gravity.END)
+    }
+
+    private fun chooseSort(mode: Int) {
+        if (listMode == LIST_BOOKMARKS) {
+            if (mode == bookmarkSort) return
+            bookmarkSort = mode
+            BrowserPrefs.setBookmarkSort(this, mode)
+        } else {
+            if (mode == historySort) return
+            historySort = mode
+            BrowserPrefs.setHistorySort(this, mode)
+        }
+        showCurrentList()
+    }
+
+    // ───────────────────────── 书签 / 历史行的网站图标 ─────────────────────────
+
+    /** 有图标就显示图标（浅色圆底），没有就显示名称首字母（灰色圆底）；没有图标的网站排队去拉。 */
+    private fun bindRowIcon(h: ListHolder, label: String, site: String?) {
+        val bmp = if (site != null) iconFor(site) else null
+        if (bmp != null) {
+            h.letter.visibility = View.GONE
+            h.pic.visibility = View.VISIBLE
+            h.pic.setImageBitmap(bmp)
+            h.badge.background = h.light
+        } else {
+            h.pic.visibility = View.GONE
+            h.letter.visibility = View.VISIBLE
+            h.letter.text = firstLetter(label)
+            h.badge.background = h.dark
+        }
+    }
+
+    private fun firstLetter(label: String): String {
+        val t = label.trim()
+        if (t.isEmpty()) return "?"
+        return String(Character.toChars(t.codePointAt(0))).uppercase()
+    }
+
+    /** 先看内存里的小图，再看文件；都没有就排队去拉（拉不到之前先显示首字母）。 */
+    private fun iconFor(site: String): Bitmap? {
+        iconCache.get(site)?.let { return it }
+        val bmp = Favicons.load(this, site)
+        if (bmp != null) {
+            iconCache.put(site, bmp)
+            return bmp
+        }
+        queueIcon(site)
+        return null
+    }
+
+    private fun queueIcon(site: String) {
+        if (site in Favicons.failed || site in iconQueued || site == iconFetching) return
+        iconQueued.add(site)
+        iconQueue.addLast(site)
+        // 等这一轮布局结束、看得见的行确定了再开始（只 post 一次，不循环）
+        if (!iconPumpPosted) {
+            iconPumpPosted = true
+            listView.post {
+                iconPumpPosted = false
+                pumpIcons()
+            }
+        }
+    }
+
+    private fun isSiteVisible(site: String): Boolean {
+        for (i in listView.firstVisiblePosition..listView.lastVisiblePosition) {
+            if (listRows.getOrNull(i)?.site == site) return true
+        }
+        return false
+    }
+
+    /** 一次只拉一个：按排队顺序取，已经滚出屏幕的丢掉（再滚回来会重新排队）。 */
+    private fun pumpIcons() {
+        if (iconFetching != null || listMode == LIST_NONE) return
+        while (iconQueue.isNotEmpty()) {
+            val site = iconQueue.removeFirst()
+            iconQueued.remove(site)
+            if (!isSiteVisible(site) || iconCache.get(site) != null) continue
+            iconFetching = site
+            val app = applicationContext
+            Thread {
+                val ok = Favicons.fetch(app, site)
+                val bmp = if (ok) Favicons.load(app, site) else null
+                runOnUiThread { onIconFetched(site, bmp) }
+            }.start()
+            return
+        }
+    }
+
+    private fun onIconFetched(site: String, bmp: Bitmap?) {
+        iconFetching = null
+        if (isDestroyed) return
+        if (bmp != null) {
+            iconCache.put(site, bmp)
+            // 只刷新还在屏幕上、属于这个网站的那几行
+            for (i in 0 until listView.childCount) {
+                val h = listView.getChildAt(i).tag as? ListHolder ?: continue
+                if (h.site == site) bindRowIcon(h, h.title.text.toString(), site)
+            }
+        } else {
+            Favicons.failed.add(site) // 本次运行不再重试，下次启动应用再试一次
+        }
+        pumpIcons()
+    }
+
     private fun confirmClearHistory() {
         val envId = listEnvId ?: return
+        val name = envs[envId]?.name ?: ""
         AlertDialog.Builder(this)
-            .setTitle("清空历史记录")
-            .setMessage("清空这个账号的全部历史记录？")
+            .setTitle("删除浏览数据")
+            .setMessage("清空账号“$name”的全部历史记录？")
             .setPositiveButton("清空") { _, _ ->
                 history.clear(envId)
                 listRows.clear()
@@ -2526,6 +3161,33 @@ class BrowserActivity : Activity() {
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2
+        /** 书签 / 历史页里行的种类。 */
+        private const val ROW_HEADER = 0
+        private const val ROW_HISTORY = 1
+        private const val ROW_BOOKMARK = 2
+        private const val ROW_FOLDER = 3
+        /** 书签页排列方式（和 BrowserPrefs.bookmarkSort 存的数字一致）。 */
+        private const val SORT_MANUAL = 0
+        private const val SORT_NEWEST = 1
+        private const val SORT_OLDEST = 2
+        private const val SORT_OPENED = 3
+        private const val SORT_AZ = 4
+        private const val SORT_ZA = 5
+        /** 历史页排列方式（和 BrowserPrefs.historySort 存的数字一致）。 */
+        private const val HSORT_NEWEST = 0
+        private const val HSORT_OLDEST = 1
+        private const val HSORT_SITE = 2
+        private const val HSORT_AZ = 3
+        private const val HSORT_ZA = 4
+        /** 书签 / 历史行的 ⋮ 菜单项。 */
+        private const val LMENU_EDIT = 1
+        private const val LMENU_MOVE = 2
+        private const val LMENU_UP = 3
+        private const val LMENU_DOWN = 4
+        private const val LMENU_DELETE = 5
+        private const val LMENU_RENAME = 6
+        /** 书签 / 历史页内存里最多缓存多少个网站图标。 */
+        private const val ICON_CACHE = 64
         /** 地址栏联想最多显示几条。 */
         private const val SUGGEST_MAX = 6
         private const val STRIP_H = 40

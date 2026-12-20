@@ -9,6 +9,8 @@ object BrowserPrefs {
     private const val KEY_HOME = "open_home"
     private const val KEY_NOTIFY_ASKED = "notify_asked"
     private const val KEY_ASK_DOWNLOAD = "ask_download"
+    private const val KEY_BOOKMARK_SORT = "bookmark_sort"
+    private const val KEY_HISTORY_SORT = "history_sort"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -46,6 +48,24 @@ object BrowserPrefs {
     fun setAskDownload(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ASK_DOWNLOAD, value).apply()
+    }
+
+    /** 书签页的排列方式（0 手动顺序 1 从新到旧 2 从旧到新 3 按上次打开时间 4 A 到 Z 5 Z 到 A），默认 3。 */
+    fun bookmarkSort(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_BOOKMARK_SORT, 3)
+
+    fun setBookmarkSort(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_BOOKMARK_SORT, value).apply()
+    }
+
+    /** 历史页的排列方式（0 从新到旧 1 从旧到新 2 按网站分组 3 A 到 Z 4 Z 到 A），默认 0。 */
+    fun historySort(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_HISTORY_SORT, 0)
+
+    fun setHistorySort(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_HISTORY_SORT, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {

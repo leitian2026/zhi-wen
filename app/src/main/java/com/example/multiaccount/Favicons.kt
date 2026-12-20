@@ -13,8 +13,29 @@ import java.security.MessageDigest
 /**
  * 快捷方式的网站图标：只在用户点了一个还没有图标的快捷方式时，在后台线程拉一次，存成应用私有目录里的 PNG。
  * 文件名由网址的哈希决定，所以换了链接就自然对不上旧文件，会重新拉取。没有定时器、没有轮询、失败不自动重试。
+ *
+ * 书签 / 历史页按“协议://域名[:端口]”（site）拉图标：同一个网站的所有页面共用一个文件，调用时把 site 当作 url 传给 load / fetch。
  */
 object Favicons {
+
+    /**
+     * 本次进程里已经拉取失败的网站（site）。只在主线程读写；进程结束就清空，下次启动再试一次。
+     * 书签 / 历史页用它避免反复请求同一批没有图标的网站。
+     */
+    val failed = HashSet<String>()
+
+    /** 网址对应的网站标识“协议://域名[:端口]”；不是 http / https 或解析不了返回 null。 */
+    fun site(url: String): String? {
+        return try {
+            val u = URL(url)
+            val proto = u.protocol.lowercase()
+            val host = u.host
+            if ((proto != "https" && proto != "http") || host.isNullOrEmpty()) return null
+            if (u.port == -1) "$proto://${host.lowercase()}" else "$proto://${host.lowercase()}:${u.port}"
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     private const val MAX_HTML = 256 * 1024
     private const val MAX_ICON = 1024 * 1024
