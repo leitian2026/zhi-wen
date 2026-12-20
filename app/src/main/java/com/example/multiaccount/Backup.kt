@@ -296,7 +296,7 @@ class BackupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        (lastCustomNonConfigurationInstance as? PendingState)?.let {
+        (lastNonConfigurationInstance as? PendingState)?.let {
             pendingPassword = it.password
             pendingRecoveryKey = it.recoveryKey
             pendingBackup = it.backup
