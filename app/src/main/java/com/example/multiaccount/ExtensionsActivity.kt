@@ -31,6 +31,17 @@ class ExtensionsActivity : Activity() {
     private var activePrompt: AlertDialog? = null
     private var cancelPendingPrompt: (() -> Unit)? = null
 
+    private lateinit var storePanel: LinearLayout
+    private lateinit var storeSearch: EditText
+    private lateinit var storeStatus: TextView
+    private lateinit var storeResults: LinearLayout
+    private lateinit var storeLoadMore: Button
+    private var storeQuery = ""
+    private var storePage = 1
+    private var storeLoading = false
+    private var storeLoaded = false
+    private var storeRequestId = 0
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 只有用户进入扩展管理页时才取得 GeckoRuntime / 扩展列表。
@@ -68,7 +79,8 @@ class ExtensionsActivity : Activity() {
         ))
         content.addView(actionButton("从 XPI 文件安装") { chooseXpiFile() })
         content.addView(actionButton("从下载链接安装") { promptInstallUrl() })
-        content.addView(actionButton("打开 Mozilla 扩展商店") { openAmo() })
+        content.addView(actionButton("打开 Mozilla 扩展商店") { openStore() })
+        content.addView(buildStorePanel())
         content.addView(actionButton("刷新已安装列表") { refreshExtensions() })
 
         content.addView(sectionTitle("已安装扩展"))
@@ -375,12 +387,169 @@ class ExtensionsActivity : Activity() {
         )
     }
 
-    private fun openAmo() {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://addons.mozilla.org/android/")))
-        } catch (error: Exception) {
-            showError("无法打开 Mozilla 扩展商店", error)
+    private fun buildStorePanel() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding(Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12), Ui.dp(context, 12))
+        setBackgroundColor(Color.rgb(238, 242, 247))
+
+        val searchRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
+        storeSearch = EditText(context).apply {
+            hint = "搜索扩展名称或关键词"
+            setSingleLine(true)
+            textSize = 14f
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        }
+        searchRow.addView(storeSearch, LinearLayout.LayoutParams(0, Ui.dp(context, 48), 1f))
+        searchRow.addView(smallButton("搜索") {
+            loadStorePage(reset = true)
+        }, LinearLayout.LayoutParams(Ui.dp(context, 88), ViewGroup.LayoutParams.WRAP_CONTENT))
+        addView(searchRow)
+
+        storeStatus = text("打开商店后加载推荐扩展", 12f, Color.rgb(110, 120, 132)).apply {
+            setPadding(0, Ui.dp(context, 8), 0, Ui.dp(context, 8))
+        }
+        addView(storeStatus)
+        storeResults = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        addView(storeResults)
+        storeLoadMore = Button(context).apply {
+            text = "加载更多"
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener { loadStorePage(reset = false) }
+        }
+        addView(storeLoadMore, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+    }
+
+    private fun openStore() {
+        storePanel.visibility = View.VISIBLE
+        if (!storeLoaded && !storeLoading) loadStorePage(reset = true)
+    }
+
+    private fun loadStorePage(reset: Boolean) {
+        if (storeLoading) return
+        if (reset) {
+            storeQuery = storeSearch.text.toString().trim()
+            storePage = 1
+            storeResults.removeAllViews()
+            storeLoaded = false
+        }
+        val page = storePage
+        val requestId = ++storeRequestId
+        storeLoading = true
+        storeStatus.text = if (storeQuery.isBlank()) "正在加载 Mozilla 推荐扩展…" else "正在搜索…"
+        storeLoadMore.isEnabled = false
+        Thread {
+            val result = runCatching { AmoStore.search(storeQuery, page) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || requestId != storeRequestId) return@runOnUiThread
+                storeLoading = false
+                result.onSuccess { addons ->
+                    addons.forEach { storeResults.addView(storeAddonCard(it)) }
+                    storePage = page + 1
+                    storeLoaded = true
+                    val total = storeResults.childCount
+                    storeStatus.text = if (total == 0) {
+                        "没有找到扩展。可以换一个关键词再搜索。"
+                    } else {
+                        "已显示 $total 个扩展 · 数据来自 Mozilla Add-ons"
+                    }
+                    storeLoadMore.visibility = if (addons.size >= AmoStore.PAGE_SIZE) View.VISIBLE else View.GONE
+                    storeLoadMore.isEnabled = true
+                }.onFailure { error ->
+                    storeStatus.text = "商店加载失败：${error.message ?: error.javaClass.simpleName}"
+                    storeLoadMore.isEnabled = true
+                }
+            }
+        }.start()
+    }
+
+    private fun storeAddonCard(addon: AmoAddon) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(Ui.dp(context, 14), Ui.dp(context, 12), Ui.dp(context, 14), Ui.dp(context, 12))
+        setBackgroundColor(Color.WHITE)
+        addView(text(addon.name, 15f, Color.rgb(35, 45, 58), true))
+        if (addon.summary.isNotBlank()) {
+            addView(text(addon.summary, 12f, Color.rgb(105, 115, 128)).apply {
+                setPadding(0, Ui.dp(context, 5), 0, 0)
+            })
+        }
+        val rating = if (addon.rating > 0) String.format(java.util.Locale.US, "%.1f", addon.rating) else "暂无评分"
+        val users = if (addon.users > 0) "${addon.users} 位日活用户" else "用户数据暂缺"
+        addView(text("版本 ${addon.version.ifBlank { "未知" }} · $rating · $users", 11f, Color.rgb(125, 135, 146)).apply {
+            setPadding(0, Ui.dp(context, 6), 0, 0)
+        })
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(context, 6), 0, 0)
+        }
+        row.addView(smallButton("详情 / 安装") { loadAddonDetails(addon) })
+        addView(row)
+        layoutParams = cardParams()
+    }
+
+    private fun loadAddonDetails(addon: AmoAddon) {
+        storeStatus.text = "正在读取“${addon.name}”的详情…"
+        Thread {
+            val result = runCatching { AmoStore.detail(addon.slug) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { detail ->
+                    val message = buildString {
+                        if (detail.version.isNotBlank()) append("版本：").append(detail.version).append('\n')
+                        if (detail.rating > 0) append("评分：").append(String.format(java.util.Locale.US, "%.1f / 5", detail.rating)).append('\n')
+                        if (detail.users > 0) append("日活用户：").append(detail.users).append('\n')
+                        append('\n')
+                        append(detail.description.ifBlank { detail.summary }.take(1800))
+                        append("\n\n安装时会显示扩展申请的权限，请仔细核对后再决定是否允许。")
+                    }
+                    val builder = AlertDialog.Builder(this)
+                        .setTitle(detail.name)
+                        .setMessage(message)
+                        .setNegativeButton("关闭", null)
+                        .setNeutralButton("AMO 页面") { _, _ ->
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(detail.pageUrl)))
+                        }
+                    if (detail.downloadUrl != null) {
+                        builder.setPositiveButton("安装") { _, _ -> installFromStore(detail) }
+                    } else {
+                        builder.setPositiveButton("打开商店") { _, _ ->
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(detail.pageUrl)))
+                        }
+                    }
+                    builder.show()
+                    storeStatus.text = "已显示商店详情"
+                }.onFailure { error ->
+                    storeStatus.text = "读取详情失败：${error.message ?: error.javaClass.simpleName}"
+                    showError("读取扩展详情失败", error)
+                }
+            }
+        }.start()
+    }
+
+    private fun installFromStore(addon: AmoAddon) {
+        val downloadUrl = addon.downloadUrl ?: return
+        storeStatus.text = "正在检查扩展安装状态…"
+        controller.list().accept(
+            GeckoResult.Consumer<List<WebExtension>?> { extensions ->
+                if (isFinishing || isDestroyed) return@Consumer
+                if (extensions.orEmpty().any { it.id == addon.guid }) {
+                    toast("这个扩展已经安装")
+                    storeStatus.text = "扩展已安装"
+                } else {
+                    installXpi(downloadUrl, WebExtensionController.INSTALLATION_METHOD_MANAGER)
+                }
+            },
+            GeckoResult.Consumer<Throwable?> { error ->
+                if (!isFinishing && !isDestroyed) showError("检查已安装扩展失败", error)
+            }
+        )
     }
 
     override fun onDestroy() {
