@@ -121,6 +121,22 @@ object PasswordVault {
         } finally {  }
         return out to failed
     }
+    /** 事务回滚快照使用：读取全部可解密记录，包括任何暂时孤立的账号记录。 */
+    fun listAll(context:Context):List<SavedLogin> {
+        val out=ArrayList<SavedLogin>()
+        helper(context).readableDatabase.query(
+            "logins",
+            arrayOf("id","account_id","origin","form_action_origin","http_realm","username","password","guid","updated_at"),
+            null,null,null,null,"updated_at DESC"
+        ).use { c ->
+            while(c.moveToNext()) {
+                out.add(SavedLogin(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4),
+                    c.getString(5),decrypt(c.getString(6)),c.getString(7),c.getLong(8)))
+            }
+        }
+        return out
+    }
+
     fun unreadableCount(context:Context,accountId:String?=null):Int {
         if(!accountId.isNullOrBlank()) return listWithIntegrity(context,accountId).second
         val helper=helper(context)
