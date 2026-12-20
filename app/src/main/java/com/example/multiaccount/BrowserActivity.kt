@@ -522,7 +522,9 @@ class BrowserActivity : Activity() {
             diagOn = diag
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
         }
-        if (needEnvRefresh) {
+        if (consumeRestoreRefresh()) {
+            reloadAfterRestore()
+        } else if (needEnvRefresh) {
             needEnvRefresh = false
             reconcileEnvs()
         }
@@ -888,6 +890,41 @@ class BrowserActivity : Activity() {
             val victim = live.minByOrNull { it.lastUsed } ?: return
             discardSession(victim)
         }
+    }
+
+    /** 恢复覆盖了磁盘数据后，丢弃旧会话与内存快照，再从持久化存储完整重载。 */
+    private fun reloadAfterRestore() {
+        if (listPage.visibility == View.VISIBLE) closeList()
+        if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+        downloadsPage.hide()
+        hideSuggestions()
+        for (tab in tabs.toList()) {
+            discardSession(tab)
+            removeStripTab(tab)
+        }
+        tabs.clear()
+        current = null
+        thumbViews.clear()
+        envs = envStore.load().associateBy { it.id }
+
+        shortcuts.clear()
+        shortcuts.addAll(shortcutStore.load())
+        shortcutGrid.removeAllViews()
+        for (shortcut in shortcuts) shortcutGrid.addView(shortcutTile(shortcut), tileParams())
+        shortcutGrid.addView(addShortcutTile(), tileParams())
+
+        bookmarks.clear()
+        bookmarkFolders.clear()
+        val data = bookmarkStore.load()
+        bookmarks.addAll(data.items)
+        bookmarkFolders.addAll(data.folders)
+        bookmarkSort = BrowserPrefs.bookmarkSort(this)
+        historySort = BrowserPrefs.historySort(this)
+        history = History(this)
+
+        val first = restoreTabs()
+        if (first != null) selectTab(first) else newTab()
+        updateChrome()
     }
 
     /** 去设置页回来：账号可能被改名 / 删除。删除的账号先关掉它的所有会话，再清它的网站数据。 */
@@ -4108,6 +4145,18 @@ class BrowserActivity : Activity() {
     }
 
     companion object {
+        @Volatile private var restoreRefreshPending = false
+
+        fun markRestoreApplied() {
+            restoreRefreshPending = true
+        }
+
+        private fun consumeRestoreRefresh(): Boolean {
+            val pending = restoreRefreshPending
+            restoreRefreshPending = false
+            return pending
+        }
+
         const val EXTRA_ID = "com.example.multiaccount.extra.ENV_ID"
         const val EXTRA_NAME = "com.example.multiaccount.extra.ENV_NAME"
 
