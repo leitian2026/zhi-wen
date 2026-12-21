@@ -352,8 +352,6 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            // 起始页盖着活着的会话时，下面网页自己的地址变化（跳转、pushState）不要把起始页顶掉
-            if (tab.atHome) return
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
             if (old != next) youtubeChatExpandedTabs.remove(tab.id)
@@ -423,7 +421,6 @@ class BrowserActivity : Activity() {
         override fun onTitleChange(session: GeckoSession, title: String?) {
             if (tab.session !== session) return
             val t = title?.takeIf { it.isNotBlank() }
-            if (tab.atHome) { tab.homeTitle = t; return }
             if (t == tab.title) return
             tab.title = t
             updateStripLabel(tab)
@@ -435,7 +432,7 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             sessionOpened(tab, session)
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
-            if (url == BLANK || tab.atHome) return
+            if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
             tab.started = true
             tab.loading = true
@@ -798,8 +795,6 @@ class BrowserActivity : Activity() {
             s.loadUri(pending ?: url)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
-            // 这个标签正显示起始页：会话挂着但不活跃（attach 会把它设成活跃）
-            if (tab.atHome) s.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
         }
         if (s != null && !tab.awaitingOpen) extensionController.setTabActive(s, true)
         diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
@@ -1069,7 +1064,7 @@ class BrowserActivity : Activity() {
         for (tab in tabs) {
             val session = tab.session ?: continue
             if (tab !== current) holdActive(session, keepBackground)
-            session.setActive((tab === current && !tab.atHome) || keepBackground)
+            session.setActive(tab === current || keepBackground)
         }
     }
 
@@ -2765,48 +2760,37 @@ class BrowserActivity : Activity() {
 
     /**
      * 主页：当前标签回到起始页（账号名 + 搜索框 + 快捷方式）。
-     * 标签有活着的会话时不关它：记下离开的网址（`Tab.homeFrom`），停掉还在进行的加载，让会话不活跃
-     * （页面里的声音 / 视频停下），后退历史保留；之后按后退回到这个网页，或者在起始页打开新网址，
-     * 新网址接在原来的历史后面。没有会话（还没加载过 / 已被回收）时和以前一样，只清空网址和标题。
+     * 关掉这个标签的会话（网页的连接、内存都释放，页面里的声音 / 视频停掉），网址和标题清空；
+     * 但把离开的网址记在 `Tab.homeFrom`，后退箭头保持可点，点它重新加载这个网址回到页面（`restoreFromHome`）。
+     * 网页自己的后退历史随会话丢失，登录状态在存储里，不受影响。
      * viaBack：是在标签第一个页面按返回键退回来的，此时再按返回键退出应用。
      */
     private fun goHome(viaBack: Boolean = false) {
         val tab = current ?: return
         if (tab.url == null && (tab.session == null || tab.atHome)) return
         closeFind()
-        val s = tab.session
-        if (s != null && tab.url != null && !tab.awaitingOpen) {
-            tab.homeFrom = tab.url
-            tab.homeTitle = tab.title
-            tab.homeViaBack = viaBack
-            tab.pendingUri = null
-            if (tab.loading) {
-                s.stop()
-                tab.loading = false
-                tab.progress = 0
-            }
-        } else {
-            discardSession(tab)
-        }
+        val from = tab.url?.takeUnless { it.startsWith("about:") }
+        val fromTitle = tab.title
+        tab.pendingUri = null
+        discardSession(tab)
+        tab.homeFrom = from
+        tab.homeTitle = if (from != null) fromTitle else null
+        tab.homeViaBack = viaBack && from != null
         tab.url = null
         tab.title = null
         updateStripLabel(tab)
-        syncSessionActivity()
         // 起始页立刻不透明地盖上，不做淡入：从透明开始淡入会露出下面一帧黑色
         updateChrome()
     }
 
-    /** 从起始页回到离开的网页（会话和历史都还在，不重新加载）。 */
+    /** 从起始页回到离开的网页：重新创建会话并加载那个网址（和在起始页打开网址同一条路径）。 */
     private fun restoreFromHome(tab: Tab) {
-        if (!tab.atHome) return
-        tab.url = tab.homeFrom
-        tab.title = tab.homeTitle
-        tab.homeFrom = null
-        tab.homeTitle = null
-        tab.homeViaBack = false
+        val url = tab.homeFrom ?: return
+        val title = tab.homeTitle
+        load(tab, url)
+        // load() 会清掉 homeFrom 并把标题置空：先用离开时的标题，页面加载后会被新标题回调覆盖
+        tab.title = title
         updateStripLabel(tab)
-        syncSessionActivity()
-        updateChrome()
     }
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */

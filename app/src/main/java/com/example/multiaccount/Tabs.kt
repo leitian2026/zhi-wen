@@ -42,14 +42,14 @@ class Tab(val id: String, val envId: String, var url: String?) {
     /** 这个标签里画出过网页内容（onFirstContentfulPaint 来过）。网页新开的标签只触发了下载、从没画过内容时，是“空白页”。不保存。 */
     var hadContent = false
     /**
-     * 点了“起始页”但没有关会话：这里记着离开的那个网页的网址（url 此时为 null，界面显示起始页），
-     * 会话和它的后退历史都还在。后退（箭头 / 手势）回到这个网页。有值就一定有会话。不保存。
+     * 点了“起始页”：会话已关掉，url 为 null（界面显示起始页），这里记着离开的网页的网址，
+     * 后退（箭头 / 手势）重新加载它。不保存。
      */
     var homeFrom: String? = null
     var homeTitle: String? = null
     /** 起始页是按返回键从标签第一个页面退回来的：这时再按返回键退出应用，不再回到网页（否则永远退不出去）。不保存。 */
     var homeViaBack = false
-    /** 现在显示的是起始页，并且下面的会话还活着。 */
+    /** 现在显示的是起始页，并且有可以后退回去的网页。 */
     val atHome: Boolean get() = url == null && homeFrom != null
 }
 
