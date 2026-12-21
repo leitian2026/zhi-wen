@@ -1750,9 +1750,10 @@ class BrowserActivity : Activity() {
         )
         pageFrame.addView(
             buildDownloadBar(),
-            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-                setMargins(dp(12), 0, dp(12), dp(12))
-            }
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { setMargins(dp(12), 0, dp(12), dp(16)) }
         )
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
@@ -1779,8 +1780,9 @@ class BrowserActivity : Activity() {
         downloadBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = rounded(INK, 12)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = rounded(Color.WHITE, 12).apply { setStroke(dp(1), DIVIDER) }
+            elevation = dp(6).toFloat()
             visibility = View.GONE
             isClickable = true
             setOnClickListener {
@@ -1790,16 +1792,17 @@ class BrowserActivity : Activity() {
         }
         downloadBarText = TextView(this).apply {
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(INK)
             maxLines = 1
+            maxWidth = dp(240)
             ellipsize = TextUtils.TruncateAt.MIDDLE
         }
-        downloadBar.addView(downloadBarText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        downloadBar.addView(downloadBarText)
         downloadBar.addView(TextView(this).apply {
             text = "查看 ›"
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+            setTextColor(BLUE)
             setPadding(dp(12), 0, 0, 0)
         })
         return downloadBar
@@ -1975,9 +1978,7 @@ class BrowserActivity : Activity() {
         urlActionsBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.WHITE)
-            elevation = dp(8).toFloat()
+            setPadding(dp(4), 0, dp(4), 0)
         }
         fun action(label: String, onClick: () -> Unit): View =
             TextView(this).apply {
@@ -1985,11 +1986,11 @@ class BrowserActivity : Activity() {
                 textSize = 14f
                 setTextColor(INK)
                 gravity = Gravity.CENTER
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                background = ripple(24)
+                setPadding(dp(12), 0, dp(12), 0)
+                background = rowRipple()
                 isClickable = true
                 isFocusable = false
-                minHeight = dp(44)
+                minHeight = dp(40)
                 setOnClickListener { onClick() }
             }
         urlActionsBar.addView(
@@ -2002,7 +2003,7 @@ class BrowserActivity : Activity() {
                     Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
                 }
             },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         urlActionsBar.addView(
             action("编辑") {
@@ -2012,7 +2013,7 @@ class BrowserActivity : Activity() {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showSoftInput(urlInput, InputMethodManager.SHOW_IMPLICIT)
             },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         )
         return urlActionsBar
     }
@@ -2022,17 +2023,17 @@ class BrowserActivity : Activity() {
         if (urlActionsPopup?.isShowing == true || !::topBar.isInitialized) return
         val popup = PopupWindow(
             urlActionsBar,
-            MATCH,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             false
         ).apply {
-            setBackgroundDrawable(ColorDrawable(Color.WHITE))
+            setBackgroundDrawable(rounded(Color.WHITE, 10).apply { setStroke(dp(1), DIVIDER) })
             isOutsideTouchable = true
             elevation = dp(8).toFloat()
             setOnDismissListener { if (urlActionsPopup === this) urlActionsPopup = null }
         }
         urlActionsPopup = popup
-        popup.showAsDropDown(topBar)
+        popup.showAsDropDown(urlInput, 0, dp(4))
     }
 
     private fun hideUrlActionsPopup() {

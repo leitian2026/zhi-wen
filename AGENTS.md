@@ -97,6 +97,10 @@
 - 设置页“通行密钥”（`BrowserPrefs.passkeys`，默认关闭）控制内核开关 `security.webauth.webauthn`，全浏览器生效。原因：本浏览器不在谷歌的特权浏览器名单里，通行密钥登录大概率卡住。
 - `Gecko.applyPasskeys` 用 `GeckoPreferenceController.setGeckoPref`（实验性 API）设置，只在创建内核和用户改设置时各调一次，刷新网页后生效，不需要重启。失败只写 logcat。升级 GeckoView 时要对照 javadoc 核对。
 
+## 浮层样式
+
+- 网页选项条、地址栏“复制 / 编辑”、开始下载提示条统一为白底、浅灰边框（228,232,237）、深色字、圆角；宽度随内容，不占满屏幕。
+
 ## 标签条隐藏数量
 
 - 平板布局标签条放不下时，两端显示红色的“<N”“N>”（`updateStripCounts`），点一下滚一屏。中心点在可见区域外的标签算隐藏。计算依赖所有标签等宽（`TAB_W` + 2dp 间距），改标签宽度规则时要同步改这里。

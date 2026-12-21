@@ -50,8 +50,9 @@ class SelectionBar(
         bar.visibility = View.GONE
         bar.elevation = dp(8).toFloat()
         bar.background = GradientDrawable().apply {
-            setColor(Color.rgb(44, 52, 62))
+            setColor(Color.WHITE)
             cornerRadius = dp(10).toFloat()
+            setStroke(dp(1), Color.rgb(228, 232, 237))
         }
         bar.setPadding(dp(4), 0, dp(4), 0)
         copyB = button("复制") { perform(SelectionActionDelegate.ACTION_COPY, copied = true) }
@@ -69,12 +70,12 @@ class SelectionBar(
         val t = TextView(activity).apply {
             text = label
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(Color.rgb(35, 45, 58))
             gravity = Gravity.CENTER
             setPadding(dp(12), 0, dp(12), 0)
             visibility = View.GONE
             background = RippleDrawable(
-                ColorStateList.valueOf(Color.argb(60, 255, 255, 255)), null,
+                ColorStateList.valueOf(Color.argb(30, 0, 0, 0)), null,
                 GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(8).toFloat() }
             )
             setOnClickListener { onClick() }
