@@ -3921,7 +3921,8 @@ class BrowserActivity : Activity() {
         val url = tab.url ?: return
         val i = bookmarks.indexOfFirst { it.url == url }
         if (i >= 0) {
-            bookmarks.removeAt(i)
+            val removed = bookmarks.removeAt(i)
+            listStableIds.remove(removed)
             saveBookmarks()
             updateStar()
             Toast.makeText(this, "已移除书签", Toast.LENGTH_SHORT).show()
@@ -4645,6 +4646,7 @@ class BrowserActivity : Activity() {
                 }
                 LMENU_DELETE -> {
                     bookmarks.remove(b)
+                    listStableIds.remove(b)
                     saveBookmarks()
                     updateStar() // 当前网页正好是这条书签时，星星变回未收藏
                     removeListRow(row)
@@ -4695,8 +4697,11 @@ class BrowserActivity : Activity() {
             .setTitle("删除文件夹")
             .setMessage(if (n == 0) "删除文件夹“${f.name}”？" else "删除文件夹“${f.name}”和里面的 $n 个书签？")
             .setPositiveButton("删除") { _, _ ->
+                val removedBookmarks = bookmarks.filter { it.folder == f.id }
                 bookmarks.removeAll { it.folder == f.id }
+                removedBookmarks.forEach { listStableIds.remove(it) }
                 bookmarkFolders.remove(f)
+                listStableIds.remove(f)
                 saveBookmarks()
                 updateStar() // 当前网页的书签可能在这个文件夹里
                 removeListRow(row)
