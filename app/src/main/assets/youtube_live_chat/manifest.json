@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "安全浏览器 YouTube 直播聊天",
-  "version": "1.0",
+  "version": "1.1",
   "description": "用户点击后在 YouTube 直播页展开实时聊天",
   "browser_specific_settings": { "gecko": { "id": "youtube-live-chat@multiaccount.local" } },
   "permissions": ["https://*.youtube.com/*", "nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],

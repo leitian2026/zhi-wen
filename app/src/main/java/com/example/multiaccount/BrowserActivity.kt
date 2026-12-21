@@ -449,6 +449,20 @@ class BrowserActivity : Activity() {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
+            if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this@BrowserActivity)) {
+                // 拦住由网页 / 扩展在后台触发的新导航；保存目标网址，切回时再加载。
+                if (url.isNotBlank() && url != BLANK) {
+                    tab.url = url
+                    updateStripLabel(tab)
+                }
+                tab.reloadOnSelect = true
+                tab.loading = false
+                tab.progress = 0
+                diagLoadStarted.remove(tab.id)
+                diagProgressLogged.remove(tab.id)
+                session.stop()
+                return
+            }
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
@@ -793,6 +807,15 @@ class BrowserActivity : Activity() {
         val prev = current
         if (prev != null && prev !== tab) {
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
+            if (!keepBg && prev.url != null && (prev.loading || prev.pendingUri != null)) {
+                // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
+                prev.pendingUri = null
+                prev.reloadOnSelect = true
+                prev.session?.stop()
+                prev.loading = false
+                prev.progress = 0
+                if (diagOn) diagEvent("后台标签加载已停止，切回时重新加载：${prev.id.take(8)}")
+            }
             // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
             prev.session?.let { holdActive(it, keepBg && isStarted) }
             prev.session?.setActive(keepBg && isStarted)
@@ -822,11 +845,17 @@ class BrowserActivity : Activity() {
             // 随后到达的旧帧回调会因 pendingUri 已清空而退出，避免重复创建 / 重复加载。
             val pending = tab.pendingUri
             tab.pendingUri = null
+            val targetUrl = if (tab.reloadOnSelect) url else pending ?: url
+            tab.reloadOnSelect = false
             s = createSession(tab)
             attach(s)
-            s.loadUri(pending ?: url)
+            s.loadUri(targetUrl)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
+            if (tab.reloadOnSelect && url != null) {
+                tab.reloadOnSelect = false
+                load(tab, url)
+            }
         }
         if (s != null && !tab.awaitingOpen) {
             activateSessionExtensionActions(s)
@@ -976,6 +1005,10 @@ class BrowserActivity : Activity() {
             attach(session)
             activateSessionExtensionActions(session)
             extensionController.setTabActive(session, true)
+            if (tab.reloadOnSelect && tab.url != null) {
+                tab.reloadOnSelect = false
+                load(tab, tab.url!!)
+            }
         }
     }
 
@@ -2939,6 +2972,14 @@ class BrowserActivity : Activity() {
             diagLoadEvent(tab, "startLoad 取消：pendingUri 已变化")
             return // 期间又发起了新的加载，只认最后一次
         }
+        if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this)) {
+            tab.pendingUri = null
+            tab.reloadOnSelect = true
+            tab.loading = false
+            tab.progress = 0
+            diagLoadEvent(tab, "startLoad 取消：标签已在后台，切回时重新加载")
+            return
+        }
         tab.pendingUri = null
         val hadSession = tab.session != null
         val s = tab.session ?: createSession(tab)
@@ -3284,9 +3325,6 @@ class BrowserActivity : Activity() {
                         if (translationPorts[tab.id] === port) translationPorts.remove(tab.id)
                     }
                 })
-                if (tab.id in translateBarTabs) {
-                    try { port.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
-                }
                 translationPendingCommands.remove(tab.id)?.let { pending ->
                     try { port.postMessage(pending) } catch (_: Exception) {
                         translateState.remove(tab.id)
@@ -3423,7 +3461,13 @@ class BrowserActivity : Activity() {
     private fun closeTranslateBar() {
         val tab = current ?: return
         translateBarTabs.remove(tab.id)
-        if (translationPendingCommands.remove(tab.id) != null) translateState.remove(tab.id)
+        val wasPending = translationPendingCommands.remove(tab.id) != null
+        if (!wasPending && translateState[tab.id] != null) {
+            // 关闭翻译栏即结束本页翻译：恢复原文并断开 DOM 观察，避免关闭界面后仍在工作。
+            try { translationPorts[tab.id]?.postMessage(JSONObject().put("type", "restore")) } catch (_: Exception) { }
+        }
+        translateState.remove(tab.id)
+        translateSourceLang.remove(tab.id)
         updateTranslateBar()
         maybeDisableTranslationExtension()
     }
