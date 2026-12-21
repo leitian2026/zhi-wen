@@ -3081,6 +3081,11 @@ class BrowserActivity : Activity() {
         translationRequested = true
         val old = translationExtension
         if (old != null) { activateTranslationExtension(old, onReady); return }
+        // 首次安装的 Gecko 扩展也会立即向已打开页面注入 content script；先标记这些会话，
+        // 避免 onConnect 把这次按需启用误判成普通导航并立即停用扩展。
+        for (item in tabs) {
+            if (item.session != null) translationActivationUrls[item.id] = item.url ?: ""
+        }
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension> { extension ->
                 if (isDestroyed) return@Consumer
