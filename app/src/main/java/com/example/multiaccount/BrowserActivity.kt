@@ -1,10 +1,13 @@
 package com.example.multiaccount
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.IntentSender
+import android.content.ActivityNotFoundException
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -53,6 +56,7 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
@@ -69,6 +73,7 @@ import java.util.Calendar
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.lang.ref.WeakReference
 
 /**
  * 主界面（启动入口），手机布局，多标签。
@@ -271,6 +276,7 @@ class BrowserActivity : Activity() {
     /** 其他应用传来、还没处理的链接（onCreate / onNewIntent 记下，界面可见时在 onStart / onNewIntent 里弹账号选择）。 */
     private var pendingExternalUrl: String? = null
     private var isStarted = false
+    private var geckoActivityResultDelegate: GeckoActivityResultDelegate? = null
 
     private val extensionActionDelegate = object : WebExtension.ActionDelegate {
         override fun onBrowserAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
@@ -484,6 +490,8 @@ class BrowserActivity : Activity() {
 
         envs = envStore.load().associateBy { it.id }
         extensionController = BrowserExtensions.controller(this)
+        geckoActivityResultDelegate = GeckoActivityResultDelegate(this)
+        Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         ensureTranslationExtension()
         diagOn = BrowserPrefs.diagnostics(this)
         updateDiagnosticStatus()
@@ -625,6 +633,7 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (geckoActivityResultDelegate?.onActivityResult(requestCode, resultCode, data) == true) return
         if (prompts.onFileResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_DIAG_EXPORT) {
             writeDiagnosticFile(resultCode, data)
