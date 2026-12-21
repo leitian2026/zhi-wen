@@ -229,6 +229,8 @@ class BrowserActivity : Activity() {
     private val youtubeChatPorts = HashMap<String, WebExtension.Port>()
     private val youtubeChatPending = HashMap<String, JSONObject>()
     private val translationActivationUrls = HashMap<String, String>()
+    /** 用户点击“翻译”后等待内容脚本连通的单次命令；打开翻译栏本身不启用扩展。 */
+    private val translationPendingCommands = HashMap<String, JSONObject>()
     private var translationRequested = false
     private var youtubeChatRequested = false
     /** 当前标签已展开直播下方实时聊天的标签 ID。 */
@@ -1070,6 +1072,7 @@ class BrowserActivity : Activity() {
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        translationPendingCommands.remove(tab.id)
         youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         youtubeChatPending.remove(tab.id)
         youtubeChatExpandedTabs.remove(tab.id)
@@ -3082,7 +3085,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 仅用户打开翻译栏时安装 / 启用翻译扩展。 */
-    private fun ensureTranslationExtension(onReady: () -> Unit) {
+    private fun ensureTranslationExtension(onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
         translationRequested = true
         val old = translationExtension
         // 首次安装、旧版本更新或重新启用时，Firefox 会向已打开页面注入 content script。
@@ -3097,15 +3100,16 @@ class BrowserActivity : Activity() {
                 if (isDestroyed) return@Consumer
                 val readyExtension = extension ?: return@Consumer
                 translationExtension = readyExtension
-                activateTranslationExtension(readyExtension, onReady)
+                activateTranslationExtension(readyExtension, onReady, onFailure)
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (!isDestroyed) Toast.makeText(this, "翻译组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                onFailure?.invoke()
             }
         )
     }
 
-    private fun activateTranslationExtension(extension: WebExtension, onReady: () -> Unit) {
+    private fun activateTranslationExtension(extension: WebExtension, onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
         for (item in tabs) {
             val session = item.session ?: continue
             if (!extension.metaData.enabled) translationActivationUrls[item.id] = item.url ?: ""
@@ -3120,6 +3124,7 @@ class BrowserActivity : Activity() {
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (!isDestroyed) Toast.makeText(this, "无法启用翻译组件：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                onFailure?.invoke()
             }
         )
     }
@@ -3133,6 +3138,7 @@ class BrowserActivity : Activity() {
                 translationPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts.clear()
                 translationActivationUrls.clear()
+                translationPendingCommands.clear()
             },
             GeckoResult.Consumer<Throwable?> { }
         )
@@ -3192,7 +3198,7 @@ class BrowserActivity : Activity() {
                 translationPorts[tab.id] = port
                 // 按需启用时当前页面没有导航；无激活标记的连接才视为新页面。
                 val activationUrl = translationActivationUrls.remove(tab.id)
-                if (activationUrl == null || activationUrl != (tab.url ?: "")) {
+                if ((activationUrl == null || activationUrl != (tab.url ?: "")) && tab.id !in translationPendingCommands) {
                     resetTranslateState(tab.id)
                     maybeDisableTranslationExtension()
                 }
@@ -3276,6 +3282,12 @@ class BrowserActivity : Activity() {
                 })
                 if (tab.id in translateBarTabs) {
                     try { port.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
+                }
+                translationPendingCommands.remove(tab.id)?.let { pending ->
+                    try { port.postMessage(pending) } catch (_: Exception) {
+                        translateState.remove(tab.id)
+                        if (tab === current) runOnUiThread { if (!isDestroyed) updateTranslateBar() }
+                    }
                 }
                 // 只在诊断模式下请求网页 Performance API 计时；正常浏览不发送、不采集。
                 if (diagOn) {
@@ -3390,25 +3402,24 @@ class BrowserActivity : Activity() {
         translateBarTabs.remove(tabId)
         translateState.remove(tabId)
         translateSourceLang.remove(tabId)
+        translationPendingCommands.remove(tabId)
     }
 
-    /** 菜单“翻译”：只打开翻译栏，并问一次网页声明的语言用来显示源语言；点栏上的“翻译”才联网。 */
+    /** 菜单“翻译”只显示翻译栏，不安装 / 启用扩展，也不向网页注入翻译脚本。 */
     private fun openTranslateBar() {
         val tab = current ?: return
         if (tab.url == null) return
-        ensureTranslationExtension {
-            if (isDestroyed || current !== tab || tab.url == null) return@ensureTranslationExtension
-            translateBarTabs.add(tab.id)
-            updateTranslateBar()
-            translationPorts[tab.id]?.let {
-                try { it.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
-            }
+        translateBarTabs.add(tab.id)
+        updateTranslateBar()
+        translationPorts[tab.id]?.let {
+            try { it.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
         }
     }
 
     private fun closeTranslateBar() {
         val tab = current ?: return
         translateBarTabs.remove(tab.id)
+        if (translationPendingCommands.remove(tab.id) != null) translateState.remove(tab.id)
         updateTranslateBar()
         maybeDisableTranslationExtension()
     }
@@ -3426,10 +3437,39 @@ class BrowserActivity : Activity() {
     }
 
     private fun startTranslation(tab: Tab) {
-        if (sendTranslationCommand("translate", BrowserPrefs.translateEngine(this))) {
-            translateState[tab.id] = 1
-            updateTranslateBar()
+        val command = JSONObject()
+            .put("type", "translate")
+            .put("engine", BrowserPrefs.translateEngine(this))
+            .put("target", BrowserPrefs.translateTarget(this))
+        val port = translationPorts[tab.id]
+        if (port != null) {
+            try {
+                port.postMessage(command)
+                translateState[tab.id] = 1
+                updateTranslateBar()
+            } catch (_: Exception) {
+                Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
+            }
+            return
         }
+        // 只有用户真正点击“翻译”才启用扩展；等待当前网页建立 Native Messaging 端口后发送命令。
+        translationPendingCommands[tab.id] = command
+        translateState[tab.id] = 1
+        updateTranslateBar()
+        ensureTranslationExtension(
+            onReady = {
+                // 用户可能在扩展启用过程中关闭翻译栏；此时不保留一个无用的已启用扩展。
+                if (tab.id !in translateBarTabs && translationPendingCommands.remove(tab.id) != null) {
+                    translateState.remove(tab.id)
+                    maybeDisableTranslationExtension()
+                }
+            },
+            onFailure = {
+                translationPendingCommands.remove(tab.id)
+                translateState.remove(tab.id)
+                if (tab === current) updateTranslateBar()
+            }
+        )
     }
 
     private fun chooseTranslateTarget() {
