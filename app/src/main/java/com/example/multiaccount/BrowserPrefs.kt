@@ -16,6 +16,7 @@ object BrowserPrefs {
     private const val KEY_TR_ENGINE = "translate_engine"
     private const val KEY_TR_TARGET = "translate_target"
     private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
+    private const val KEY_PASSKEYS = "passkeys"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -125,6 +126,16 @@ object BrowserPrefs {
     fun setKeepBackgroundMedia(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_BACKGROUND_MEDIA, value).apply()
+    }
+
+    /** 是否允许网页使用通行密钥；默认关闭，让网站改用密码等方式登录。 */
+    fun passkeys(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_PASSKEYS, false)
+
+    fun setPasskeys(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_PASSKEYS, value).apply()
     }
 
     fun searchUrl(context: Context, query: String): String {

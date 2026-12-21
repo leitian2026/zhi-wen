@@ -1,6 +1,8 @@
 package com.example.multiaccount
 
 import android.content.Context
+import android.util.Log
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtensionController
 
@@ -27,8 +29,22 @@ object Gecko {
                 created.settings.setConsoleOutputEnabled(true)
             }
             runtime = created
+            applyPasskeys(context)
             return created
         }
+    }
+
+    /**
+     * 按设置开关网页的通行密钥（WebAuthn）。内核还没启动时什么都不做，启动时会自动应用。
+     * 只在启动内核和用户改设置时调用；须在主线程。改完后刷新网页生效。
+     */
+    fun applyPasskeys(context: Context) {
+        if (runtime == null) return
+        GeckoPreferenceController.setGeckoPref(
+            "security.webauth.webauthn",
+            BrowserPrefs.passkeys(context.applicationContext),
+            GeckoPreferenceController.PREF_BRANCH_USER
+        ).accept({ _ -> }, { error -> Log.w("Gecko", "设置通行密钥开关失败", error) })
     }
 }
 

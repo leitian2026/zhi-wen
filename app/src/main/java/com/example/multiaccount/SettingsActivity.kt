@@ -27,6 +27,7 @@ class SettingsActivity : Activity() {
     private lateinit var diagValue: TextView
     private lateinit var translateValue: TextView
     private lateinit var backgroundMediaValue: TextView
+    private lateinit var passkeyValue: TextView
     private var envs: List<Env> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,6 +83,12 @@ class SettingsActivity : Activity() {
             "切换到其他标签后，原标签的视频和音乐继续播放；开启后后台标签会保持运行，可能增加内存占用和耗电。",
             backgroundMediaValue
         ) { chooseBackgroundMedia() })
+        passkeyValue = itemText("", 13f, Color.rgb(120, 130, 142))
+        content.addView(settingRow(
+            "通行密钥",
+            "关闭时网站检测不到通行密钥功能（安全密钥同样停用），一般会改用密码或验证码登录。对所有账号生效，改完后刷新网页。",
+            passkeyValue
+        ) { choosePasskeys() })
         diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
         content.addView(settingRow(
             "诊断模式",
@@ -235,6 +242,7 @@ class SettingsActivity : Activity() {
         translateValue.text =
             if (BrowserPrefs.translateEngine(this) == "google") "谷歌（免费接口）" else "微软 Edge（免费接口）"
         backgroundMediaValue.text = if (BrowserPrefs.keepBackgroundMedia(this)) "已开启" else "已关闭"
+        passkeyValue.text = if (BrowserPrefs.passkeys(this)) "已开启" else "已关闭"
     }
 
     private fun chooseTranslateEngine() {
@@ -323,6 +331,18 @@ class SettingsActivity : Activity() {
         AlertDialog.Builder(this).setTitle("后台标签继续播放媒体")
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 BrowserPrefs.setKeepBackgroundMedia(this, which == 1)
+                dialog.dismiss()
+                refreshValues()
+            }.setNegativeButton("取消", null).show()
+    }
+
+    private fun choosePasskeys() {
+        val labels = arrayOf("已关闭", "已开启")
+        val selected = if (BrowserPrefs.passkeys(this)) 1 else 0
+        AlertDialog.Builder(this).setTitle("通行密钥")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setPasskeys(this, which == 1)
+                Gecko.applyPasskeys(this)
                 dialog.dismiss()
                 refreshValues()
             }.setNegativeButton("取消", null).show()
