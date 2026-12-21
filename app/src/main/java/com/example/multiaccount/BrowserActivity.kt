@@ -104,6 +104,9 @@ class BrowserActivity : Activity() {
     private var urlActionsPopup: PopupWindow? = null
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
+    /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
+    private lateinit var pageTimeText: TextView
+    private var pageTimeShown: String? = null
     private lateinit var refreshButton: ImageView
     /** 诊断模式开启时常驻显示在地址栏工具栏，手机和平板都可见。 */
     private lateinit var diagnosticStatus: FrameLayout
@@ -266,7 +269,7 @@ class BrowserActivity : Activity() {
     // 收进主菜单的扩展动作，renderExtensionActions 里顺带重建，菜单打开时直接用
     private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
-    private class StripTab(val root: View, val label: TextView, val time: TextView, val close: ImageView)
+    private class StripTab(val root: View, val label: TextView, val close: ImageView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
     /** 书签 / 历史页里的一行；kind 见 ROW_*，ref 是对应的 Bookmark / BookmarkFolder / History.Entry（分组标题没有）。 */
@@ -1548,30 +1551,40 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 每个平板标签标题下方直接显示耗时；不额外占用标签条高度。 */
+    /** 地址框里网址右侧显示当前标签的页面加载耗时；只在加载结束、切换标签、网址变化、地址栏焦点变化时由事件调用。 */
     private fun updatePageTime(tab: Tab?) {
-        if (tab == null) return
-        val time = tabViews[tab.id]?.time ?: return
+        if (!::pageTimeText.isInitialized) return
+        if (tab != null && tab !== current) return
+        val duration = tab?.let { pageLoadDurations[it.id] }
         val value = when {
-            tab.url == null -> null
-            tab.loading && pageLoadStartedAt.containsKey(tab.id) -> "正在打开…"
-            pageLoadDurations[tab.id] != null -> formatPageDuration(pageLoadDurations.getValue(tab.id))
+            tab == null || tab.url == null -> null
+            tab.loading -> null
+            duration != null -> formatPageDuration(duration)
             else -> null
         }
-        time.text = value.orEmpty()
-        time.visibility = if (value == null) View.INVISIBLE else View.VISIBLE
+        applyPageTime(value)
     }
 
-    private fun formatPageDuration(durationMs: Long): String {
-        val totalSeconds = durationMs / 1000
-        val millis = durationMs % 1000
-        val minutes = totalSeconds / 60
-        val seconds = totalSeconds % 60
-        return when {
-            minutes > 0 -> "${minutes}分${seconds}秒${millis}毫秒"
-            totalSeconds > 0 -> "${totalSeconds}秒${millis}毫秒"
-            else -> "${millis}毫秒"
+    /** 输入网址时不显示耗时；显示时把网址输入框右侧留白加宽，网址太长就在耗时左边被截断。文字没变不动。 */
+    private fun applyPageTime(value: String?) {
+        val v = if (urlInput.hasFocus()) null else value
+        if (v == pageTimeShown) return
+        pageTimeShown = v
+        if (v == null) {
+            pageTimeText.visibility = View.GONE
+            urlInput.setPadding(dp(16), 0, dp(44), 0)
+        } else {
+            pageTimeText.text = v
+            pageTimeText.visibility = View.VISIBLE
+            val w = (pageTimeText.paint.measureText(v) + 0.5f).toInt()
+            urlInput.setPadding(dp(16), 0, dp(44) + w + dp(6), 0)
         }
+    }
+
+    /** 3.325秒：秒 + 三位小数，手机平板一样。 */
+    private fun formatPageDuration(durationMs: Long): String {
+        val ms = durationMs.coerceAtLeast(0L)
+        return "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}秒"
     }
 
     // ───────────────────────── 三状态细线（仅事件回调更新，无连续进度动画） ─────────────────────────
@@ -1641,6 +1654,7 @@ class BrowserActivity : Activity() {
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
         updateStar()
+        updatePageTime(tab)
     }
 
     /** 刷新 / 停止按钮跟随当前标签的实际加载状态。 */
@@ -1960,6 +1974,7 @@ class BrowserActivity : Activity() {
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
                 if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
                 if (!hasFocus) hideSuggestions()
+                updatePageTime(current)
             }
             // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
             addTextChangedListener(object : TextWatcher {
@@ -1982,8 +1997,19 @@ class BrowserActivity : Activity() {
             background = ripple(22)
             setOnClickListener { toggleBookmark() }
         }
+        // 页面加载耗时：叠在地址框里、星星左边；不拦截触摸，点它等于点地址框
+        pageTimeText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(MUTED)
+            setSingleLine(true)
+            includeFontPadding = false
+            visibility = View.GONE
+        }
         val urlBox = FrameLayout(this)
         urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
+        urlBox.addView(pageTimeText, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            marginEnd = dp(44)
+        })
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
 
@@ -2466,16 +2492,7 @@ class BrowserActivity : Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        val time = TextView(this).apply {
-            textSize = 9f
-            setTextColor(Color.BLACK)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-            visibility = View.INVISIBLE
-        }
-        labelBox.addView(label, LinearLayout.LayoutParams(MATCH, dp(17)))
-        labelBox.addView(time, LinearLayout.LayoutParams(MATCH, dp(12)))
+        labelBox.addView(label, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(labelBox, LinearLayout.LayoutParams(0, MATCH, 1f))
         val close = ImageView(this).apply {
             setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
@@ -2502,10 +2519,9 @@ class BrowserActivity : Activity() {
         tabsRow.addView(root, tabsRow.childCount - 1, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 6)).apply {
             leftMargin = dp(2)
         })
-        tabViews[tab.id] = StripTab(root, label, time, close)
+        tabViews[tab.id] = StripTab(root, label, close)
         updateStripLock(tab)
         styleStripTab(tab)
-        updatePageTime(tab)
     }
 
     private fun removeStripTab(tab: Tab) {
@@ -2542,7 +2558,6 @@ class BrowserActivity : Activity() {
         // 文字用账号色，和前面的圆点一致
         c.label.setTextColor(envs[tab.envId]?.color ?: (if (active) INK else MUTED))
         c.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        c.time.setTextColor(Color.BLACK)
     }
 
     /** 标签条里这个标签没完全露出来时，滚到能看见。 */
