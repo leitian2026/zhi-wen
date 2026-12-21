@@ -295,13 +295,16 @@ class BackupActivity : Activity() {
         val password: CharArray?,
         val recoveryKey: ByteArray?,
         val backup: ByteArray?,
-        val legacy: Boolean
+        val legacy: Boolean,
+        val cloud: Boolean
     )
 
     private var pendingPassword: CharArray? = null
     private var pendingRecoveryKey: ByteArray? = null
     private var pendingBackup: ByteArray? = null
     private var legacyRestore = false
+    private var cloudUpload = false
+    private var cloudNote: String? = null
     private var processingDialog: AlertDialog? = null
     private var pendingRestoreBackup: ByteArray? = null
     private var pendingRestorePassword: CharArray? = null
@@ -314,6 +317,7 @@ class BackupActivity : Activity() {
             pendingRecoveryKey = it.recoveryKey
             pendingBackup = it.backup
             legacyRestore = it.legacy
+            cloudUpload = it.cloud
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -331,11 +335,16 @@ class BackupActivity : Activity() {
         root.addView(info("自动加密", "浏览器自动生成高强度随机密钥，不需要设置或记忆密码。创建备份时会分别保存 .zwbackup 备份文件和 .zwkey 恢复密钥文件；两份文件都必须保留，换设备恢复时需要同时选择。"))
         root.addView(info("重要安全提示", "不要把恢复密钥文件与备份文件放在同一个不受保护的位置。任何人同时取得这两个文件，都可以解密备份。恢复密钥丢失后无法恢复。"))
         root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。恢复后可能需要重新登录网站。"))
+        root.addView(info("坚果云同步", "只在你点下面的按钮时联网：上传只传加密的 .zwbackup，云端同一个文件会被新备份覆盖。每次上传都会生成新的恢复密钥，要先保存 .zwkey，云端备份只能用最近一次上传对应的 .zwkey 恢复，请保留好。"))
         root.addView(action("创建加密备份") { startAutomaticExport() })
         root.addView(action("从备份恢复") {
             legacyRestore = false
+            cloudNote = null
             openDocumentPicker(REQUEST_OPEN_BACKUP)
         })
+        root.addView(action("上传备份到坚果云") { withCloudConfig { startAutomaticExport(true) } })
+        root.addView(action("从坚果云恢复") { withCloudConfig { startCloudRestore() } })
+        root.addView(action("坚果云设置") { showCloudSettings() })
         root.addView(action("恢复旧版密码备份") {
             legacyRestore = true
             askLegacyPassword()
@@ -356,7 +365,7 @@ class BackupActivity : Activity() {
     }
 
     override fun onRetainNonConfigurationInstance(): Any =
-        PendingState(pendingPassword, pendingRecoveryKey, pendingBackup, legacyRestore)
+        PendingState(pendingPassword, pendingRecoveryKey, pendingBackup, legacyRestore, cloudUpload)
 
     private fun readLimited(uri: android.net.Uri, limit: Int): ByteArray {
         val output = java.io.ByteArrayOutputStream()
@@ -374,7 +383,7 @@ class BackupActivity : Activity() {
         return output.toByteArray()
     }
 
-    private fun startAutomaticExport() {
+    private fun startAutomaticExport(toCloud: Boolean = false) {
         if (processingDialog != null) return
         showProcessing("正在读取浏览器数据并创建加密备份…")
         Thread {
@@ -395,6 +404,7 @@ class BackupActivity : Activity() {
                     pendingPassword = password
                     pendingRecoveryKey = key
                     pendingBackup = backup
+                    cloudUpload = toCloud
                     openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
                         java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
                 }.onFailure { error ->
@@ -478,7 +488,8 @@ class BackupActivity : Activity() {
                     val key = pendingRecoveryKey ?: error("恢复密钥不存在")
                     contentResolver.openOutputStream(uri, "w")!!.use { it.write(key) }
                     pendingRecoveryKey = null
-                    openCreatePicker(REQUEST_SAVE_BACKUP, "zhi-wen-backup-" +
+                    if (cloudUpload) uploadToCloud()
+                    else openCreatePicker(REQUEST_SAVE_BACKUP, "zhi-wen-backup-" +
                         java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwbackup")
                 }
                 REQUEST_SAVE_BACKUP -> {
@@ -522,7 +533,7 @@ class BackupActivity : Activity() {
 
     private fun confirmRestore(bytes: ByteArray, password: CharArray) {
         AlertDialog.Builder(this).setTitle("确认恢复")
-            .setMessage("恢复会替换本机当前的账号、设置、书签、历史记录和密码库。可以先创建当前数据的加密备份；备份完成后会返回此确认步骤。")
+            .setMessage((cloudNote?.let { "云端备份时间：$it\n\n" } ?: "") + "恢复会替换本机当前的账号、设置、书签、历史记录和密码库。可以先创建当前数据的加密备份；备份完成后会返回此确认步骤。")
             .setPositiveButton("替换并恢复") { _, _ -> restoreInBackground(bytes, password) }
             .setNeutralButton("先备份当前数据") { _, _ ->
                 pendingRestoreBackup = bytes
@@ -531,6 +542,7 @@ class BackupActivity : Activity() {
                 startAutomaticExport()
             }
             .setNegativeButton("取消") { _, _ ->
+                cloudNote = null
                 password.fill('\u0000')
                 clearPending()
                 if (pendingRestorePassword === password) clearRestorePending()
@@ -539,6 +551,7 @@ class BackupActivity : Activity() {
 
     private fun restoreInBackground(bytes: ByteArray, password: CharArray) {
         if (processingDialog != null) return
+        cloudNote = null
         showProcessing("正在校验备份并恢复数据…")
         Thread {
             val result = runCatching { LocalBackup.restore(applicationContext, bytes, password) }
@@ -596,6 +609,96 @@ class BackupActivity : Activity() {
         pendingRecoveryKey = null
         pendingBackup?.fill(0)
         pendingBackup = null
+        cloudUpload = false
+    }
+
+    // ---------- 坚果云：都由按钮点击触发，网络请求在一次性后台线程里做，失败只提示、不重试 ----------
+
+    private fun withCloudConfig(run: () -> Unit) {
+        if (CloudSync.load(this) == null) showCloudSettings(run) else run()
+    }
+
+    private fun showCloudSettings(then: (() -> Unit)? = null) {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 20), Ui.dp(context, 8), Ui.dp(context, 20), 0)
+        }
+        val url = EditText(this).apply {
+            setText(CloudSync.savedUrl(context)); hint = "坚果云 WebDAV 地址"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
+        val user = EditText(this).apply {
+            setText(CloudSync.savedUser(context)); hint = "坚果云账号（注册邮箱）"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine()
+        }
+        val pass = EditText(this).apply {
+            hint = if (CloudSync.hasPass(context)) "应用密码（已保存，留空则不修改）" else "坚果云应用密码（不是登录密码）"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine()
+        }
+        form.addView(url)
+        form.addView(user)
+        form.addView(pass)
+        AlertDialog.Builder(this).setTitle("坚果云设置").setView(form)
+            .setPositiveButton("保存") { _, _ ->
+                try {
+                    CloudSync.save(this, url.text.toString(), user.text.toString(), pass.text.toString().takeIf { it.isNotEmpty() })
+                    Toast.makeText(this, "已保存坚果云设置", Toast.LENGTH_SHORT).show()
+                    then?.invoke()
+                } catch (e: IllegalArgumentException) {
+                    Toast.makeText(this, e.message ?: "设置无效", Toast.LENGTH_LONG).show()
+                }
+            }.setNegativeButton("取消", null).show()
+    }
+
+    /** 恢复密钥已保存后调用：把 pendingBackup 上传到坚果云。 */
+    private fun uploadToCloud() {
+        val bytes = pendingBackup
+        val config = CloudSync.load(this)
+        if (bytes == null || config == null) {
+            clearPending()
+            Toast.makeText(this, "无法上传：备份数据或坚果云设置不存在", Toast.LENGTH_LONG).show()
+            return
+        }
+        showProcessing("正在上传加密备份到坚果云…")
+        Thread {
+            val result = runCatching { CloudSync.upload(config, bytes) }
+            runOnUiThread {
+                dismissProcessing()
+                clearPending()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    Toast.makeText(this, "已上传到坚果云。请保留刚才保存的 .zwkey，恢复时需要它", Toast.LENGTH_LONG).show()
+                }.onFailure { error ->
+                    Toast.makeText(this, error.message ?: "上传失败", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
+    /** 下载云端备份放进 pendingBackup，再走原来的“选择恢复密钥 → 确认恢复”流程。 */
+    private fun startCloudRestore() {
+        if (processingDialog != null) return
+        val config = CloudSync.load(this) ?: run { showCloudSettings(); return }
+        legacyRestore = false
+        showProcessing("正在从坚果云下载备份…")
+        Thread {
+            val result = runCatching { CloudSync.download(config, LocalBackup.MAX_BACKUP_BYTES) }
+            runOnUiThread {
+                dismissProcessing()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { downloaded ->
+                    pendingBackup = downloaded.bytes
+                    cloudNote = downloaded.modified
+                    Toast.makeText(this, "已下载云端备份，请选择对应的 .zwkey 恢复密钥文件", Toast.LENGTH_LONG).show()
+                    openDocumentPicker(REQUEST_OPEN_KEY)
+                }.onFailure { error ->
+                    Toast.makeText(this, error.message ?: "下载失败", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
     }
 
     private fun info(title: String, body: String) = LinearLayout(this).apply {

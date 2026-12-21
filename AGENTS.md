@@ -36,6 +36,7 @@
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
 - `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 清除网站数据 / 删除）、默认搜索引擎、新标签的起始页、“设为默认浏览器”（只是打开系统的默认应用设置页）。
 - `ExtensionsActivity.kt`：Firefox WebExtension 管理页。仅在用户打开该页时读取扩展列表；XPI 导入、HTTPS 安装、权限确认、启用 / 禁用、手动更新和卸载均由用户操作触发。
+- `CloudSync.kt`：坚果云（WebDAV）同步，只用 MKCOL / PUT / GET 传一份加密备份（云端 `zhi-wen-browser/zhi-wen-backup.zwbackup`，每次上传覆盖）。网盘地址 / 账号 / 应用密码存在单独的 SharedPreferences `cloud_sync`（不在备份白名单里），应用密码用 Keystore AES-GCM（别名 `zhi_wen_cloud_sync_key`）加密。入口在 `BackupActivity`（上传备份到坚果云 / 从坚果云恢复 / 坚果云设置），全部由点击触发，网络请求在一次性后台线程里做，失败只提示、不自动重试，没有后台工作。上传时仍先让用户保存 `.zwkey`（每次上传都是新的随机密钥），再上传 `.zwbackup`；从云端恢复是下载到内存后走原来的“选择 .zwkey → 确认恢复”，确认框显示云端文件的最后修改时间。依赖 `okhttp:4.12.0`（和互传一致）。没法编译验证，要实机测上传 / 恢复。
 - `BrowserPrefs.kt`：持久化搜索引擎和新标签起始页偏好。
 - `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）；同时注册唯一的 `Autocomplete.StorageDelegate`，负责登录信息读取 / 保存，并启用单条候选自动填充。
 - `Passwords.kt`：`PasswordVault` / `SavedLogin`。密码库用 SQLite 保存，按 `account_id` 隔离；密码使用 Android Keystore AES-GCM 加密，GeckoView 登录表单自动保存 / 填充通过 Autocomplete API 接入。运行时读取只返回当前活动标签所属账号的凭据；保存确认时把来源标签的账号 ID 绑定到该条记录，StorageDelegate 只接受这次确认绑定，不得回退到当前活动账号，避免标签切换时错存。保存 / 更新提示由 GeckoSession.PromptDelegate.onLoginSave 处理；取消会 dismiss，不写入密码库。 网站凭据按规范化后的精确主机名匹配（忽略大小写和末尾点，可接受带 scheme / 端口的 domain 输入），不向相邻子域名共享密码；同一网站多组凭据全部交给 GeckoView，由 onLoginSelect 展示用户名、网站和 HTTP realm 供用户选择，选中后成对填充用户名与密码。浏览器进入前台时恢复当前账号范围，离开前台时立即清空活动账号，避免后台延迟回调继续访问密码库。

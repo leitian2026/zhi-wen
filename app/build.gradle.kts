@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.multiaccount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 52
-        versionName = "0.12.6"
+        versionCode = 53
+        versionName = "0.12.7"
 
         // GeckoView 的 AAR 含多个 CPU 架构，只打 arm64，APK 小很多
         ndk {
@@ -55,4 +55,6 @@ android {
 dependencies {
     // 版本固定，升级时只改这一行（见 AGENTS.md）
     implementation("org.mozilla.geckoview:geckoview-omni:162.0.20261214154921")
+    // 坚果云（WebDAV）同步用；版本和互传项目一致
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
