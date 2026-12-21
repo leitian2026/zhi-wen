@@ -132,12 +132,29 @@ object ListSync {
         key.length > 2 && key[1] == ':' && (key[0] == 'b' || key[0] == 'f' || (key[0] == 'h' && key.indexOf('\n') > 2))
 
     /** 书签的网址 / 历史的网址 / 文件夹的名称。 */
-    fun nameOf(key: String): String = if (key[0] == 'h') key.substring(key.indexOf('\n') + 1) else key.substring(2)
+    fun nameOf(key: String): String = when (key[0]) {
+        'h' -> key.substring(key.indexOf('\n') + 1)
+        'f' -> key.substringAfterLast('\n').substring(2.takeIf { false } ?: 0)
+        else -> key.substring(2)
+    }
 
     /** 历史记录里的账号名称。 */
     private fun envOf(key: String): String = key.substring(2, key.indexOf('\n'))
 
     private fun fpOf(title: String, owner: String?): String = (title + "\u0001" + (owner ?: "")).hashCode().toString()
+
+    private fun folderPath(id: String?, folders: List<BookmarkFolder>): String? {
+        if (id == null) return null
+        val byId = folders.associateBy { it.id }
+        val parts = ArrayList<String>()
+        val seen = HashSet<String>()
+        var f = byId[id]
+        while (f != null && seen.add(f.id)) {
+            parts.add(f.name)
+            f = f.parentId?.let { byId[it] }
+        }
+        return parts.asReversed().joinToString("\n").takeIf { parts.isNotEmpty() }
+    }
 
     // ---------- 本机记录：现在的列表 + 上次同步时的样子 ----------
 
@@ -162,18 +179,19 @@ object ListSync {
     fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long): List<Rec> {
         val out = ArrayList<Rec>()
         val seen = HashSet<String>()
-        val nameById = HashMap<String, String>()
+        val pathById = HashMap<String, String>()
         for (f in folders) {
-            nameById[f.id] = f.name
-            val key = "f:" + f.name
-            if (!seen.add(key)) continue // 重名的文件夹只同步第一个
-            val mt = stamp(meta[key], "", if (f.added > 0) f.added else now, now)
-            out.add(Rec(key, K_FOLDER, mt, false, f.name, null, f.added, f.ot))
+            val parentPath = f.parentId?.let { pathById[it] }
+            val key = if (parentPath == null) "f:" + f.name else "f:" + parentPath + "\n" + f.name
+            if (!seen.add(key)) continue
+            pathById[f.id] = if (parentPath == null) f.name else "$parentPath\n${f.name}"
+            val mt = stamp(meta[key], parentPath ?: "", if (f.added > 0) f.added else now, now)
+            out.add(Rec(key, K_FOLDER, mt, false, f.name, parentPath, f.added, f.ot))
         }
         for (b in items) {
             val key = "b:" + b.url
             if (!seen.add(key)) continue
-            val owner = b.folder?.let { nameById[it] }
+            val owner = b.folder?.let { pathById[it] }
             val mt = stamp(meta[key], fpOf(b.title, owner), if (b.added > 0) b.added else now, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot))
         }
@@ -362,17 +380,19 @@ object ListSync {
 
         for (r in merged.values.filter { it.kind == K_FOLDER }.sortedWith(byOtDesc)) {
             if (localByKey[r.key] === r) continue // 本机的记录赢了，没有要改的
-            val name = nameOf(r.key)
-            val f = folders.firstOrNull { it.name == name }
+            val name = r.title.ifBlank { nameOf(r.key) }
+            val parent = r.owner
+            val f = folders.firstOrNull { it.name == name && folderPath(it.parentId, folders) == parent }
             if (r.dead) {
                 if (f != null) {
                     folders.remove(f)
                     a.removed++
                 }
             } else if (f == null) {
+                val parentId = parent?.let { path -> folders.firstOrNull { folderPath(it.id, folders) == path }?.id }
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
-                val idx = folders.indexOfFirst { it.ot < ot }.let { if (it < 0) folders.size else it }
-                folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, 0L, ot))
+                val idx = folders.indexOfFirst { it.parentId == parentId && it.ot < ot }.let { if (it < 0) folders.size else it }
+                folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, 0L, ot, parentId))
                 a.added++
             }
         }
@@ -388,7 +408,7 @@ object ListSync {
                 }
                 continue
             }
-            val fid = r.owner?.let { n -> folders.firstOrNull { it.name == n }?.id }
+            val fid = r.owner?.let { path -> folders.firstOrNull { folderPath(it.id, folders) == path }?.id }
             if (b == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = items.indexOfFirst { it.ot < ot }.let { if (it < 0) items.size else it }
@@ -413,11 +433,12 @@ object ListSync {
 
     /** 合并结果放回本机之后，记下“这次同步时的样子”，下次对比用。 */
     fun finishBookmarks(state: State, merged: Map<String, Rec>, items: List<Bookmark>, folders: List<BookmarkFolder>) {
-        val nameById = HashMap<String, String>()
-        val folderNames = HashSet<String>()
+        val pathById = HashMap<String, String>()
+        val folderKeys = HashSet<String>()
         for (f in folders) {
-            nameById[f.id] = f.name
-            folderNames.add(f.name)
+            val parent = f.parentId?.let { pathById[it] }
+            pathById[f.id] = if (parent == null) f.name else "$parent\n${f.name}"
+            folderKeys.add(if (parent == null) "f:" + f.name else "f:" + parent + "\n" + f.name)
         }
         val itemByUrl = HashMap<String, Bookmark>()
         for (b in items) itemByUrl.putIfAbsent(b.url, b)
@@ -426,10 +447,10 @@ object ListSync {
             if (r.dead) {
                 meta[r.key] = Meta(r.mt, "", true)
             } else if (r.kind == K_FOLDER) {
-                if (nameOf(r.key) in folderNames) meta[r.key] = Meta(r.mt, "", false)
+                if (r.key in folderKeys) meta[r.key] = Meta(r.mt, "", false)
             } else {
                 val b = itemByUrl[nameOf(r.key)] ?: continue
-                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { nameById[it] }), false)
+                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }), false)
             }
         }
         state.saveMeta(false, meta)
