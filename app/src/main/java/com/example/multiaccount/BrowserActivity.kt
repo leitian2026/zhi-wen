@@ -1937,7 +1937,6 @@ class BrowserActivity : Activity() {
             // 点一下：用当前标签的账号新开一个标签
             setOnClickListener { current?.let { openTab(it.envId, startUrl()) } }
         }
-        bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         // 平板：后退 前进 主页（手机上隐藏，手机用底栏）
         tabletBack = iconButton(Icon.Kind.BACK, "后退") { goBack() }
@@ -2000,7 +1999,7 @@ class BrowserActivity : Activity() {
         // 页面加载耗时：叠在地址框里、星星左边；不拦截触摸，点它等于点地址框
         pageTimeText = TextView(this).apply {
             textSize = 11f
-            setTextColor(MUTED)
+            setTextColor(Color.BLACK)
             setSingleLine(true)
             includeFontPadding = false
             visibility = View.GONE
@@ -2012,6 +2011,7 @@ class BrowserActivity : Activity() {
         })
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+        bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
         refreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
@@ -2436,6 +2436,12 @@ class BrowserActivity : Activity() {
         val wide = resources.configuration.screenWidthDp >= TABLET_DP
         tablet = wide
         val vis = if (wide) View.VISIBLE else View.GONE
+        // 平板把账号标识放到地址栏之后、刷新按钮之前；手机仍留在最左侧。
+        topBar.removeView(chip)
+        val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
+        topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
+            if (wide) leftMargin = dp(2)
+        })
         tabStrip.visibility = vis
         for (v in tabletOnly) v.visibility = vis
         // 状态栏 / 导航栏 / 窗口底色跟着标签条走（手机仍是白色）。
