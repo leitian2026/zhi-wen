@@ -800,7 +800,10 @@ class BrowserActivity : Activity() {
                     translationPorts[prev.id]?.postMessage(JSONObject().put("type", "diagMedia"))
                 } catch (_: Exception) { }
             }
-            prev.session?.let { extensionController.setTabActive(it, false) }
+            prev.session?.let {
+                deactivateSessionExtensionActions(it)
+                extensionController.setTabActive(it, false)
+            }
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
         current = tab
@@ -823,7 +826,10 @@ class BrowserActivity : Activity() {
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
         }
-        if (s != null && !tab.awaitingOpen) extensionController.setTabActive(s, true)
+        if (s != null && !tab.awaitingOpen) {
+            activateSessionExtensionActions(s)
+            extensionController.setTabActive(s, true)
+        }
         diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
         renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
@@ -925,9 +931,6 @@ class BrowserActivity : Activity() {
         youtubeChatExtension?.takeIf { it.metaData.enabled }?.let { extension ->
             s.webExtensionController.setMessageDelegate(extension, youtubeChatMessageDelegate(tab), YOUTUBE_CHAT_NATIVE_APP)
         }
-        for (extension in installedExtensions.values) {
-            s.webExtensionController.setActionDelegate(extension, extensionActionDelegate)
-        }
         return s
     }
 
@@ -969,6 +972,7 @@ class BrowserActivity : Activity() {
         tab.awaitingOpen = false
         if (tab === current && tab.session === session) {
             attach(session)
+            activateSessionExtensionActions(session)
             extensionController.setTabActive(session, true)
         }
     }
@@ -3505,7 +3509,9 @@ class BrowserActivity : Activity() {
                     extensionDefaults[extension.id] = ExtensionActions()
                     extension.setActionDelegate(extensionActionDelegate)
                     extension.setTabDelegate(extensionTabDelegate)
-                    for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(extension, extensionActionDelegate)
+                }
+                current?.takeIf { it.session != null && !it.awaitingOpen }?.session?.let {
+                    activateSessionExtensionActions(it)
                 }
                 renderExtensionActions()
                 if (builtInsToDisable.isEmpty()) {
@@ -3538,6 +3544,24 @@ class BrowserActivity : Activity() {
                 onComplete?.invoke()
             }
         )
+    }
+
+    /**
+     * 扩展 Action 的会话级回调只绑定当前前台标签。
+     * 扩展全局委托仍保留，保证扩展自身的全局动作和新建标签能力；
+     * 后台标签不再持续向 Activity 回传工具栏动作状态。
+     */
+    private fun activateSessionExtensionActions(session: GeckoSession) {
+        for (extension in installedExtensions.values) {
+            session.webExtensionController.setActionDelegate(extension, extensionActionDelegate)
+        }
+    }
+
+    private fun deactivateSessionExtensionActions(session: GeckoSession) {
+        for (extension in installedExtensions.values) {
+            session.webExtensionController.setActionDelegate(extension, null)
+        }
+        extensionSessionActions.remove(session)
     }
 
     private fun renderExtensionActions() {
