@@ -113,7 +113,9 @@ class BrowserActivity : Activity() {
     private lateinit var forwardButton: ImageView
     private lateinit var progressBar: View
     /** 当前 / 已完成网页加载耗时，按标签保存；只由导航回调更新。 */
-    private lateinit var pageTimeBar: TextView
+    private lateinit var pageTimeBar: LinearLayout
+    private lateinit var pageTimeLabel: TextView
+    private lateinit var pageTimeValue: TextView
     private val pageLoadStartedAt = HashMap<String, Long>()
     private val pageLoadDurations = HashMap<String, Long>()
     /** 进度条已经排好延迟淡入、还没显示出来。 */
@@ -1558,13 +1560,14 @@ class BrowserActivity : Activity() {
         }
         val started = pageLoadStartedAt[tab.id]
         val duration = pageLoadDurations[tab.id]
-        val label = when {
+        val value = when {
             tab.loading && started != null -> "正在打开…"
-            duration != null -> "网页打开用时：${formatPageDuration(duration)}"
+            duration != null -> formatPageDuration(duration)
             else -> null
         }
-        pageTimeBar.text = label.orEmpty()
-        pageTimeBar.visibility = if (label == null) View.GONE else View.VISIBLE
+        pageTimeLabel.text = "网页打开用时："
+        pageTimeValue.text = value.orEmpty()
+        pageTimeBar.visibility = if (value == null) View.GONE else View.VISIBLE
     }
 
     private fun formatPageDuration(durationMs: Long): String {
@@ -1771,15 +1774,30 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        pageTimeBar = TextView(this).apply {
-            textSize = 12f
-            setTextColor(MUTED)
+        pageTimeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), 0, dp(12), 0)
+            setBackgroundColor(Color.WHITE)
             visibility = View.GONE
+        }
+        pageTimeLabel = TextView(this).apply {
+            text = "网页打开用时："
+            textSize = 12f
+            setTextColor(MUTED)
+            maxLines = 1
+        }
+        pageTimeValue = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
+        pageTimeBar.addView(pageTimeLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, MATCH
+        ))
+        pageTimeBar.addView(pageTimeValue, LinearLayout.LayoutParams(0, MATCH, 1f))
         browser.addView(pageTimeBar, LinearLayout.LayoutParams(MATCH, dp(24)))
         buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
