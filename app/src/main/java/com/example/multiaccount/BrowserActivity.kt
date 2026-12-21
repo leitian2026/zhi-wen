@@ -25,6 +25,7 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableString
@@ -112,6 +113,11 @@ class BrowserActivity : Activity() {
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
     private lateinit var progressBar: View
+    /** 网页打开耗时行：只由导航开始 / 结束回调更新。 */
+    private lateinit var loadTimeBar: LinearLayout
+    private lateinit var loadTimeText: TextView
+    private val pageLoadStartedAt = HashMap<String, Long>()
+    private val pageLoadDurations = HashMap<String, String>()
     /** 进度条已经排好延迟淡入、还没显示出来。 */
     private var progressStage = 0 // 0=隐藏，1=连接中浅色，2=加载中实色
     /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
@@ -434,6 +440,9 @@ class BrowserActivity : Activity() {
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
+            pageLoadStartedAt.putIfAbsent(tab.id, SystemClock.elapsedRealtime())
+            pageLoadDurations.remove(tab.id)
+            if (tab === current) updateLoadTimeBar(tab)
             tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
@@ -469,7 +478,12 @@ class BrowserActivity : Activity() {
             diagLoadEvent(tab, "Gecko onPageStop success=$success")
             diagLoadStarted.remove(tab.id)
             diagProgressLogged.remove(tab.id)
+            val loadStarted = pageLoadStartedAt.remove(tab.id)
+            if (loadStarted != null) {
+                pageLoadDurations[tab.id] = formatLoadDuration(SystemClock.elapsedRealtime() - loadStarted)
+            }
             tab.loading = false
+            if (tab === current) updateLoadTimeBar(tab)
             tab.progress = 100
             if (success) recordHistory(tab)
             if (tab.started) markPainted(tab)
@@ -1040,6 +1054,8 @@ class BrowserActivity : Activity() {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
+        pageLoadStartedAt.remove(tab.id)
+        pageLoadDurations.remove(tab.id)
         tab.homeFrom = null
         tab.homeTitle = null
         tab.homeViaBack = false
@@ -1487,6 +1503,7 @@ class BrowserActivity : Activity() {
         updateTabCount()
         updateTranslateBar()
         val tab = current
+        updateLoadTimeBar(tab)
         if (tab == null) {
             updateRefreshButton(null)
             renderExtensionActions()
@@ -1724,6 +1741,7 @@ class BrowserActivity : Activity() {
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        browser.addView(buildLoadTimeBar(), LinearLayout.LayoutParams(MATCH, dp(34)))
         progressBar = View(this).apply {
             visibility = View.GONE
             setBackgroundColor(PROGRESS_CONNECTING)
@@ -2795,6 +2813,9 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        pageLoadStartedAt[tab.id] = SystemClock.elapsedRealtime()
+        pageLoadDurations.remove(tab.id)
+        if (tab === current) updateLoadTimeBar(tab)
         diagLoadEvent(tab, "进入 load() host=${hostOf(uri)}")
         val old = tab.url
         // 从起始页打开网页：先显示白色遮罩，直到新页面首绘（见 updateLocation / markPainted）
@@ -3124,6 +3145,60 @@ class BrowserActivity : Activity() {
         }
 
     // ───────────────────────── 翻译栏（地址栏下面一行：× 源语言 → 目标语言 ▾ [翻译]） ─────────────────────────
+
+    /** 地址栏下方的网页加载耗时；不参与网页内容绘制，也不使用计时器。 */
+    private fun buildLoadTimeBar(): View {
+        loadTimeBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            setBackgroundColor(Color.WHITE)
+            visibility = View.GONE
+        }
+        loadTimeBar.addView(TextView(this).apply {
+            text = "网页打开耗时"
+            textSize = 12f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(0, MATCH, 1f))
+        loadTimeText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+        }
+        loadTimeBar.addView(loadTimeText, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, MATCH
+        ))
+        return loadTimeBar
+    }
+
+    private fun updateLoadTimeBar(tab: Tab?) {
+        if (!::loadTimeBar.isInitialized) return
+        val label = tab?.let {
+            if (it.loading || pageLoadStartedAt.containsKey(it.id)) "正在打开…"
+            else pageLoadDurations[it.id]
+        }
+        if (label.isNullOrBlank() || tab?.url == null) {
+            loadTimeBar.visibility = View.GONE
+            return
+        }
+        loadTimeText.text = label
+        loadTimeBar.visibility = View.VISIBLE
+    }
+
+    private fun formatLoadDuration(durationMs: Long): String {
+        val ms = durationMs.coerceAtLeast(0L)
+        val minutes = ms / 60_000L
+        val seconds = (ms % 60_000L) / 1_000L
+        val millis = ms % 1_000L
+        return buildString {
+            if (minutes > 0) append(minutes).append("分 ")
+            if (minutes > 0 || seconds > 0) append(seconds).append("秒 ")
+            append(millis).append("毫秒")
+        }
+    }
 
     private fun buildTranslateBar(): View {
         val bar = LinearLayout(this).apply {
