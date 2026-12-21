@@ -17,6 +17,7 @@ object BrowserPrefs {
     private const val KEY_TR_TARGET = "translate_target"
     private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
     private const val KEY_PASSKEYS = "passkeys"
+    private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -136,6 +137,22 @@ object BrowserPrefs {
     fun setPasskeys(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_PASSKEYS, value).apply()
+    }
+
+    /**
+     * 内置扩展（翻译 / 直播聊天）上次退出时是否可能还处于启用状态。
+     * 没有记录时按“可能”处理（冷启动会像以前一样先等扩展列表）；确认都已停用后才记成 false，
+     * 之后的冷启动不再等扩展列表，首个网页会话和列表读取同时进行。
+     */
+    fun builtinMayBeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BUILTIN_MAYBE_ENABLED, true)
+
+    fun setBuiltinMayBeEnabled(context: Context, value: Boolean) {
+        val editor = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_BUILTIN_MAYBE_ENABLED, value)
+        // 记成“可能启用”要立刻落盘（用户点击触发，一次）；记成“已停用”用异步写，丢了只是多等一次
+        if (value) editor.commit() else editor.apply()
     }
 
     fun searchUrl(context: Context, query: String): String {

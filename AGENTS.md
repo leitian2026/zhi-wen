@@ -95,6 +95,8 @@
 - 不做指纹伪造和代理。
 
 
+- **冷启动顺序**（0.12.10）：`onCreate` 一开始就调 `Gecko.runtime(this)` 启动内核（内核在自己的线程里启动，和后面读存储、搭界面重叠）。首个网页会话要不要等扩展列表，看 `BrowserPrefs.builtinMayBeEnabled`（内置翻译 / 直播聊天扩展上次是否可能还启用着，没有记录时按“可能”）：可能启用 → 和以前一样，等 `loadInstalledExtensions` 把它们停用后才 `initializeTabs`；已确认都停用 → 先 `initializeTabs` 创建会话，再 `loadInstalledExtensions()` 补扩展委托（它回来时会给当前会话补 `activateSessionExtensionActions`）。标志在 `ensureTranslationExtension` / `ensureYoutubeChatExtension`（用户点击）里记成“可能”，在启动读到列表且内置都停用、或 `maybeDisable*` 停用成功后由 `syncBuiltinIdleFlag` 记成“已停用”。没有定时器和后台工作；没法编译验证，要实机比冷启动到首个网页开始加载的时间。
+
 ## 通行密钥开关
 
 - 设置页“通行密钥”（`BrowserPrefs.passkeys`，默认关闭）控制内核开关 `security.webauth.webauthn`，全浏览器生效。原因：本浏览器不在谷歌的特权浏览器名单里，通行密钥登录大概率卡住。

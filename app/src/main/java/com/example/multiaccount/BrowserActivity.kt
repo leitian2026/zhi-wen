@@ -521,6 +521,8 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 先启动 Gecko 内核：它的启动在自己的线程里进行，下面读存储、搭界面的时间正好和它重叠
+        Gecko.runtime(this)
         envStore = EnvStore(this)
         tabStore = TabStore(this)
         closedTabStore = ClosedTabStore(this)
@@ -544,12 +546,18 @@ class BrowserActivity : Activity() {
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         diagOn = BrowserPrefs.diagnostics(this)
         updateDiagnosticStatus()
-        loadInstalledExtensions {
+        if (BrowserPrefs.builtinMayBeEnabled(this)) {
+            loadInstalledExtensions {
+                initializeTabs(savedInstanceState == null, intent)
+            }
+        } else {
+            // 内置扩展上次已确认停用：不用等扩展列表，首个网页会话马上创建，列表在后面补上
             initializeTabs(savedInstanceState == null, intent)
+            loadInstalledExtensions()
         }
     }
 
-    /** 等待旧版内置扩展停用后再创建首个网页会话，避免它们抢先注入启动页面。 */
+    /** 内置扩展可能还启用着时，等它们停用后再创建首个网页会话，避免它们抢先注入启动页面。 */
     private fun initializeTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
         val requestedEnvId = launchIntent?.getStringExtra(EXTRA_ID)
         if (isFreshLaunch) pendingExternalUrl = externalUrlOf(launchIntent)
@@ -3124,6 +3132,7 @@ class BrowserActivity : Activity() {
     /** 仅用户点击翻译按钮时安装 / 启用翻译扩展。 */
     private fun ensureTranslationExtension(onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
         translationRequested = true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         val old = translationExtension
         // 首次安装、旧版本更新或重新启用时，Firefox 会向已打开页面注入 content script。
         if (old == null || !old.metaData.enabled) {
@@ -3176,6 +3185,7 @@ class BrowserActivity : Activity() {
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
                 translationExtension = disabled
+                syncBuiltinIdleFlag()
                 translationPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts.clear()
                 translationActivationUrls.clear()
@@ -3187,6 +3197,7 @@ class BrowserActivity : Activity() {
 
     private fun ensureYoutubeChatExtension(onReady: () -> Unit) {
         youtubeChatRequested = true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         // 即使扩展对象已存在也调用 ensureBuiltIn，确保随 APK 更新内置扩展版本。
         extensionController.ensureBuiltIn(YOUTUBE_CHAT_EXTENSION_URI, YOUTUBE_CHAT_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
@@ -3219,12 +3230,20 @@ class BrowserActivity : Activity() {
         )
     }
 
+    /** 两个内置扩展都已停用时记下来，下次冷启动就不用等扩展列表；只由启动读列表和停用成功的回调调用。 */
+    private fun syncBuiltinIdleFlag() {
+        val idle = translationExtension?.metaData?.enabled != true &&
+            youtubeChatExtension?.metaData?.enabled != true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, !idle)
+    }
+
     private fun maybeDisableYoutubeChatExtension() {
         val extension = youtubeChatExtension ?: return
         if (youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
                 youtubeChatExtension = disabled
+                syncBuiltinIdleFlag()
                 youtubeChatPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 youtubeChatPorts.clear()
             },
@@ -3600,6 +3619,7 @@ class BrowserActivity : Activity() {
                 }
                 renderExtensionActions()
                 if (builtInsToDisable.isEmpty()) {
+                    if (!translationRequested && !youtubeChatRequested) syncBuiltinIdleFlag()
                     onComplete?.invoke()
                 } else {
                     var remaining = builtInsToDisable.size
@@ -3609,6 +3629,7 @@ class BrowserActivity : Activity() {
                                 if (extension.id == TRANSLATION_EXTENSION_ID) translationExtension = disabled
                                 else if (extension.id == YOUTUBE_CHAT_EXTENSION_ID) youtubeChatExtension = disabled
                                 remaining--
+                                if (remaining == 0 && !translationRequested && !youtubeChatRequested) syncBuiltinIdleFlag()
                                 if (remaining == 0 && !isDestroyed) onComplete?.invoke()
                             },
                             GeckoResult.Consumer<Throwable?> { error ->
