@@ -130,6 +130,7 @@ class BrowserActivity : Activity() {
     private lateinit var switcherList: LinearLayout
     private lateinit var switcherAddTabButton: View
     private lateinit var phoneAddTabButton: View
+    private lateinit var phoneRefreshButton: ImageView
     private var accountPickerPopup: PopupWindow? = null
     private var lastPreconnectOrigin: String? = null
 
@@ -1594,12 +1595,24 @@ class BrowserActivity : Activity() {
 
     /** 刷新 / 停止按钮跟随当前标签的实际加载状态。 */
     private fun updateRefreshButton(tab: Tab?) {
-        if (!::refreshButton.isInitialized) return
         val loading = tab?.loading == true
+        updatePhoneRefreshButton(loading)
+        if (!::refreshButton.isInitialized) return
         refreshButton.setImageDrawable(Icon(
             if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, ICON, dp(24)
         ))
         refreshButton.contentDescription = if (loading) "停止加载" else "刷新"
+    }
+
+    /** 手机底栏的刷新 / 停止按钮，和平板工具栏那个同一套状态；状态没变就不重画。 */
+    private fun updatePhoneRefreshButton(loading: Boolean) {
+        if (!::phoneRefreshButton.isInitialized) return
+        if (phoneRefreshButton.tag == loading) return
+        phoneRefreshButton.tag = loading
+        phoneRefreshButton.setImageDrawable(Icon(
+            if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, ICON, dp(24)
+        ))
+        phoneRefreshButton.contentDescription = if (loading) "停止加载" else "刷新"
     }
 
     /** 加载中点击停止；空闲时点击刷新。pendingUri 也可在会话真正开始前取消。 */
@@ -2073,14 +2086,17 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val cell = { LinearLayout.LayoutParams(0, MATCH, 1f) }
+        // 手机底栏：菜单、刷新、后退、前进、新建标签、标签数
+        val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
+        moreButton.setOnClickListener { showBrowserMenu(it) }
+        actions.addView(moreButton, cell())
+        phoneRefreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
+        actions.addView(phoneRefreshButton, cell())
         actions.addView(backButton, cell())
         actions.addView(forwardButton, cell())
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
         actions.addView(tabCountButton(), cell())
-        val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
-        moreButton.setOnClickListener { showBrowserMenu(it) }
-        actions.addView(moreButton, cell())
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
         return bottomBar
     }
@@ -3506,11 +3522,8 @@ class BrowserActivity : Activity() {
             MenuCell(MENU_SETTINGS, "设置", Icon.Kind.GEAR, BLUE)
         )
         val cells = ArrayList<MenuCell>()
-        // 平板工具栏地址栏旁边已经有刷新按钮，菜单里只在手机布局放
-        if (!tablet) {
-            val loading = tab?.loading == true
-            cells.add(MenuCell(MENU_REFRESH, if (loading) "停止加载" else "刷新", if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, INK))
-        }
+        // 平板工具栏上有主页和刷新按钮，菜单里只在手机布局放起始页（手机底栏有刷新按钮）
+        if (!tablet) cells.add(MenuCell(MENU_HOME, "起始页", Icon.Kind.HOME, INK))
         if (tab != null && tab.url != null) {
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
@@ -3593,12 +3606,13 @@ class BrowserActivity : Activity() {
         p.setBackgroundDrawable(rounded(Color.WHITE, 20))
         p.elevation = dp(10).toFloat()
         popup = p
-        p.showAsDropDown(anchor, 0, 0, Gravity.END)
+        // 手机上菜单按钮在底栏最左边，弹窗左边对齐按钮；平板在最右边，右边对齐
+        p.showAsDropDown(anchor, 0, 0, if (tablet) Gravity.END else Gravity.START)
     }
 
     private fun onBrowserMenuPick(id: Int, anchor: View) {
         when (id) {
-            MENU_REFRESH -> current?.let { stopOrReload(it) }
+            MENU_HOME -> goHome()
             MENU_DESKTOP -> toggleDesktop()
             MENU_FIND -> openFind()
             MENU_TRANSLATE -> openTranslateBar()
@@ -5036,7 +5050,7 @@ class BrowserActivity : Activity() {
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
         private const val TABLET_DP = 600
-        private const val MENU_REFRESH = 1
+        private const val MENU_HOME = 1
         private const val MENU_SETTINGS = 2
         private const val MENU_DESKTOP = 3
         private const val MENU_FIND = 4

@@ -17,7 +17,7 @@
 
 ## 代码结构（包名 `com.example.multiaccount`，路径 `app/src/main/java/com/example/multiaccount/`）
 
-- `BrowserActivity.kt`：唯一的主界面，也是启动入口（没有“环境首页”了）。**手机布局**：顶部是当前标签的「账号名（带账号颜色）+ 地址栏」，底部是「后退 前进 新建标签 标签数 菜单」（菜单里是刷新、设置）；点标签数进入全屏的**标签切换页**（卡片列表，每张卡片带账号颜色，可关闭 / 新建）。新建标签先选账号（也可以当场新建账号）。
+- `BrowserActivity.kt`：唯一的主界面，也是启动入口（没有“环境首页”了）。**手机布局**：顶部是当前标签的「账号名（带账号颜色）+ 地址栏」，底部是「菜单 刷新 后退 前进 新建标签 标签数」（菜单里有“起始页”，没有刷新）；点标签数进入全屏的**标签切换页**（卡片列表，每张卡片带账号颜色，可关闭 / 新建）。新建标签先选账号（也可以当场新建账号）。
   - 多标签：一个标签 = 一个 `Tab`（见 `Tabs.kt`）。只有当前标签的 `GeckoSession` 挂在唯一的 `GeckoView` 上并 `setActive(true)`，其他标签 `setActive(false)`。
   - 后台最多保留 `MAX_BACKGROUND`（4）个还活着的会话（不含当前标签），超过的按 `lastUsed` 最久没用的 `close()`；标签和网址保留，再点到时重新创建会话并加载网址，登录状态在存储里，不受影响。
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
@@ -66,7 +66,7 @@
 - 防闪烁的约定：① `onLocationChange` 收到空白页（`about:blank`，会话刚打开时一定会先来一次）且标签已有网址时直接忽略，不清网址和标题；② `onPageStart` / `onProgressChange` / `onPageStop` 对空白页和“还没真正开始加载”（`Tab.started=false`，`createSession` 会重置）的事件一律忽略，进度条不会被空白页的开始 / 结束牵动；③ GeckoView 始终保持 VISIBLE；只有标签没有网址时显示起始页；从起始页打开网页时，在 GeckoView 上方、起始页下方显示纯白 `pageCover`，遮住重新挂载会话时可能残留的上一页面 Surface 帧，收到新页面 `onFirstContentfulPaint`（或加载结束回调）后由 `markPainted` 撤掉，不清除网页缓存、不使用固定延时；④ 回起始页（`goHome`）仍立刻不透明地盖上，不做淡入；后退时不再盖半透明底色（原来的 `flashCover` 已删除）；⑤ 地址栏和标签文字内容没变就不 `setText`。
 - 进度条 / 过渡：页面顶端覆盖一条 1dp 细线（`pageFrame` 子视图，不占布局空间）。三状态且不做进度填充：`load()` 发起导航时整条浅色线立即出现（连接中）；`onPageStart` 时整条切换为蓝色实线（开始加载）；`onProgressChange` 达到 50% 时只作一次状态兜底更新，不逐步填充；`onPageStop` 后整条淡出 180ms。没有延迟显示、百分比动画、逐帧更新、定时器或轮询。切换标签时，正在连接的标签显示浅色，已开始加载的标签显示蓝色。
 - `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
-- 三个点菜单是 `PopupMenu`（现在多了“下载”一项，在历史记录和设置之间），锚定在按钮上，每次点开时按当前标签状态重新生成：刷新（只在手机布局放，平板工具栏地址栏旁边已有刷新按钮）、切换到桌面版 / 手机版网站、在页面中查找、添加 / 移除书签（这三项只在当前标签有网页时出现）、书签、历史记录、设置。账号选择、快捷方式长按仍是对话框。
+- 三个点菜单是 `PopupMenu`（现在多了“下载”一项，在历史记录和设置之间），锚定在按钮上，每次点开时按当前标签状态重新生成：起始页（只在手机布局放，平板工具栏有主页按钮；手机的刷新在底栏）、切换到桌面版 / 手机版网站、在页面中查找、添加 / 移除书签（这三项只在当前标签有网页时出现）、书签、历史记录、设置。账号选择、快捷方式长按仍是对话框。
 - **桌面版 / 手机版**：`Tab.desktop`（随标签列表保存）。`newSession` 创建会话时按它设 `GeckoSessionSettings.Builder.userAgentMode` + `viewportMode`；菜单里切换时对当前会话 `settings.setUserAgentMode` / `setViewportMode` 再 `reload(LOAD_FLAGS_BYPASS_CACHE)`，只影响这一个标签，由点击触发。`window.open` 开出来的标签继承打开者的模式，其他新标签默认手机版。
 - **页内查找**：`buildFindBar` 做的查找条，叠在 `pageFrame` 顶部（默认隐藏）。只在按键盘“搜索”键或上 / 下箭头（用后退图标旋转 ±90°）时调 `session.finder.find(...)`，输入过程中不查；打开时 `setDisplayFlags(FINDER_DISPLAY_HIGHLIGHT_ALL)`；结果显示 当前/总数。关闭（×、返回键、切换 / 关闭标签、回主页）时 `finder.clear()`。API（`SessionFinder.find/clear/setDisplayFlags`、`FinderResult.found/current/total`、`FINDER_*` 常量）对照 mozilla-central 主干源码核对。
 - **地址框书签星星**：手机和平板共用的地址框（`urlBox` = `FrameLayout`，`urlInput` 右边留 44dp，星星 `starButton` 叠在右端）。`updateStar()` 按当前标签网址设三种状态（`starState`：0 没有网页灰色、1 未收藏空心、2 已收藏黄色实心 `Icon.Kind.STAR_FILLED`），只在 `updateLocation`、`updateChrome` 没有标签时、书签增删后调用，状态没变不重画。点星星 = `toggleBookmark()`（菜单里的“添加 / 移除书签”走同一个函数）：已收藏则直接移除并提示；未收藏则星星立刻变色并弹 `showBookmarkDialog`（可改名称，网址只显示，点“完成”才保存，点“取消”/返回/点窗外不动都不收藏并还原星星）。书签页里删除当前网页的书签时也会 `updateStar()`。没法编译验证的是实机效果（星星位置、地址文字会不会被挡住）。
