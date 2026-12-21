@@ -1497,10 +1497,11 @@ class BrowserActivity : Activity() {
         val message = JSONObject().put("type", "youtubeChatToggle").put("expanded", expanded).put("videoId", videoId)
         youtubeChatPending[tab.id] = message
         ensureYoutubeChatExtension {
+            val pending = youtubeChatPending.remove(tab.id) ?: return@ensureYoutubeChatExtension
             youtubeChatPorts[tab.id]?.let { port ->
-                try { port.postMessage(youtubeChatPending.remove(tab.id) ?: message) }
+                try { port.postMessage(pending) }
                 catch (_: Exception) { Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show() }
-            }
+            } ?: run { youtubeChatPending[tab.id] = pending }
         }
     }
 
