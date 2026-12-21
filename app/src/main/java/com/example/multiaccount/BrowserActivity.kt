@@ -115,8 +115,6 @@ class BrowserActivity : Activity() {
     /** 页面加载耗时按标签保存；仅由导航事件回调更新。 */
     private val pageLoadStartedAt = HashMap<String, Long>()
     private val pageLoadDurations = HashMap<String, Long>()
-    private val pageLoadStartedAt = HashMap<String, Long>()
-    private val pageLoadDurations = HashMap<String, Long>()
     /** 进度条已经排好延迟淡入、还没显示出来。 */
     private var progressStage = 0 // 0=隐藏，1=连接中浅色，2=加载中实色
     /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
