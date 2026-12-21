@@ -318,8 +318,9 @@ class SettingsActivity : Activity() {
             }
             val newBookmarks = ArrayList<Bookmark>()
             for (entry in entries) {
+                val folderId = ensureFolder(entry.folderPath ?: "")
                 if (!knownUrls.add(entry.url)) continue
-                newBookmarks.add(Bookmark(entry.title, entry.url, ensureFolder(entry.folderPath ?: ""), now))
+                newBookmarks.add(Bookmark(entry.title, entry.url, folderId, now))
             }
             val imported = newBookmarks.size
             if (imported > 0) saved.items.addAll(0, newBookmarks)
