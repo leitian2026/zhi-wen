@@ -277,7 +277,7 @@ class BrowserActivity : Activity() {
     }
     private class ListHolder(
         val root: View, val badge: View, val pic: ImageView, val letter: TextView,
-        val title: TextView, val sub: TextView, val action: View,
+        val title: TextView, val newBadge: TextView, val sub: TextView, val action: View,
         val light: Drawable, val dark: Drawable, val folderIcon: Drawable
     ) {
         /** 这一行当前显示的网站（图标拉到后按它找到要刷新的行）。 */
@@ -4061,7 +4061,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun bookmarkFolderPath(id: String?): String {
-        if (id == null) return "全部书签"
+        if (id == null) return "书签"
         val byId = bookmarkFolders.associateBy { it.id }
         val parts = ArrayList<String>()
         val seen = HashSet<String>()
@@ -4101,7 +4101,7 @@ class BrowserActivity : Activity() {
             visibility = if (bookmarkFolders.isEmpty()) View.GONE else View.VISIBLE
             setOnClickListener {
                 val names = ArrayList<String>()
-                names.add("全部书签")
+                names.add("书签")
                 for (f in bookmarkFolders) names.add(bookmarkFolderPath(f.id))
                 AlertDialog.Builder(this@BrowserActivity)
                     .setTitle("文件夹")
@@ -4125,7 +4125,7 @@ class BrowserActivity : Activity() {
             .setPositiveButton("完成") { _, _ ->
                 val title = nameInput.text.toString().trim().ifBlank { defaultTitle }
                 if (bookmarks.none { it.url == url }) {
-                    bookmarks.add(0, Bookmark(title, url, pickedFolder, System.currentTimeMillis()))
+                    bookmarks.add(0, Bookmark(title, url, pickedFolder, System.currentTimeMillis(), isNew = true))
                     saveBookmarks()
                 }
                 updateStar()
@@ -4250,6 +4250,8 @@ class BrowserActivity : Activity() {
             val holder = (convertView?.tag as? ListHolder)
                 ?: buildListRow(row.kind == ROW_HISTORY).also { it.root.tag = it }
             holder.title.text = row.title
+            val bookmark = if (row.kind == ROW_BOOKMARK) row.ref as? Bookmark else null
+            holder.newBadge.visibility = if (bookmark?.isNew == true) View.VISIBLE else View.GONE
             if (row.kind == ROW_FOLDER) {
                 holder.sub.text = "${row.count} 个书签"
                 holder.site = null
@@ -4314,7 +4316,23 @@ class BrowserActivity : Activity() {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        info.addView(title)
+        val titleLine = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleLine.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val newBadge = TextView(this).apply {
+            text = "新"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(1), dp(6), dp(1))
+            background = rounded(Color.rgb(220, 55, 55), 5)
+            visibility = View.GONE
+        }
+        titleLine.addView(newBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
+        info.addView(titleLine)
         info.addView(sub)
         root.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val action: View
@@ -4332,7 +4350,7 @@ class BrowserActivity : Activity() {
             action = iconButton(Icon.Kind.MORE, "更多") {}
             root.addView(action, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
-        return ListHolder(root, badge, pic, letter, title, sub, action, light, dark, Icon(Icon.Kind.FOLDER, BLUE, dp(22)))
+        return ListHolder(root, badge, pic, letter, title, newBadge, sub, action, light, dark, Icon(Icon.Kind.FOLDER, BLUE, dp(22)))
     }
 
     /**
@@ -4710,6 +4728,7 @@ class BrowserActivity : Activity() {
                 if (row.kind == ROW_BOOKMARK) {
                     (row.ref as? Bookmark)?.let {
                         it.opened = System.currentTimeMillis()
+                        it.isNew = false
                         saveBookmarks()
                     }
                 }
@@ -4940,7 +4959,7 @@ class BrowserActivity : Activity() {
             return
         }
         val names = ArrayList<String>()
-        names.add("全部书签")
+        names.add("书签")
         for (f in bookmarkFolders) names.add(bookmarkFolderPath(f.id))
         AlertDialog.Builder(this)
             .setTitle("移到文件夹")
