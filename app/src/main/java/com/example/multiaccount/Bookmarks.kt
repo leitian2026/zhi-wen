@@ -15,7 +15,8 @@ class Bookmark(
     var folder: String? = null,
     val added: Long = 0L,
     var opened: Long = 0L,
-    var ot: Long = 0L
+    var ot: Long = 0L,
+    var isNew: Boolean = false
 )
 
 /** 书签文件夹。parentId 为 null 时位于根目录；非 null 时嵌套在对应文件夹中。 */
@@ -75,7 +76,7 @@ class BookmarkStore(context: Context) {
                         items.add(
                             Bookmark(
                                 o.optString("title", ""), o.getString("url"), folder,
-                                o.optLong("added", 0L), o.optLong("opened", 0L), o.optLong("ot", 0L)
+                                o.optLong("added", 0L), o.optLong("opened", 0L), o.optLong("ot", 0L), o.optBoolean("isNew", false)
                             )
                         )
                     }
@@ -125,6 +126,7 @@ class BookmarkStore(context: Context) {
             o.put("added", b.added)
             o.put("opened", b.opened)
             o.put("ot", b.ot)
+            o.put("isNew", b.isNew)
             ia.put(o)
         }
         val fa = JSONArray()
