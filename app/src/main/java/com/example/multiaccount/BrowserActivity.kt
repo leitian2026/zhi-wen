@@ -2112,17 +2112,29 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val cell = { LinearLayout.LayoutParams(0, MATCH, 1f) }
-        // 手机底栏：菜单、刷新、后退、前进、新建标签、标签数
+        // 手机底栏固定顺序：后退、前进、菜单、起始页、刷新、标签页、加号。
+        actions.addView(backButton, cell())
+        actions.addView(forwardButton, cell())
         val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
         moreButton.setOnClickListener { showBrowserMenu(it) }
         actions.addView(moreButton, cell())
+        val homeButton = TextView(this).apply {
+            text = "⌂"
+            textSize = 29f
+            setTextColor(ICON)
+            gravity = Gravity.CENTER
+            contentDescription = "起始页"
+            background = ripple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { goHome() }
+        }
+        actions.addView(homeButton, cell())
         phoneRefreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
         actions.addView(phoneRefreshButton, cell())
-        actions.addView(backButton, cell())
-        actions.addView(forwardButton, cell())
+        actions.addView(tabCountButton(), cell())
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
-        actions.addView(tabCountButton(), cell())
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
         return bottomBar
     }
