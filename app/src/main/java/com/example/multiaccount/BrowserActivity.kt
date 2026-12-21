@@ -3098,7 +3098,11 @@ class BrowserActivity : Activity() {
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                val readyExtension = extension ?: return@Consumer
+                val readyExtension = extension
+                if (readyExtension == null) {
+                    onFailure?.invoke()
+                    return@Consumer
+                }
                 translationExtension = readyExtension
                 activateTranslationExtension(readyExtension, onReady, onFailure)
             },
@@ -3459,7 +3463,8 @@ class BrowserActivity : Activity() {
         ensureTranslationExtension(
             onReady = {
                 // 用户可能在扩展启用过程中关闭翻译栏；此时不保留一个无用的已启用扩展。
-                if (tab.id !in translateBarTabs && translationPendingCommands.remove(tab.id) != null) {
+                if (tab.id !in translateBarTabs) {
+                    translationPendingCommands.remove(tab.id)
                     translateState.remove(tab.id)
                     maybeDisableTranslationExtension()
                 }
