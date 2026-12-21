@@ -3087,10 +3087,11 @@ class BrowserActivity : Activity() {
             if (item.session != null) translationActivationUrls[item.id] = item.url ?: ""
         }
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
-            GeckoResult.Consumer<WebExtension> { extension ->
+            GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                translationExtension = extension
-                activateTranslationExtension(extension, onReady)
+                val readyExtension = extension ?: return@Consumer
+                translationExtension = readyExtension
+                activateTranslationExtension(readyExtension, onReady)
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (!isDestroyed) Toast.makeText(this, "翻译组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
@@ -3136,10 +3137,11 @@ class BrowserActivity : Activity() {
         val old = youtubeChatExtension
         if (old != null) { activateYoutubeChatExtension(old, onReady); return }
         extensionController.ensureBuiltIn(YOUTUBE_CHAT_EXTENSION_URI, YOUTUBE_CHAT_EXTENSION_ID).accept(
-            GeckoResult.Consumer<WebExtension> { extension ->
+            GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                youtubeChatExtension = extension
-                activateYoutubeChatExtension(extension, onReady)
+                val readyExtension = extension ?: return@Consumer
+                youtubeChatExtension = readyExtension
+                activateYoutubeChatExtension(readyExtension, onReady)
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (!isDestroyed) Toast.makeText(this, "直播聊天组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
