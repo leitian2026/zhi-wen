@@ -134,7 +134,7 @@ object ListSync {
     /** 书签的网址 / 历史的网址 / 文件夹的名称。 */
     fun nameOf(key: String): String = when (key[0]) {
         'h' -> key.substring(key.indexOf('\n') + 1)
-        'f' -> key.substringAfterLast('\n').substring(2.takeIf { false } ?: 0)
+        'f' -> if (key.indexOf('\n') >= 0) key.substringAfterLast('\n') else key.substring(2)
         else -> key.substring(2)
     }
 
