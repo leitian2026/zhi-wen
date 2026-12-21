@@ -102,7 +102,7 @@ class BookmarkStore(context: Context) {
         }
         // 清理无效父目录引用；旧格式没有 parentId，自动作为根目录读取。
         val ids = folders.mapTo(HashSet()) { it.id }
-        for (f in folders) if (f.parentId !in ids || f.parentId == f.id) f.parentId = null
+        for (f in folders) if (f.parentId != null && (f.parentId !in ids || f.parentId == f.id)) f.parentId = null
         // 书签指向一个不存在的文件夹时放回最外层，免得它在界面里消失
         for (b in items) {
             val f = b.folder
