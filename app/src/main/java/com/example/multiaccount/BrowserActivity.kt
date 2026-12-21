@@ -1751,17 +1751,18 @@ class BrowserActivity : Activity() {
             onShare = { text -> shareText(text) },
             onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
         )
-        pageFrame.addView(
-            buildDownloadBar(),
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { setMargins(dp(12), 0, dp(12), dp(16)) }
-        )
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
+        // 下载提示覆盖在整个浏览器窗口上，位置与系统 Toast 一致，不受网页区域和底部工具栏高度影响。
+        root.addView(
+            buildDownloadBar(),
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { setMargins(dp(12), 0, dp(12), dp(48)) }
+        )
 
         switcher = buildSwitcher()
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
