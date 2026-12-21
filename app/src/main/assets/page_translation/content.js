@@ -172,42 +172,6 @@
     try { port.postMessage({ type: "diag", text: String(text).slice(0, 1500) }); } catch (_) {}
   }
 
-  function nodeBrief(el) {
-    if (!el || !el.tagName) return "?";
-    let s = el.tagName.toLowerCase();
-    if (el.id) s += "#" + el.id;
-    const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
-    if (cls) s += "." + cls;
-    return s;
-  }
-
-  function describePlayerCandidates() {
-    const parts = [];
-    const video = document.querySelector("video");
-    if (video) {
-      const chain = [];
-      let el = video;
-      for (let i = 0; el && i < 10; i++, el = el.parentElement) chain.push(nodeBrief(el));
-      parts.push("video祖先链: " + chain.join(" < "));
-    } else {
-      parts.push("没有video元素");
-    }
-    const ids = [];
-    for (const el of document.querySelectorAll("[id*='player' i]")) {
-      ids.push(nodeBrief(el));
-      if (ids.length >= 12) break;
-    }
-    parts.push("id含player: " + (ids.join(", ") || "无"));
-    const tags = new Set();
-    for (const el of document.querySelectorAll("*")) {
-      const t = el.tagName.toLowerCase();
-      if ((t.startsWith("ytm-") || t.startsWith("ytd-")) && /player|watch|live/.test(t)) tags.add(t);
-      if (tags.size >= 12) break;
-    }
-    parts.push("yt自定义标签: " + (Array.from(tags).join(", ") || "无"));
-    return parts.join(" | ");
-  }
-
   let mediaWatching = false;
   function reportMedia(label) {
     const v = document.querySelector("video");
@@ -223,128 +187,6 @@
     const v = document.querySelector("video");
     if (v) v.addEventListener("pause", () => { mediaWatching = false; reportMedia("收到pause事件"); }, { once: true });
     document.addEventListener("visibilitychange", () => reportMedia("收到visibilitychange"), { once: true });
-  }
-
-  // 诊断：直播聊天面板的位置问题——记下播放器外层、同级节点的定位方式和位置（只在用户点展开聊天时跑一次）
-  function layoutBrief(el) {
-    if (!el || !el.tagName) return "?";
-    const r = el.getBoundingClientRect();
-    const cs = getComputedStyle(el);
-    return nodeBrief(el) + "{" + cs.position + " top=" + Math.round(r.top + window.scrollY) +
-      " h=" + Math.round(r.height) + " disp=" + cs.display + "}";
-  }
-
-  function dumpLayout(label, player) {
-    try {
-      const parent = player.parentElement;
-      diag(label + "：窗口 " + window.innerWidth + "x" + window.innerHeight + " scrollY=" + Math.round(window.scrollY) +
-        " | 播放器外层 " + layoutBrief(player) + " | 父节点 " + nodeBrief(parent));
-      const kids = [];
-      for (const el of parent.children) {
-        kids.push(layoutBrief(el));
-        if (kids.length >= 14) break;
-      }
-      diag(label + "：父节点子节点 " + kids.join(" ; "));
-      let n = player.nextElementSibling;
-      for (let i = 0; n && i < 3; i++, n = n.nextElementSibling) {
-        const inner = [];
-        for (const el of n.children) {
-          inner.push(layoutBrief(el));
-          if (inner.length >= 6) break;
-        }
-        diag(label + "：后续同级 " + layoutBrief(n) + " 的子节点 " + (inner.join(" ; ") || "无"));
-      }
-      const pr = player.getBoundingClientRect();
-      const at = document.elementFromPoint(Math.round(window.innerWidth / 2), Math.min(window.innerHeight - 2, Math.round(pr.bottom + 2)));
-      const chain = [];
-      for (let el = at, i = 0; el && i < 8; el = el.parentElement, i++) chain.push(layoutBrief(el));
-      diag(label + "：播放器下沿处元素链 " + chain.join(" < "));
-    } catch (e) {
-      diag(label + "：布局诊断出错 " + e);
-    }
-  }
-
-  function toggleYoutubeChat(message) {
-    const videoId = typeof message.videoId === "string" ? message.videoId : "";
-    const expanded = message.expanded === true;
-    const panelId = "__browser_youtube_live_chat";
-    const existing = document.getElementById(panelId);
-    if (!expanded) {
-      if (existing) existing.remove();
-      port.postMessage({ type: "youtubeChatResult", success: true, expanded: false });
-      return;
-    }
-    if (!/^[A-Za-z0-9_-]{6,}$/.test(videoId)) {
-      port.postMessage({ type: "youtubeChatResult", success: false, expanded: false, error: "无法识别直播视频地址" });
-      return;
-    }
-    if (existing) {
-      port.postMessage({ type: "youtubeChatResult", success: true, expanded: true });
-      return;
-    }
-
-    // YouTube 手机版与桌面版的播放器外层节点名称略有不同。
-    const player = document.querySelector(
-      "#player-container-outer, #player-container, #player-container-id, ytm-player, ytd-player"
-    );
-    if (!player || !player.parentElement) {
-      diag("找不到直播播放器；页面 " + location.host + location.pathname + " | " + describePlayerCandidates());
-      port.postMessage({ type: "youtubeChatResult", success: false, expanded: false, error: "找不到直播播放器，请等页面加载完成后重试" });
-      return;
-    }
-
-    dumpLayout("展开前", player);
-    const panel = document.createElement("section");
-    panel.id = panelId;
-    panel.setAttribute("aria-label", "直播实时聊天");
-    panel.style.cssText = [
-      "display:block",
-      "position:relative",
-      "box-sizing:border-box",
-      "width:100%",
-      "clear:both",
-      "margin:12px 0",
-      "padding:0",
-      "overflow:hidden",
-      "background:#fff",
-      "border:1px solid #dadce0",
-      "border-radius:10px"
-    ].join(";");
-
-    const heading = document.createElement("div");
-    heading.style.cssText = "height:40px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;box-sizing:border-box;font:500 14px sans-serif;color:#202124;background:#f8f9fa";
-    const label = document.createElement("span");
-    label.textContent = "直播实时聊天";
-    const close = document.createElement("button");
-    close.type = "button";
-    close.textContent = "收起";
-    close.setAttribute("aria-label", "收起直播实时聊天");
-    close.style.cssText = "border:0;background:transparent;color:#1a73e8;font:500 14px sans-serif;padding:8px;cursor:pointer";
-    close.addEventListener("click", () => {
-      panel.remove();
-      try { port.postMessage({ type: "youtubeChatResult", success: true, expanded: false }); } catch (_) {}
-    });
-    heading.append(label, close);
-
-    const frame = document.createElement("iframe");
-    const chatUrl = new URL("https://www.youtube.com/live_chat");
-    chatUrl.searchParams.set("v", videoId);
-    chatUrl.searchParams.set("embed_domain", location.hostname);
-    frame.src = chatUrl.toString();
-    frame.title = "YouTube 直播实时聊天";
-    frame.setAttribute("allow", "autoplay; encrypted-media; picture-in-picture");
-    frame.setAttribute("allowfullscreen", "");
-    frame.style.cssText = "display:block;width:100%;height:420px;max-height:65vh;min-height:300px;border:0;background:#fff";
-
-    panel.append(heading, frame);
-    const insertionPoint = player.closest("#player-container-outer, #player-container, #player-container-id") || player;
-    // 手机版播放器外层是固定定位（不占文档流），插在它后面会跑到页面最顶端、被播放器盖住；
-    // 正文区在 .watch-below-the-player 里（已用诊断日志确认），面板放在它的最前面，标题 / 简介在聊天下面。
-    const below = document.querySelector(".watch-below-the-player");
-    if (below) below.insertAdjacentElement("afterbegin", panel);
-    else insertionPoint.insertAdjacentElement("afterend", panel);
-    diag("展开后：面板 " + layoutBrief(panel) + " | 插入点 " + layoutBrief(insertionPoint));
-    port.postMessage({ type: "youtubeChatResult", success: true, expanded: true });
   }
 
   // 只响应浏览器在诊断模式下发来的请求。使用 Navigation Timing 读取主文档阶段耗时；
@@ -431,10 +273,6 @@
       if (nav && nav.loadEventEnd === 0 && document.readyState !== "complete") {
         window.addEventListener("load", () => sendNetworkTiming("window_load"), { once: true });
       }
-      return;
-    }
-    if (message.type === "youtubeChatToggle") {
-      toggleYoutubeChat(message);
       return;
     }
     if (message.type === "diagMedia") {
