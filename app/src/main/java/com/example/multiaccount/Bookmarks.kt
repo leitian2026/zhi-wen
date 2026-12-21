@@ -18,8 +18,11 @@ class Bookmark(
     var ot: Long = 0L
 )
 
-/** 书签文件夹，只有一层（文件夹里不再套文件夹）。 */
-class BookmarkFolder(val id: String, var name: String, val added: Long, var opened: Long = 0L, var ot: Long = 0L) {
+/** 书签文件夹。parentId 为 null 时位于根目录；非 null 时嵌套在对应文件夹中。 */
+class BookmarkFolder(
+    val id: String, var name: String, val added: Long,
+    var opened: Long = 0L, var ot: Long = 0L, var parentId: String? = null
+) {
     companion object {
         fun newId(): String = UUID.randomUUID().toString().take(8)
     }
@@ -58,7 +61,8 @@ class BookmarkStore(context: Context) {
                         folders.add(
                             BookmarkFolder(
                                 o.getString("id"), o.optString("name", ""),
-                                o.optLong("added", 0L), o.optLong("opened", 0L), o.optLong("ot", 0L)
+                                o.optLong("added", 0L), o.optLong("opened", 0L), o.optLong("ot", 0L),
+                                if (o.has("parentId") && !o.isNull("parentId")) o.getString("parentId") else null
                             )
                         )
                     }
@@ -96,9 +100,10 @@ class BookmarkStore(context: Context) {
                 }
             }
         }
+        // 清理无效父目录引用；旧格式没有 parentId，自动作为根目录读取。
+        val ids = folders.mapTo(HashSet()) { it.id }
+        for (f in folders) if (f.parentId !in ids || f.parentId == f.id) f.parentId = null
         // 书签指向一个不存在的文件夹时放回最外层，免得它在界面里消失
-        val ids = HashSet<String>()
-        for (f in folders) ids.add(f.id)
         for (b in items) {
             val f = b.folder
             if (f != null && f !in ids) b.folder = null
@@ -130,6 +135,7 @@ class BookmarkStore(context: Context) {
             o.put("added", f.added)
             o.put("opened", f.opened)
             o.put("ot", f.ot)
+            if (f.parentId != null) o.put("parentId", f.parentId)
             fa.put(o)
         }
         val root = JSONObject()
