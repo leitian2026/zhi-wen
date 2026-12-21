@@ -189,6 +189,9 @@ class BrowserActivity : Activity() {
     private lateinit var stripLeftCount: TextView
     private lateinit var stripRightCount: TextView
     private var stripCountPosted = false
+    private lateinit var downloadBar: LinearLayout
+    private lateinit var downloadBarText: TextView
+    private val hideDownloadBarTask = Runnable { downloadBar.visibility = View.GONE }
     private lateinit var tabsRow: LinearLayout
     private lateinit var addTabButton: View
     private lateinit var tabletBack: ImageView
@@ -610,6 +613,8 @@ class BrowserActivity : Activity() {
         tabStore.save(tabs, current)
         history.saveIfDirty()
         super.onStop()
+        // 离开界面时收掉下载提示条，不在后台留任务
+        if (::downloadBar.isInitialized) hideDownloadBar()
     }
 
     /**
@@ -995,7 +1000,7 @@ class BrowserActivity : Activity() {
     private fun startDownload(response: WebResponse, name: String, closeWhenDone: GeckoSession?) {
         val app = applicationContext
         val item = DownloadCenter.begin(app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response))
-        Toast.makeText(app, "开始下载：$name（可在菜单的“下载”里查看）", Toast.LENGTH_SHORT).show()
+        showDownloadBar(name)
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
             val saved = Downloads.save(app, response, name, { item.cancelled }, { item.awaitResume() }) { done, _ ->
@@ -1743,6 +1748,12 @@ class BrowserActivity : Activity() {
             onShare = { text -> shareText(text) },
             onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
         )
+        pageFrame.addView(
+            buildDownloadBar(),
+            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+                setMargins(dp(12), 0, dp(12), dp(12))
+            }
+        )
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1759,6 +1770,52 @@ class BrowserActivity : Activity() {
         )
         root.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
         return root
+    }
+
+    // ───────────────────────── 开始下载提示条 ─────────────────────────
+
+    /** 系统 Toast 点不了，开始下载时用这一条代替：点它打开下载页。 */
+    private fun buildDownloadBar(): View {
+        downloadBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = rounded(INK, 12)
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener {
+                hideDownloadBar()
+                downloadsPage.show()
+            }
+        }
+        downloadBarText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+        }
+        downloadBar.addView(downloadBarText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        downloadBar.addView(TextView(this).apply {
+            text = "查看 ›"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(12), 0, 0, 0)
+        })
+        return downloadBar
+    }
+
+    /** 显示约 4 秒后消失：每次只排一个一次性任务，新下载会重新计时。 */
+    private fun showDownloadBar(name: String) {
+        downloadBar.removeCallbacks(hideDownloadBarTask)
+        downloadBarText.text = "开始下载：$name"
+        downloadBar.visibility = View.VISIBLE
+        downloadBar.postDelayed(hideDownloadBarTask, DOWNLOAD_BAR_MS)
+    }
+
+    private fun hideDownloadBar() {
+        downloadBar.removeCallbacks(hideDownloadBarTask)
+        downloadBar.visibility = View.GONE
     }
 
     private fun buildTopBar(): View {
@@ -2244,8 +2301,8 @@ class BrowserActivity : Activity() {
             right = count - shownToEnd.coerceIn(0, count)
         }
         val appeared = overflow && stripLeftCount.visibility == View.GONE
-        setStripCount(stripLeftCount, overflow, left, "‹$left", "左边还有 $left 个标签")
-        setStripCount(stripRightCount, overflow, right, "$right›", "右边还有 $right 个标签")
+        setStripCount(stripLeftCount, overflow, left, "<$left", "左边还有 $left 个标签")
+        setStripCount(stripRightCount, overflow, right, "$right>", "右边还有 $right 个标签")
         // 两个位置刚出现时可见区域变窄，让当前标签仍然完整露出
         if (appeared) current?.let { scrollStripTo(it) }
     }
@@ -4326,7 +4383,14 @@ class BrowserActivity : Activity() {
         listAdapter.notifyDataSetChanged()
         listView.setSelection(0)
         layoutListPanel()
+        clearListHighlight()
         listPage.visibility = View.VISIBLE
+    }
+
+    /** 上次点击的水波纹在页面隐藏时可能没播完，显示前直接结束掉，免得在别的书签行上亮一下。 */
+    private fun clearListHighlight() {
+        listView.isPressed = false
+        listView.jumpDrawablesToCurrentState()
     }
 
     private fun rebuildListRows() {
@@ -4469,6 +4533,7 @@ class BrowserActivity : Activity() {
         refreshListHeader()
         listAdapter.notifyDataSetChanged()
         listView.setSelection(0)
+        clearListHighlight()
     }
 
     private fun openFromList(row: ListRow) {
@@ -4933,6 +4998,7 @@ class BrowserActivity : Activity() {
         private val STAR_ON = Color.rgb(240, 170, 30)
         private val STRIP_COUNT = Color.rgb(215, 45, 45)
         private const val STRIP_COUNT_W = 30
+        private const val DOWNLOAD_BAR_MS = 4000L
         private val DIVIDER = Color.rgb(228, 232, 237)
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
