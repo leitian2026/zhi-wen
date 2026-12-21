@@ -3081,12 +3081,13 @@ class BrowserActivity : Activity() {
     private fun ensureTranslationExtension(onReady: () -> Unit) {
         translationRequested = true
         val old = translationExtension
-        if (old != null) { activateTranslationExtension(old, onReady); return }
-        // 首次安装的 Gecko 扩展也会立即向已打开页面注入 content script；先标记这些会话，
-        // 避免 onConnect 把这次按需启用误判成普通导航并立即停用扩展。
-        for (item in tabs) {
-            if (item.session != null) translationActivationUrls[item.id] = item.url ?: ""
+        // 首次安装、旧版本更新或重新启用时，Firefox 会向已打开页面注入 content script。
+        if (old == null || !old.metaData.enabled) {
+            for (item in tabs) {
+                if (item.session != null) translationActivationUrls[item.id] = item.url ?: ""
+            }
         }
+        // 即使扩展对象已存在也要调用 ensureBuiltIn：它会按 manifest version 更新旧安装。
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
@@ -3135,8 +3136,7 @@ class BrowserActivity : Activity() {
 
     private fun ensureYoutubeChatExtension(onReady: () -> Unit) {
         youtubeChatRequested = true
-        val old = youtubeChatExtension
-        if (old != null) { activateYoutubeChatExtension(old, onReady); return }
+        // 即使扩展对象已存在也调用 ensureBuiltIn，确保随 APK 更新内置扩展版本。
         extensionController.ensureBuiltIn(YOUTUBE_CHAT_EXTENSION_URI, YOUTUBE_CHAT_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
