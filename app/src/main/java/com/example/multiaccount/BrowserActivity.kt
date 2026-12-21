@@ -112,10 +112,9 @@ class BrowserActivity : Activity() {
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
     private lateinit var progressBar: View
-    /** 当前 / 已完成网页加载耗时，按标签保存；只由导航回调更新。 */
-    private lateinit var pageTimeBar: LinearLayout
-    private lateinit var pageTimeLabel: TextView
-    private lateinit var pageTimeValue: TextView
+    /** 页面加载耗时按标签保存；仅由导航事件回调更新。 */
+    private val pageLoadStartedAt = HashMap<String, Long>()
+    private val pageLoadDurations = HashMap<String, Long>()
     private val pageLoadStartedAt = HashMap<String, Long>()
     private val pageLoadDurations = HashMap<String, Long>()
     /** 进度条已经排好延迟淡入、还没显示出来。 */
@@ -269,7 +268,7 @@ class BrowserActivity : Activity() {
     // 收进主菜单的扩展动作，renderExtensionActions 里顺带重建，菜单打开时直接用
     private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
-    private class StripTab(val root: View, val label: TextView, val close: ImageView)
+    private class StripTab(val root: View, val label: TextView, val time: TextView, val close: ImageView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
     /** 书签 / 历史页里的一行；kind 见 ROW_*，ref 是对应的 Bookmark / BookmarkFolder / History.Entry（分组标题没有）。 */
@@ -1551,23 +1550,18 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 加载中显示状态，结束后显示该标签最近一次导航的总耗时。 */
+    /** 每个平板标签标题下方直接显示耗时；不额外占用标签条高度。 */
     private fun updatePageTime(tab: Tab?) {
-        if (!::pageTimeBar.isInitialized) return
-        if (tab == null || tab.url == null) {
-            pageTimeBar.visibility = View.GONE
-            return
-        }
-        val started = pageLoadStartedAt[tab.id]
-        val duration = pageLoadDurations[tab.id]
+        if (tab == null) return
+        val time = tabViews[tab.id]?.time ?: return
         val value = when {
-            tab.loading && started != null -> "正在打开…"
-            duration != null -> formatPageDuration(duration)
+            tab.url == null -> null
+            tab.loading && pageLoadStartedAt.containsKey(tab.id) -> "正在打开…"
+            pageLoadDurations[tab.id] != null -> formatPageDuration(pageLoadDurations.getValue(tab.id))
             else -> null
         }
-        pageTimeLabel.text = "网页打开用时："
-        pageTimeValue.text = value.orEmpty()
-        pageTimeBar.visibility = if (value == null) View.GONE else View.VISIBLE
+        time.text = value.orEmpty()
+        time.visibility = if (value == null) View.INVISIBLE else View.VISIBLE
     }
 
     private fun formatPageDuration(durationMs: Long): String {
@@ -1576,8 +1570,8 @@ class BrowserActivity : Activity() {
         val minutes = totalSeconds / 60
         val seconds = totalSeconds % 60
         return when {
-            minutes > 0 -> "${minutes}分 ${seconds}秒 ${millis}毫秒"
-            totalSeconds > 0 -> "${totalSeconds}秒 ${millis}毫秒"
+            minutes > 0 -> "${minutes}分${seconds}秒${millis}毫秒"
+            totalSeconds > 0 -> "${totalSeconds}秒${millis}毫秒"
             else -> "${millis}毫秒"
         }
     }
@@ -1774,31 +1768,6 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        pageTimeBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(12), 0)
-            setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
-        }
-        pageTimeLabel = TextView(this).apply {
-            text = "网页打开用时："
-            textSize = 12f
-            setTextColor(MUTED)
-            maxLines = 1
-        }
-        pageTimeValue = TextView(this).apply {
-            textSize = 12f
-            setTextColor(MUTED)
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        pageTimeBar.addView(pageTimeLabel, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, MATCH
-        ))
-        pageTimeBar.addView(pageTimeValue, LinearLayout.LayoutParams(0, MATCH, 1f))
-        browser.addView(pageTimeBar, LinearLayout.LayoutParams(MATCH, dp(24)))
         buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = View(this).apply {
@@ -2488,14 +2457,28 @@ class BrowserActivity : Activity() {
         }
         root.addView(View(this).apply { background = Ui.dot(context, color, 8) },
             LinearLayout.LayoutParams(dp(8), dp(8)))
+        val labelBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(3), 0)
+        }
         val label = TextView(this).apply {
             text = tabLabel(tab)
             textSize = 13f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(8), 0, dp(4), 0)
         }
-        root.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val time = TextView(this).apply {
+            textSize = 9f
+            setTextColor(Color.BLACK)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            includeFontPadding = false
+            visibility = View.INVISIBLE
+        }
+        labelBox.addView(label, LinearLayout.LayoutParams(MATCH, dp(17)))
+        labelBox.addView(time, LinearLayout.LayoutParams(MATCH, dp(12)))
+        root.addView(labelBox, LinearLayout.LayoutParams(0, MATCH, 1f))
         val close = ImageView(this).apply {
             setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
             scaleType = ImageView.ScaleType.CENTER
@@ -2521,9 +2504,10 @@ class BrowserActivity : Activity() {
         tabsRow.addView(root, tabsRow.childCount - 1, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 6)).apply {
             leftMargin = dp(2)
         })
-        tabViews[tab.id] = StripTab(root, label, close)
+        tabViews[tab.id] = StripTab(root, label, time, close)
         updateStripLock(tab)
         styleStripTab(tab)
+        updatePageTime(tab)
     }
 
     private fun removeStripTab(tab: Tab) {
@@ -2560,6 +2544,7 @@ class BrowserActivity : Activity() {
         // 文字用账号色，和前面的圆点一致
         c.label.setTextColor(envs[tab.envId]?.color ?: (if (active) INK else MUTED))
         c.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        c.time.setTextColor(Color.BLACK)
     }
 
     /** 标签条里这个标签没完全露出来时，滚到能看见。 */
