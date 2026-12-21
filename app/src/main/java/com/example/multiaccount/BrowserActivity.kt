@@ -3084,7 +3084,7 @@ class BrowserActivity : Activity() {
         startActivity(Intent.createChooser(send, null))
     }
 
-    /** 仅用户打开翻译栏时安装 / 启用翻译扩展。 */
+    /** 仅用户点击翻译按钮时安装 / 启用翻译扩展。 */
     private fun ensureTranslationExtension(onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
         translationRequested = true
         val old = translationExtension
