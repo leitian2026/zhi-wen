@@ -456,11 +456,9 @@ class BrowserActivity : Activity() {
                     updateStripLabel(tab)
                 }
                 tab.reloadOnSelect = true
-                tab.loading = false
-                tab.progress = 0
                 diagLoadStarted.remove(tab.id)
                 diagProgressLogged.remove(tab.id)
-                session.stop()
+                discardSession(tab)
                 return
             }
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
@@ -811,9 +809,8 @@ class BrowserActivity : Activity() {
                 // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
                 prev.pendingUri = null
                 prev.reloadOnSelect = true
-                prev.session?.stop()
-                prev.loading = false
-                prev.progress = 0
+                // 这次导航尚未完成，直接关闭旧会话，避免 stop 回调与切回重载发生竞态。
+                discardSession(prev)
                 if (diagOn) diagEvent("后台标签加载已停止，切回时重新加载：${prev.id.take(8)}")
             }
             // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
@@ -2975,9 +2972,8 @@ class BrowserActivity : Activity() {
         if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this)) {
             tab.pendingUri = null
             tab.reloadOnSelect = true
-            tab.loading = false
-            tab.progress = 0
             diagLoadEvent(tab, "startLoad 取消：标签已在后台，切回时重新加载")
+            discardSession(tab)
             return
         }
         tab.pendingUri = null
