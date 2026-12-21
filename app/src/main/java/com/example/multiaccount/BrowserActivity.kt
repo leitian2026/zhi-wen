@@ -157,6 +157,9 @@ class BrowserActivity : Activity() {
     private lateinit var listEmpty: TextView
     private lateinit var listAdapter: PageListAdapter
     private val listRows = ArrayList<ListRow>()
+    // ListView 的稳定 ID 按数据对象身份分配，排序 / 重建行时不会跟着 position 改变。
+    private val listStableIds = java.util.IdentityHashMap<Any, Long>()
+    private var nextListStableId = 1L
     private var listMode = LIST_NONE
     private var listEnvId: String? = null
     private lateinit var bookmarkStore: BookmarkStore
@@ -4083,7 +4086,11 @@ class BrowserActivity : Activity() {
     private inner class PageListAdapter : BaseAdapter() {
         override fun getCount(): Int = listRows.size
         override fun getItem(position: Int): Any = listRows[position]
-        override fun getItemId(position: Int): Long = position.toLong()
+        override fun hasStableIds(): Boolean = true
+        override fun getItemId(position: Int): Long {
+            val ref = listRows[position].ref ?: return Long.MIN_VALUE + position
+            return listStableIds.getOrPut(ref) { nextListStableId++ }
+        }
         override fun getViewTypeCount(): Int = 3
         override fun getItemViewType(position: Int): Int = when (listRows[position].kind) {
             ROW_HEADER -> 0
@@ -4131,6 +4138,8 @@ class BrowserActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(8), dp(8), dp(8))
+            // 反馈画在当前绑定的数据行上，不再依赖 ListView 的固定位置选择器。
+            background = rowRipple()
         }
         val light = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(228, 236, 250)) }
         val dark = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.rgb(142, 150, 162)) }
@@ -4285,6 +4294,7 @@ class BrowserActivity : Activity() {
         listView = ListView(this).apply {
             setBackgroundColor(Color.WHITE)
             adapter = listAdapter
+            selector = ColorDrawable(Color.TRANSPARENT)
             divider = null
             dividerHeight = 0
             setOnItemClickListener { _, _, position, _ ->
@@ -4397,6 +4407,10 @@ class BrowserActivity : Activity() {
     private fun rebuildListRows() {
         listRows.clear()
         if (listMode == LIST_BOOKMARKS) buildBookmarkRows() else buildHistoryRows()
+        // 只保留当前列表仍在使用的数据对象，避免删除 / 清空后长期持有旧条目。
+        val active = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+        listRows.forEach { row -> row.ref?.let { active.add(it) } }
+        listStableIds.keys.retainAll(active)
     }
 
     private fun <T> sortItems(
