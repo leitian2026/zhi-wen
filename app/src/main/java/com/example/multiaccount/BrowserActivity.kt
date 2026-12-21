@@ -2869,7 +2869,8 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
-        diagLoadEvent(tab, "进入 load() host=${hostOf(uri)}")
+        // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
+        diagLoadBegin(tab, "开始导航", uri)
         val old = tab.url
         // 从起始页打开网页：先显示白色遮罩，直到新页面首绘（见 updateLocation / markPainted）
         if (old == null) {
