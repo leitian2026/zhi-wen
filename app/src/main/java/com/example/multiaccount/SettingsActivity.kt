@@ -287,25 +287,39 @@ class SettingsActivity : Activity() {
             val bookmarkStore = BookmarkStore(this)
             val saved = bookmarkStore.load()
             val knownUrls = saved.items.mapTo(HashSet()) { it.url }
-            val folderIds = saved.folders.associate { it.name to it.id }.toMutableMap()
             val now = System.currentTimeMillis()
+            val folderIds = HashMap<String, String>()
+            for (folder in saved.folders) {
+                val parentPath = folder.parentId?.let { parentId ->
+                    saved.folders.firstOrNull { it.id == parentId }?.let { parent ->
+                        saved.folders.filter { it.id == parent.id }.firstOrNull()?.name
+                    }
+                } ?: ""
+                val path = if (parentPath.isBlank()) folder.name else "$parentPath / ${folder.name}"
+                folderIds[path] = folder.id
+            }
+            fun ensureFolder(path: String): String? {
+                if (path.isBlank()) return null
+                var parentId: String? = null
+                var currentPath = ""
+                for (part in path.split(" / ").filter { it.isNotBlank() }) {
+                    currentPath = if (currentPath.isEmpty()) part else "$currentPath / $part"
+                    val id = folderIds[currentPath] ?: BookmarkFolder.newId().also { newId ->
+                        saved.folders.add(BookmarkFolder(newId, part, now, parentId = parentId))
+                        folderIds[currentPath] = newId
+                    }
+                    parentId = id
+                }
+                return parentId
+            }
             val newBookmarks = ArrayList<Bookmark>()
             for (entry in entries) {
                 if (!knownUrls.add(entry.url)) continue
-                val folderId = entry.folderPath?.let { path ->
-                    folderIds.getOrPut(path) {
-                        BookmarkFolder.newId().also { id ->
-                            saved.folders.add(BookmarkFolder(id, path, now))
-                        }
-                    }
-                }
-                newBookmarks.add(Bookmark(entry.title, entry.url, folderId, now))
+                newBookmarks.add(Bookmark(entry.title, entry.url, ensureFolder(entry.folderPath ?: ""), now))
             }
             val imported = newBookmarks.size
-            if (imported > 0) {
-                saved.items.addAll(0, newBookmarks)
-                bookmarkStore.save(saved.items, saved.folders)
-            }
+            if (imported > 0) saved.items.addAll(0, newBookmarks)
+            if (imported > 0 || saved.folders.isNotEmpty()) bookmarkStore.save(saved.items, saved.folders)
             val message = if (imported > 0) "成功导入 $imported 个书签，跳过 ${entries.size - imported} 个重复网址" else "书签已存在，没有新增内容"
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
