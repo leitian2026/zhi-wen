@@ -112,6 +112,10 @@ class BrowserActivity : Activity() {
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
     private lateinit var progressBar: View
+    /** 当前 / 已完成网页加载耗时，按标签保存；只由导航回调更新。 */
+    private lateinit var pageTimeBar: TextView
+    private val pageLoadStartedAt = HashMap<String, Long>()
+    private val pageLoadDurations = HashMap<String, Long>()
     /** 进度条已经排好延迟淡入、还没显示出来。 */
     private var progressStage = 0 // 0=隐藏，1=连接中浅色，2=加载中实色
     /** 长按菜单的锚点：1px 的透明小方块，移到手指按下的位置，菜单挂在它上面。 */
@@ -439,7 +443,12 @@ class BrowserActivity : Activity() {
             tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
+            if (!pageLoadStartedAt.containsKey(tab.id)) {
+                pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
+                pageLoadDurations.remove(tab.id)
+            }
             if (tab === current) {
+                updatePageTime(tab)
                 updateRefreshButton(tab)
                 showLoadingProgress()
             }
@@ -473,7 +482,11 @@ class BrowserActivity : Activity() {
             diagProgressLogged.remove(tab.id)
             tab.loading = false
             tab.progress = 100
+            pageLoadStartedAt.remove(tab.id)?.let { started ->
+                pageLoadDurations[tab.id] = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+            }
             if (success) recordHistory(tab)
+            if (tab === current) updatePageTime(tab)
             if (tab.started) markPainted(tab)
             if (tab === current) {
                 updateRefreshButton(tab)
@@ -1492,6 +1505,7 @@ class BrowserActivity : Activity() {
         updateTranslateBar()
         val tab = current
         if (tab == null) {
+            updatePageTime(null)
             updateRefreshButton(null)
             renderExtensionActions()
             chip.visibility = View.GONE
@@ -1507,6 +1521,7 @@ class BrowserActivity : Activity() {
             return
         }
         val env = envs[tab.envId]
+        updatePageTime(tab)
         if (env != null) {
             bindChip(env)
             startTitle.text = env.name
@@ -1531,6 +1546,36 @@ class BrowserActivity : Activity() {
             progressStage = if (tab.started) 2 else 1
         } else {
             hideProgress()
+        }
+    }
+
+    /** 加载中显示状态，结束后显示该标签最近一次导航的总耗时。 */
+    private fun updatePageTime(tab: Tab?) {
+        if (!::pageTimeBar.isInitialized) return
+        if (tab == null) {
+            pageTimeBar.visibility = View.GONE
+            return
+        }
+        val started = pageLoadStartedAt[tab.id]
+        val duration = pageLoadDurations[tab.id]
+        val label = when {
+            tab.loading && started != null -> "正在打开…"
+            duration != null -> "网页打开用时：${formatPageDuration(duration)}"
+            else -> null
+        }
+        pageTimeBar.text = label.orEmpty()
+        pageTimeBar.visibility = if (label == null) View.GONE else View.VISIBLE
+    }
+
+    private fun formatPageDuration(durationMs: Long): String {
+        val totalSeconds = durationMs / 1000
+        val millis = durationMs % 1000
+        val minutes = totalSeconds / 60
+        val seconds = totalSeconds % 60
+        return when {
+            minutes > 0 -> "${minutes}分 ${seconds}秒 ${millis}毫秒"
+            totalSeconds > 0 -> "${totalSeconds}秒 ${millis}毫秒"
+            else -> "${millis}毫秒"
         }
     }
 
@@ -1726,6 +1771,16 @@ class BrowserActivity : Activity() {
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        pageTimeBar = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(12), 0)
+            visibility = View.GONE
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        browser.addView(pageTimeBar, LinearLayout.LayoutParams(MATCH, dp(24)))
         buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
         browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = View(this).apply {
@@ -2098,17 +2153,18 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val cell = { LinearLayout.LayoutParams(0, MATCH, 1f) }
-        // 手机底栏：菜单、刷新、后退、前进、新建标签、标签数
+        // 手机底栏固定顺序：后退、前进、菜单、起始页、刷新、标签页、新建标签。
+        actions.addView(backButton, cell())
+        actions.addView(forwardButton, cell())
         val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
         moreButton.setOnClickListener { showBrowserMenu(it) }
         actions.addView(moreButton, cell())
+        actions.addView(iconButton(Icon.Kind.HOME, "起始页") { goHome() }, cell())
         phoneRefreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
         actions.addView(phoneRefreshButton, cell())
-        actions.addView(backButton, cell())
-        actions.addView(forwardButton, cell())
+        actions.addView(tabCountButton(), cell())
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
-        actions.addView(tabCountButton(), cell())
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
         return bottomBar
     }
@@ -2820,7 +2876,10 @@ class BrowserActivity : Activity() {
         tab.loading = true
         tab.started = false
         tab.progress = PROGRESS_MIN
+        pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
+        pageLoadDurations.remove(tab.id)
         if (tab === current) {
+            updatePageTime(tab)
             updateRefreshButton(tab)
             showConnectingProgress()
         }
@@ -3567,8 +3626,7 @@ class BrowserActivity : Activity() {
             MenuCell(MENU_SETTINGS, "设置", Icon.Kind.GEAR, BLUE)
         )
         val cells = ArrayList<MenuCell>()
-        // 平板工具栏上有主页和刷新按钮，菜单里只在手机布局放起始页（手机底栏有刷新按钮）
-        if (!tablet) cells.add(MenuCell(MENU_HOME, "起始页", Icon.Kind.HOME, INK))
+        // 起始页、刷新、后退、前进、标签页和新建标签都有独立按钮，不在菜单重复放置。
         if (tab != null && tab.url != null) {
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
@@ -3657,7 +3715,6 @@ class BrowserActivity : Activity() {
 
     private fun onBrowserMenuPick(id: Int, anchor: View) {
         when (id) {
-            MENU_HOME -> goHome()
             MENU_DESKTOP -> toggleDesktop()
             MENU_FIND -> openFind()
             MENU_TRANSLATE -> openTranslateBar()
@@ -5184,7 +5241,6 @@ class BrowserActivity : Activity() {
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
         private const val TABLET_DP = 600
-        private const val MENU_HOME = 1
         private const val MENU_SETTINGS = 2
         private const val MENU_DESKTOP = 3
         private const val MENU_FIND = 4
