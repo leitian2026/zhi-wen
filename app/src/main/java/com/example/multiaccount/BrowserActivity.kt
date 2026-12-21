@@ -185,6 +185,10 @@ class BrowserActivity : Activity() {
     private lateinit var topBar: LinearLayout
     private lateinit var tabStrip: LinearLayout
     private lateinit var tabsScroll: HorizontalScrollView
+    // 标签条两端的“藏着几个标签”
+    private lateinit var stripLeftCount: TextView
+    private lateinit var stripRightCount: TextView
+    private var stripCountPosted = false
     private lateinit var tabsRow: LinearLayout
     private lateinit var addTabButton: View
     private lateinit var tabletBack: ImageView
@@ -2183,8 +2187,80 @@ class BrowserActivity : Activity() {
             addTabButton,
             LinearLayout.LayoutParams(dp(40), dp(STRIP_H - 6)).apply { leftMargin = dp(2) }
         )
+        stripLeftCount = stripCountView(-1)
+        stripRightCount = stripCountView(1)
+        tabStrip.addView(stripLeftCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 6)))
         tabStrip.addView(tabsScroll, LinearLayout.LayoutParams(0, MATCH, 1f))
+        tabStrip.addView(stripRightCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 6)))
+        // 只在滑动、标签增删（内容宽度变化）和可见宽度变化时重新算
+        tabsScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateStripCounts() }
+        tabsScroll.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) postStripCounts()
+        }
+        tabsRow.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) postStripCounts()
+        }
         return tabStrip
+    }
+
+    /** 标签条一端的红色计数；点一下往那一侧滚一屏。direction：-1 左，1 右。 */
+    private fun stripCountView(direction: Int) = TextView(this).apply {
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(STRIP_COUNT)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        visibility = View.GONE
+        background = rowRipple()
+        setOnClickListener { tabsScroll.smoothScrollBy(direction * tabsScroll.width, 0) }
+    }
+
+    /** 布局过程中不能改可见性，等这次布局结束后算一次；同一轮只排一次。 */
+    private fun postStripCounts() {
+        if (stripCountPosted) return
+        stripCountPosted = true
+        tabStrip.post {
+            stripCountPosted = false
+            updateStripCounts()
+        }
+    }
+
+    /**
+     * 标签等宽，按滚动位置直接算出两边各藏了几个（中心点在可见区域外算藏起来），不遍历标签。
+     * 放得下时两个位置都不占；放不下时两个位置都保留，某一侧为 0 只是不显示，避免滑动时标签跳动。
+     */
+    private fun updateStripCounts() {
+        val count = tabsRow.childCount - 1 // 最后一个是“＋”
+        val overflow = count > 0 && tabsRow.width > tabStrip.width
+        var left = 0
+        var right = 0
+        if (overflow) {
+            val step = dp(TAB_W) + dp(2)
+            val firstCenter = dp(2) + dp(TAB_W) / 2
+            val start = tabsScroll.scrollX
+            val end = start + tabsScroll.width
+            left = ((start - firstCenter + step - 1) / step).coerceIn(0, count)
+            val shownToEnd = if (end < firstCenter) 0 else (end - firstCenter) / step + 1
+            right = count - shownToEnd.coerceIn(0, count)
+        }
+        val appeared = overflow && stripLeftCount.visibility == View.GONE
+        setStripCount(stripLeftCount, overflow, left, "‹$left", "左边还有 $left 个标签")
+        setStripCount(stripRightCount, overflow, right, "$right›", "右边还有 $right 个标签")
+        // 两个位置刚出现时可见区域变窄，让当前标签仍然完整露出
+        if (appeared) current?.let { scrollStripTo(it) }
+    }
+
+    private fun setStripCount(view: TextView, overflow: Boolean, count: Int, label: String, description: String) {
+        val visibility = when {
+            !overflow -> View.GONE
+            count == 0 -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
+        if (view.visibility != visibility) view.visibility = visibility
+        if (count > 0 && view.text.toString() != label) {
+            view.text = label
+            view.contentDescription = description
+        }
     }
 
     /** 按屏幕宽度切换手机 / 平板布局。只改显示状态；标签条的视图第一次变宽时才创建。 */
@@ -4855,6 +4931,8 @@ class BrowserActivity : Activity() {
         private val ICON = Color.rgb(55, 65, 80)
         private val FIELD = Color.rgb(238, 241, 245)
         private val STAR_ON = Color.rgb(240, 170, 30)
+        private val STRIP_COUNT = Color.rgb(215, 45, 45)
+        private const val STRIP_COUNT_W = 30
         private val DIVIDER = Color.rgb(228, 232, 237)
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
