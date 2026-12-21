@@ -1003,7 +1003,7 @@ class BrowserActivity : Activity() {
     private fun startDownload(response: WebResponse, name: String, closeWhenDone: GeckoSession?) {
         val app = applicationContext
         val item = DownloadCenter.begin(app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response))
-        showDownloadBar(name)
+        showDownloadBar("开始下载：$name")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
             val saved = Downloads.save(app, response, name, { item.cancelled }, { item.awaitResume() }) { done, _ ->
@@ -1013,12 +1013,9 @@ class BrowserActivity : Activity() {
             main.post {
                 // 空白页标签早已关掉，它的会话留到现在才关
                 try { closeWhenDone?.close() } catch (e: Exception) { }
-                if (!item.cancelled || saved != null) {
-                    Toast.makeText(
-                        app,
-                        if (saved != null) "已保存到“下载”文件夹：$name" else "下载失败：$name",
-                        Toast.LENGTH_LONG
-                    ).show()
+                // 结束提示也用浏览器自己的提示条（不再用系统 Toast）；界面不在前台时不弹，结果在下载页里看
+                if ((!item.cancelled || saved != null) && isStarted && ::downloadBar.isInitialized) {
+                    showDownloadBar(if (saved != null) "下载完成：$name" else "下载失败：$name")
                 }
             }
         }.start()
@@ -1755,13 +1752,14 @@ class BrowserActivity : Activity() {
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 下载提示覆盖在整个浏览器窗口上，位置与系统 Toast 一致，不受网页区域和底部工具栏高度影响。
+        // 下载提示覆盖在整个浏览器窗口上，位置在原来系统 Toast 出现的地方（底边距屏幕底部 DOWNLOAD_BAR_BOTTOM_DP），
+        // 不受网页区域和底部工具栏高度影响；具体边距在 showDownloadBar 里按系统栏高度换算。
         root.addView(
             buildDownloadBar(),
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { setMargins(dp(12), 0, dp(12), dp(48)) }
+            ).apply { setMargins(dp(12), 0, dp(12), dp(DOWNLOAD_BAR_BOTTOM_DP)) }
         )
 
         switcher = buildSwitcher()
@@ -1779,7 +1777,7 @@ class BrowserActivity : Activity() {
 
     // ───────────────────────── 开始下载提示条 ─────────────────────────
 
-    /** 系统 Toast 点不了，开始下载时用这一条代替：点它打开下载页。 */
+    /** 下载的开始 / 完成 / 失败提示都用这一条（不用系统 Toast，系统 Toast 点不了）：点它打开下载页。 */
     private fun buildDownloadBar(): View {
         downloadBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1812,10 +1810,22 @@ class BrowserActivity : Activity() {
         return downloadBar
     }
 
-    /** 显示约 4 秒后消失：每次只排一个一次性任务，新下载会重新计时。 */
-    private fun showDownloadBar(name: String) {
+    /**
+     * 显示约 4 秒后消失：每次只排一个一次性任务，新提示会重新计时。text 是完整文案（开始 / 完成 / 失败）。
+     * 位置：条的底边距屏幕底部 DOWNLOAD_BAR_BOTTOM_DP（系统 Toast 的位置）；根视图已经让开了系统栏，
+     * 所以边距要减去根视图底部的 padding。同时提到最上层，切换页 / 书签历史页 / 下载页打开时也看得见。
+     */
+    private fun showDownloadBar(text: String) {
         downloadBar.removeCallbacks(hideDownloadBarTask)
-        downloadBarText.text = "开始下载：$name"
+        downloadBarText.text = text
+        val lp = downloadBar.layoutParams as FrameLayout.LayoutParams
+        val parentBottom = (downloadBar.parent as? View)?.paddingBottom ?: 0
+        val margin = maxOf(dp(16), dp(DOWNLOAD_BAR_BOTTOM_DP) - parentBottom)
+        if (lp.bottomMargin != margin) {
+            lp.bottomMargin = margin
+            downloadBar.layoutParams = lp
+        }
+        downloadBar.bringToFront()
         downloadBar.visibility = View.VISIBLE
         downloadBar.postDelayed(hideDownloadBarTask, DOWNLOAD_BAR_MS)
     }
@@ -5020,6 +5030,8 @@ class BrowserActivity : Activity() {
         private val STRIP_COUNT = Color.rgb(215, 45, 45)
         private const val STRIP_COUNT_W = 30
         private const val DOWNLOAD_BAR_MS = 4000L
+        /** 下载提示条底边距屏幕底部的高度（dp），按原系统 Toast 的位置量的；不合适只改这个数。 */
+        private const val DOWNLOAD_BAR_BOTTOM_DP = 116
         private val DIVIDER = Color.rgb(228, 232, 237)
 
         /** 屏幕宽度达到这个 dp 就用平板布局。 */
