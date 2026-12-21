@@ -4003,6 +4003,19 @@ class BrowserActivity : Activity() {
         }
     }
 
+    private fun bookmarkFolderPath(id: String?): String {
+        if (id == null) return "全部书签"
+        val byId = bookmarkFolders.associateBy { it.id }
+        val parts = ArrayList<String>()
+        val seen = HashSet<String>()
+        var current = byId[id]
+        while (current != null && seen.add(current.id)) {
+            parts.add(current.name)
+            current = current.parentId?.let { byId[it] }
+        }
+        return parts.asReversed().joinToString(" / ")
+    }
+
     /** 添加书签的小窗：可改名称，网址只显示。点“完成”才保存；点“取消”或按返回就不收藏。 */
     private fun showBookmarkDialog(url: String, defaultTitle: String) {
         val nameInput = EditText(this).apply {
@@ -4022,8 +4035,7 @@ class BrowserActivity : Activity() {
         }
         // 文件夹：默认最外层；一个文件夹都没有时不显示这一行
         var pickedFolder: String? = null
-        fun folderLabel(): String =
-            "文件夹：" + (bookmarkFolders.firstOrNull { it.id == pickedFolder }?.name ?: "全部书签")
+        fun folderLabel(): String = "文件夹：" + bookmarkFolderPath(pickedFolder)
         val folderRow = TextView(this).apply {
             text = folderLabel()
             textSize = 14f
@@ -4033,7 +4045,7 @@ class BrowserActivity : Activity() {
             setOnClickListener {
                 val names = ArrayList<String>()
                 names.add("全部书签")
-                for (f in bookmarkFolders) names.add(f.name)
+                for (f in bookmarkFolders) names.add(bookmarkFolderPath(f.id))
                 AlertDialog.Builder(this@BrowserActivity)
                     .setTitle("文件夹")
                     .setItems(names.toTypedArray()) { _, which ->
@@ -4498,14 +4510,14 @@ class BrowserActivity : Activity() {
         else -> src.sortedWith(Comparator { a, b -> collator.compare(label(b), label(a)) })
     }
 
-    /** 书签页的行：最外层先是文件夹，再是没放进文件夹的书签；在文件夹里只有这个文件夹的书签。 */
+    /** 当前目录只显示直接子文件夹和直接书签。 */
     private fun buildBookmarkRows() {
         val folderId = listFolder
-        if (folderId == null) {
-            val fs = sortItems(bookmarkFolders, bookmarkSort, { it.name }, { it.added }, { it.opened })
-            for (f in fs) {
-                listRows.add(ListRow(ROW_FOLDER, f.name, "", f, bookmarks.count { it.folder == f.id }))
-            }
+        val children = bookmarkFolders.filter { it.parentId == folderId }
+        val fs = sortItems(children, bookmarkSort, { it.name }, { it.added }, { it.opened })
+        for (f in fs) {
+            val count = bookmarks.count { it.folder == f.id }
+            listRows.add(ListRow(ROW_FOLDER, f.name, "", f, count))
         }
         val items = bookmarks.filter { it.folder == folderId }
         val sorted = sortItems(items, bookmarkSort, { it.title.ifBlank { hostOf(it.url) } }, { it.added }, { it.opened })
@@ -4578,7 +4590,7 @@ class BrowserActivity : Activity() {
         val bm = listMode == LIST_BOOKMARKS
         val folder = listFolder?.let { id -> bookmarkFolders.firstOrNull { it.id == id } }
         listTitle.text = if (bm) (folder?.name ?: "书签") else "历史记录"
-        listAddFolder.visibility = if (bm && folder == null) View.VISIBLE else View.GONE
+        listAddFolder.visibility = if (bm) View.VISIBLE else View.GONE
         listHistBar.visibility = if (bm) View.GONE else View.VISIBLE
         if (!bm) {
             val name = listEnvId?.let { envs[it]?.name } ?: ""
@@ -4605,14 +4617,12 @@ class BrowserActivity : Activity() {
         iconCache.evictAll()
     }
 
-    /** 返回箭头 / 返回键：在书签的文件夹里回最外层，否则关闭列表页。 */
+    /** 返回箭头 / 返回键：逐级返回父文件夹，根目录再关闭列表页。 */
     private fun listBackAction() {
         if (listMode == LIST_BOOKMARKS && listFolder != null) {
-            listFolder = null
+            listFolder = bookmarkFolders.firstOrNull { it.id == listFolder }?.parentId
             showCurrentList()
-        } else {
-            closeList()
-        }
+        } else closeList()
     }
 
     /** 重新排行并刷新（只在用户改排序 / 进出文件夹 / 编辑移动书签时调用），回到列表顶部。 */
@@ -4798,9 +4808,10 @@ class BrowserActivity : Activity() {
         val popup = PopupMenu(this, anchor, Gravity.END)
         popup.menu.add(0, LMENU_RENAME, 0, "重命名")
         if (bookmarkSort == SORT_MANUAL) {
-            val i = bookmarkFolders.indexOf(f)
+            val peers = bookmarkFolders.filter { it.parentId == f.parentId }
+            val i = peers.indexOf(f)
             if (i > 0) popup.menu.add(0, LMENU_UP, 1, "上移")
-            if (i >= 0 && i < bookmarkFolders.size - 1) popup.menu.add(0, LMENU_DOWN, 2, "下移")
+            if (i >= 0 && i < peers.size - 1) popup.menu.add(0, LMENU_DOWN, 2, "下移")
         }
         popup.menu.add(0, LMENU_DELETE, 3, "删除")
         popup.setOnMenuItemClickListener { m ->
@@ -4812,10 +4823,12 @@ class BrowserActivity : Activity() {
                     listAdapter.notifyDataSetChanged()
                 }
                 LMENU_UP, LMENU_DOWN -> {
-                    val i = bookmarkFolders.indexOf(f)
+                    val peers = bookmarkFolders.filter { it.parentId == f.parentId }
+                    val i = peers.indexOf(f)
                     val j = if (m.itemId == LMENU_UP) i - 1 else i + 1
-                    if (i >= 0 && j in bookmarkFolders.indices) {
-                        Collections.swap(bookmarkFolders, i, j)
+                    if (i >= 0 && j in peers.indices) {
+                        val other = peers[j]
+                        Collections.swap(bookmarkFolders, bookmarkFolders.indexOf(f), bookmarkFolders.indexOf(other))
                         saveBookmarks()
                         rebuildListRows()
                         listAdapter.notifyDataSetChanged()
@@ -4829,15 +4842,24 @@ class BrowserActivity : Activity() {
     }
 
     private fun confirmDeleteFolder(f: BookmarkFolder, row: ListRow) {
-        val n = bookmarks.count { it.folder == f.id }
+        val subtree = HashSet<String>()
+        subtree.add(f.id)
+        var changed: Boolean
+        do {
+            changed = false
+            for (child in bookmarkFolders) if (child.parentId in subtree && subtree.add(child.id)) changed = true
+        } while (changed)
+        val n = bookmarks.count { it.folder in subtree }
         AlertDialog.Builder(this)
             .setTitle("删除文件夹")
-            .setMessage(if (n == 0) "删除文件夹“${f.name}”？" else "删除文件夹“${f.name}”和里面的 $n 个书签？")
+            .setMessage("删除文件夹“${bookmarkFolderPath(f.id)}”及其子文件夹和 $n 个书签？")
             .setPositiveButton("删除") { _, _ ->
-                val removedBookmarks = bookmarks.filter { it.folder == f.id }
-                bookmarks.removeAll { it.folder == f.id }
+                val removedBookmarks = bookmarks.filter { it.folder in subtree }
+                bookmarks.removeAll { it.folder in subtree }
                 removedBookmarks.forEach { listStableIds.remove(it) }
-                bookmarkFolders.remove(f)
+                val removedFolders = bookmarkFolders.filter { it.id in subtree }
+                removedFolders.forEach { listStableIds.remove(it) }
+                bookmarkFolders.removeAll { it.id in subtree }
                 listStableIds.remove(f)
                 saveBookmarks()
                 updateStar() // 当前网页的书签可能在这个文件夹里
@@ -4849,7 +4871,7 @@ class BrowserActivity : Activity() {
 
     private fun promptNewFolder() {
         Ui.promptName(this, "新建文件夹", "") { name ->
-            bookmarkFolders.add(0, BookmarkFolder(BookmarkFolder.newId(), name, System.currentTimeMillis()))
+            bookmarkFolders.add(0, BookmarkFolder(BookmarkFolder.newId(), name, System.currentTimeMillis(), parentId = listFolder))
             saveBookmarks()
             showCurrentList()
         }
@@ -4862,7 +4884,7 @@ class BrowserActivity : Activity() {
         }
         val names = ArrayList<String>()
         names.add("全部书签")
-        for (f in bookmarkFolders) names.add(f.name)
+        for (f in bookmarkFolders) names.add(bookmarkFolderPath(f.id))
         AlertDialog.Builder(this)
             .setTitle("移到文件夹")
             .setItems(names.toTypedArray()) { _, which ->
