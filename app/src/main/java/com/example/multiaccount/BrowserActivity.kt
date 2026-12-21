@@ -1552,7 +1552,7 @@ class BrowserActivity : Activity() {
     /** 加载中显示状态，结束后显示该标签最近一次导航的总耗时。 */
     private fun updatePageTime(tab: Tab?) {
         if (!::pageTimeBar.isInitialized) return
-        if (tab == null) {
+        if (tab == null || tab.url == null) {
             pageTimeBar.visibility = View.GONE
             return
         }
