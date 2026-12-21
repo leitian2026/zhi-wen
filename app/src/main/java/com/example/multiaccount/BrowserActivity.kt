@@ -3067,12 +3067,13 @@ class BrowserActivity : Activity() {
         ).accept(
             GeckoResult.Consumer<WebExtension> { extension ->
                 if (isDestroyed) return@Consumer
-                translationExtension = extension
+                val readyExtension = extension ?: return@Consumer
+                translationExtension = readyExtension
                 // 翻译扩展异步就绪，不阻塞首个标签显示；给已经创建的会话补挂消息通道。
                 for (tab in tabs) {
                     val session = tab.session ?: continue
                     session.webExtensionController.setMessageDelegate(
-                        extension, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP
+                        readyExtension, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP
                     )
                 }
             },
