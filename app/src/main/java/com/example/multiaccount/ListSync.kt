@@ -447,7 +447,12 @@ object ListSync {
             if (r.dead) {
                 meta[r.key] = Meta(r.mt, "", true)
             } else if (r.kind == K_FOLDER) {
-                if (r.key in folderKeys) meta[r.key] = Meta(r.mt, "", false)
+                if (r.key in folderKeys) {
+                    val folderName = r.title.ifBlank { nameOf(r.key) }
+                    val folder = folders.firstOrNull { it.name == folderName &&
+                        (it.parentId?.let { parentId -> pathById[parentId] } ?: "") == (r.owner ?: "") }
+                    if (folder != null) meta[r.key] = Meta(r.mt, r.owner ?: "", false)
+                }
             } else {
                 val b = itemByUrl[nameOf(r.key)] ?: continue
                 meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }), false)
