@@ -71,6 +71,14 @@ class History(context: Context) {
         if (list.removeAll { it.envId in ids }) dirty = true
     }
 
+    /** 同步合并后整份换掉（调用方保证已按时间从新到旧排好、不超过 MAX）；立刻写盘一次。 */
+    fun replaceAll(entries: List<Entry>) {
+        list.clear()
+        list.addAll(entries)
+        dirty = true
+        saveIfDirty()
+    }
+
     fun saveIfDirty() {
         if (!dirty) return
         dirty = false
@@ -86,8 +94,8 @@ class History(context: Context) {
         prefs.edit().putString(KEY, arr.toString()).apply()
     }
 
-    private companion object {
-        const val KEY = "list"
+    companion object {
+        private const val KEY = "list"
         const val MAX = 500
     }
 }

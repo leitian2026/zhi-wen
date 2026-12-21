@@ -179,6 +179,78 @@ object CloudSync {
         }
     }
 
+    // ---------- 书签 / 历史同步用：云端 zhi-wen-browser/sync/ 目录里每台设备各写自己的文件 ----------
+
+    private const val SYNC_DIR = "sync"
+
+    private fun syncDirUrl(c: Config) = dirUrl(c) + "/" + SYNC_DIR
+    private fun syncFileUrl(c: Config, name: String) = syncDirUrl(c) + "/" + name
+
+    private fun mkcol(c: Config, url: String) {
+        exec(request(c, url).method("MKCOL", null).build()).use { r ->
+            // 201 新建；405 已经存在；有的服务器对已存在的文件夹回 301/302
+            if (r.code !in setOf(200, 201, 204, 301, 302, 405)) throw fail("创建文件夹", r)
+        }
+    }
+
+    /** 保证 zhi-wen-browser/sync/ 存在（已存在也算成功）。 */
+    fun ensureSyncDir(c: Config) {
+        mkcol(c, dirUrl(c))
+        mkcol(c, syncDirUrl(c))
+    }
+
+    /** 列出 sync 目录里的文件名（目录还不存在返回空列表）。只用一次 PROPFIND。 */
+    fun listSync(c: Config): List<String> {
+        val xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><propfind xmlns=\"DAV:\"><prop><getcontentlength/></prop></propfind>"
+        val body = xml.toRequestBody("application/xml".toMediaType())
+        return exec(request(c, syncDirUrl(c) + "/").method("PROPFIND", body).header("Depth", "1").build()).use { r ->
+            if (r.code == 404) return@use emptyList<String>()
+            if (!r.isSuccessful) throw fail("读取同步目录", r)
+            val rb = r.body ?: return@use emptyList<String>()
+            if (rb.contentLength() > 2 * 1024 * 1024) throw IOException("坚果云返回的目录列表太大")
+            val text = rb.string()
+            val names = ArrayList<String>()
+            val re = Regex("<(?:[A-Za-z0-9]+:)?href>\\s*([^<]+?)\\s*</(?:[A-Za-z0-9]+:)?href>", RegexOption.IGNORE_CASE)
+            for (m in re.findAll(text)) {
+                val raw = m.groupValues[1]
+                val path = runCatching { java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrDefault(raw)
+                val name = path.trimEnd('/').substringAfterLast('/')
+                if (name.endsWith(".zws")) names.add(name)
+            }
+            names
+        }
+    }
+
+    fun putSync(c: Config, name: String, bytes: ByteArray) {
+        val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+        exec(request(c, syncFileUrl(c, name)).put(body).build()).use { r ->
+            if (!r.isSuccessful) throw fail("上传", r)
+        }
+    }
+
+    /** 下载 sync 目录里的一个文件，最多 limit 字节；文件不存在返回 null。 */
+    fun getSync(c: Config, name: String, limit: Int): ByteArray? {
+        return exec(request(c, syncFileUrl(c, name)).get().build()).use { r ->
+            if (r.code == 404) return@use null
+            if (!r.isSuccessful) throw fail("下载", r)
+            val rb = r.body ?: return@use null
+            if (rb.contentLength() > limit) throw IOException("云端同步文件超过允许的大小限制")
+            val out = ByteArrayOutputStream()
+            rb.byteStream().use { input ->
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    total += n
+                    if (total > limit) throw IOException("云端同步文件超过允许的大小限制")
+                    out.write(buffer, 0, n)
+                }
+            }
+            out.toByteArray()
+        }
+    }
+
     private fun modifiedText(header: String?): String? = header?.let {
         runCatching {
             val date = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(it)!!
