@@ -289,13 +289,17 @@ class SettingsActivity : Activity() {
             val knownUrls = saved.items.mapTo(HashSet()) { it.url }
             val now = System.currentTimeMillis()
             val folderIds = HashMap<String, String>()
+            val folderById = saved.folders.associateBy { it.id }
+            val pathById = HashMap<String, String>()
+            fun savedPath(id: String, visiting: MutableSet<String> = HashSet()): String {
+                if (!visiting.add(id)) return ""
+                val folder = folderById[id] ?: return ""
+                val parent = folder.parentId?.let { savedPath(it, visiting) }.orEmpty()
+                return if (parent.isBlank()) folder.name else "$parent / ${folder.name}"
+            }
             for (folder in saved.folders) {
-                val parentPath = folder.parentId?.let { parentId ->
-                    saved.folders.firstOrNull { it.id == parentId }?.let { parent ->
-                        saved.folders.filter { it.id == parent.id }.firstOrNull()?.name
-                    }
-                } ?: ""
-                val path = if (parentPath.isBlank()) folder.name else "$parentPath / ${folder.name}"
+                val path = savedPath(folder.id)
+                pathById[folder.id] = path
                 folderIds[path] = folder.id
             }
             fun ensureFolder(path: String): String? {
