@@ -352,6 +352,8 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
+            // 起始页盖着活着的会话时，下面网页自己的地址变化（跳转、pushState）不要把起始页顶掉
+            if (tab.atHome) return
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
             if (old != next) youtubeChatExpandedTabs.remove(tab.id)
@@ -368,13 +370,13 @@ class BrowserActivity : Activity() {
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
             if (tab.session !== session) return
             tab.canGoBack = canGoBack
-            if (tab === current) setBackEnabled(canGoBack)
+            if (tab === current) setBackEnabled(navBackEnabled(tab))
         }
 
         override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
             if (tab.session !== session) return
             tab.canGoForward = canGoForward
-            if (tab === current) setForwardEnabled(canGoForward)
+            if (tab === current) setForwardEnabled(navForwardEnabled(tab))
         }
 
         // target="_blank" / window.open：在同一个账号下开新标签，并把新会话交给网页（window.opener 可用）。
@@ -421,6 +423,7 @@ class BrowserActivity : Activity() {
         override fun onTitleChange(session: GeckoSession, title: String?) {
             if (tab.session !== session) return
             val t = title?.takeIf { it.isNotBlank() }
+            if (tab.atHome) { tab.homeTitle = t; return }
             if (t == tab.title) return
             tab.title = t
             updateStripLabel(tab)
@@ -432,7 +435,7 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             sessionOpened(tab, session)
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
-            if (url == BLANK) return
+            if (url == BLANK || tab.atHome) return
             diagLoadEvent(tab, "Gecko onPageStart")
             tab.started = true
             tab.loading = true
@@ -719,11 +722,14 @@ class BrowserActivity : Activity() {
         }
         val tab = current
         val s = tab?.session
-        if (tab != null && s != null && tab.canGoBack) {
+        if (tab != null && tab.atHome && !tab.homeViaBack) {
+            // 点主页进的起始页：返回回到离开的网页
+            restoreFromHome(tab)
+        } else if (tab != null && tab.url != null && s != null && tab.canGoBack) {
             s.goBack()
         } else if (tab != null && tab.url != null) {
             // 这个标签的第一个页面：返回到它的起始页，不直接退出应用
-            goHome()
+            goHome(viaBack = true)
         } else {
             super.onBackPressed()
         }
@@ -792,6 +798,8 @@ class BrowserActivity : Activity() {
             s.loadUri(pending ?: url)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
+            // 这个标签正显示起始页：会话挂着但不活跃（attach 会把它设成活跃）
+            if (tab.atHome) s.setActive(BrowserPrefs.keepBackgroundMedia(this) && isStarted)
         }
         if (s != null && !tab.awaitingOpen) extensionController.setTabActive(s, true)
         diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
@@ -1037,6 +1045,9 @@ class BrowserActivity : Activity() {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
+        tab.homeFrom = null
+        tab.homeTitle = null
+        tab.homeViaBack = false
         val s = tab.session ?: return
         extensionSessionActions.remove(s)
         tab.session = null
@@ -1058,7 +1069,7 @@ class BrowserActivity : Activity() {
         for (tab in tabs) {
             val session = tab.session ?: continue
             if (tab !== current) holdActive(session, keepBackground)
-            session.setActive(tab === current || keepBackground)
+            session.setActive((tab === current && !tab.atHome) || keepBackground)
         }
     }
 
@@ -1510,8 +1521,8 @@ class BrowserActivity : Activity() {
         updateLocation(tab)
         updateRefreshButton(tab)
         renderExtensionActions()
-        setBackEnabled(tab.canGoBack)
-        setForwardEnabled(tab.canGoForward)
+        setBackEnabled(navBackEnabled(tab))
+        setForwardEnabled(navForwardEnabled(tab))
         if (tab.loading) {
             cancelProgressAnim()
             progressBar.animate().cancel()
@@ -1618,6 +1629,8 @@ class BrowserActivity : Activity() {
     /** 加载中点击停止；空闲时点击刷新。pendingUri 也可在会话真正开始前取消。 */
     private fun stopOrReload(tab: Tab) {
         if (!tab.loading) {
+            // 显示起始页时下面的会话是停着的网页：刷新不动它
+            if (tab.url == null) return
             val session = tab.session ?: return
             refreshingTabs.add(tab.id)
             session.reload()
@@ -2730,29 +2743,69 @@ class BrowserActivity : Activity() {
 
     // ───────────────────────── 用户操作 ─────────────────────────
 
+    /** 后退按钮能不能点：网页有后退历史，或者正显示起始页（后退回到离开的网页）。 */
+    private fun navBackEnabled(tab: Tab) = tab.atHome || (tab.url != null && tab.canGoBack)
+
+    /** 前进按钮能不能点：显示起始页时不能前进。 */
+    private fun navForwardEnabled(tab: Tab) = tab.url != null && tab.canGoForward
+
     private fun goBack() {
         val tab = current ?: return
+        if (tab.atHome) {
+            restoreFromHome(tab)
+            return
+        }
         if (tab.canGoBack) tab.session?.goBack()
     }
 
     private fun goForward() {
         val tab = current ?: return
-        if (tab.canGoForward) tab.session?.goForward()
+        if (tab.url != null && tab.canGoForward) tab.session?.goForward()
     }
 
     /**
      * 主页：当前标签回到起始页（账号名 + 搜索框 + 快捷方式）。
-     * 关掉这个标签的会话（省内存），网址和标题清空；这个标签的后退历史随之丢失，登录状态在存储里，不受影响。
+     * 标签有活着的会话时不关它：记下离开的网址（`Tab.homeFrom`），停掉还在进行的加载，让会话不活跃
+     * （页面里的声音 / 视频停下），后退历史保留；之后按后退回到这个网页，或者在起始页打开新网址，
+     * 新网址接在原来的历史后面。没有会话（还没加载过 / 已被回收）时和以前一样，只清空网址和标题。
+     * viaBack：是在标签第一个页面按返回键退回来的，此时再按返回键退出应用。
      */
-    private fun goHome() {
+    private fun goHome(viaBack: Boolean = false) {
         val tab = current ?: return
-        if (tab.url == null && tab.session == null) return
+        if (tab.url == null && (tab.session == null || tab.atHome)) return
         closeFind()
-        discardSession(tab)
+        val s = tab.session
+        if (s != null && tab.url != null && !tab.awaitingOpen) {
+            tab.homeFrom = tab.url
+            tab.homeTitle = tab.title
+            tab.homeViaBack = viaBack
+            tab.pendingUri = null
+            if (tab.loading) {
+                s.stop()
+                tab.loading = false
+                tab.progress = 0
+            }
+        } else {
+            discardSession(tab)
+        }
         tab.url = null
         tab.title = null
         updateStripLabel(tab)
+        syncSessionActivity()
         // 起始页立刻不透明地盖上，不做淡入：从透明开始淡入会露出下面一帧黑色
+        updateChrome()
+    }
+
+    /** 从起始页回到离开的网页（会话和历史都还在，不重新加载）。 */
+    private fun restoreFromHome(tab: Tab) {
+        if (!tab.atHome) return
+        tab.url = tab.homeFrom
+        tab.title = tab.homeTitle
+        tab.homeFrom = null
+        tab.homeTitle = null
+        tab.homeViaBack = false
+        updateStripLabel(tab)
+        syncSessionActivity()
         updateChrome()
     }
 
@@ -2768,6 +2821,10 @@ class BrowserActivity : Activity() {
         // 先更新界面：地址栏立刻显示目标网址，起始页 / 进度条状态先变
         if (old == null || hostOf(old) != hostOf(uri)) tab.title = null
         tab.url = uri
+        // 从起始页（下面还有活着的会话）打开新网址：接在原来的历史后面
+        tab.homeFrom = null
+        tab.homeTitle = null
+        tab.homeViaBack = false
         updateStripLabel(tab)
         if (tab === current) updateLocation(tab)
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
@@ -3129,7 +3186,7 @@ class BrowserActivity : Activity() {
     private fun updateTranslateBar() {
         if (!::translateBar.isInitialized) return
         val tab = current
-        if (tab == null || tab.id !in translateBarTabs) {
+        if (tab == null || tab.url == null || tab.id !in translateBarTabs) {
             if (translateBar.visibility != View.GONE) translateBar.visibility = View.GONE
             return
         }
