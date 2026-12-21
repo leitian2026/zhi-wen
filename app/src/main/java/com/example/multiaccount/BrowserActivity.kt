@@ -224,8 +224,6 @@ class BrowserActivity : Activity() {
     // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
     private lateinit var extensionController: WebExtensionController
     private var translationExtension: WebExtension? = null
-    private var translationExtensionReady = false
-    private var pendingTranslationTab: Tab? = null
     private val translationPorts = HashMap<String, WebExtension.Port>()
     /** 当前标签已展开直播下方实时聊天的标签 ID。 */
     private val youtubeChatExpandedTabs = HashSet<String>()
@@ -771,12 +769,6 @@ class BrowserActivity : Activity() {
     /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
     private fun selectTab(tab: Tab) {
         PasswordVault.activeAccountId = tab.envId
-        if (!translationExtensionReady) {
-            current = tab
-            pendingTranslationTab = tab
-            updateChrome()
-            return
-        }
         closeFind()
         val prev = current
         if (prev != null && prev !== tab) {
@@ -2909,11 +2901,8 @@ class BrowserActivity : Activity() {
         diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
         val choreographer = Choreographer.getInstance()
         choreographer.postFrameCallback {
-            diagLoadEvent(tab, "第一次帧回调执行")
-            choreographer.postFrameCallback {
-                diagLoadEvent(tab, "第二次帧回调执行，准备 startLoad")
-                startLoad(tab, uri)
-            }
+            diagLoadEvent(tab, "首帧回调执行，准备 startLoad")
+            startLoad(tab, uri)
         }
     }
 
@@ -3079,17 +3068,17 @@ class BrowserActivity : Activity() {
             GeckoResult.Consumer<WebExtension> { extension ->
                 if (isDestroyed) return@Consumer
                 translationExtension = extension
-                translationExtensionReady = true
-                val pending = pendingTranslationTab
-                pendingTranslationTab = null
-                if (pending != null && tabs.contains(pending)) selectTab(pending)
+                // 翻译扩展异步就绪，不阻塞首个标签显示；给已经创建的会话补挂消息通道。
+                for (tab in tabs) {
+                    val session = tab.session ?: continue
+                    session.webExtensionController.setMessageDelegate(
+                        extension, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP
+                    )
+                }
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (isDestroyed) return@Consumer
-                translationExtensionReady = true
-                val pending = pendingTranslationTab
-                pendingTranslationTab = null
-                if (pending != null && tabs.contains(pending)) selectTab(pending)
+                // 翻译扩展加载失败不影响网页打开，用户主动翻译时再提示不可用。
                 Toast.makeText(this, "翻译组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
             }
         )
@@ -5259,7 +5248,7 @@ class BrowserActivity : Activity() {
         const val EXTRA_NAME = "com.example.multiaccount.extra.ENV_NAME"
 
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
-        private const val MAX_BACKGROUND = 4
+        private const val MAX_BACKGROUND = 6
         private const val BLANK = "about:blank"
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
