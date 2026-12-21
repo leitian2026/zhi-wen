@@ -530,10 +530,15 @@ class BrowserActivity : Activity() {
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         diagOn = BrowserPrefs.diagnostics(this)
         updateDiagnosticStatus()
-        loadInstalledExtensions()
-        val requestedEnvId = intent.getStringExtra(EXTRA_ID)
-        // 别的应用点链接打开：只在全新启动时处理（进程被杀后系统恢复界面时 intent 还是旧的，不能再开一次）
-        if (savedInstanceState == null) pendingExternalUrl = externalUrlOf(intent)
+        loadInstalledExtensions {
+            initializeTabs(savedInstanceState == null, intent)
+        }
+    }
+
+    /** 等待旧版内置扩展停用后再创建首个网页会话，避免它们抢先注入启动页面。 */
+    private fun initializeTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
+        val requestedEnvId = launchIntent?.getStringExtra(EXTRA_ID)
+        if (isFreshLaunch) pendingExternalUrl = externalUrlOf(launchIntent)
         val first = restoreTabs()
         clearDeletedData()
         applyLayoutMode()
@@ -547,10 +552,11 @@ class BrowserActivity : Activity() {
             first != null -> selectTab(first)
             else -> {
                 updateChrome()
-                // 带着外部链接启动时不先弹“选择账号”，由 onStart 弹“用哪个账号打开”
                 if (pendingExternalUrl == null) newTab()
             }
         }
+        // 扩展列表回调可能晚于 Activity.onStart；这种情况下补处理冷启动外部链接。
+        if (isStarted && pendingExternalUrl != null) handleExternalUrl()
     }
 
     /** 别的应用要打开链接（本浏览器已在运行，singleTask 把新 intent 送到这里）。 */
@@ -3461,7 +3467,7 @@ class BrowserActivity : Activity() {
         }
     }
 
-    private fun loadInstalledExtensions() {
+    private fun loadInstalledExtensions(onComplete: (() -> Unit)? = null) {
         extensionController.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
                 if (isDestroyed) return@Consumer
@@ -3474,25 +3480,16 @@ class BrowserActivity : Activity() {
                 installedExtensions.clear()
                 extensionDefaults.clear()
                 extensionSessionActions.clear()
+                val builtInsToDisable = ArrayList<WebExtension>()
                 for (extension in extensions.orEmpty()) {
                     if (extension.id == TRANSLATION_EXTENSION_ID) {
                         translationExtension = extension
-                        if (!translationRequested && extension.metaData.enabled) {
-                            extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
-                                GeckoResult.Consumer<WebExtension> { translationExtension = it },
-                                GeckoResult.Consumer<Throwable?> { }
-                            )
-                        }
+                        if (!translationRequested && extension.metaData.enabled) builtInsToDisable.add(extension)
                         continue
                     }
                     if (extension.id == YOUTUBE_CHAT_EXTENSION_ID) {
                         youtubeChatExtension = extension
-                        if (!youtubeChatRequested && extension.metaData.enabled) {
-                            extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
-                                GeckoResult.Consumer<WebExtension> { youtubeChatExtension = it },
-                                GeckoResult.Consumer<Throwable?> { }
-                            )
-                        }
+                        if (!youtubeChatRequested && extension.metaData.enabled) builtInsToDisable.add(extension)
                         continue
                     }
                     if (!extension.metaData.enabled) continue
@@ -3503,8 +3500,35 @@ class BrowserActivity : Activity() {
                     for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(extension, extensionActionDelegate)
                 }
                 renderExtensionActions()
+                if (builtInsToDisable.isEmpty()) {
+                    onComplete?.invoke()
+                } else {
+                    var remaining = builtInsToDisable.size
+                    for (extension in builtInsToDisable) {
+                        extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
+                            GeckoResult.Consumer<WebExtension> { disabled ->
+                                if (extension.id == TRANSLATION_EXTENSION_ID) translationExtension = disabled
+                                else if (extension.id == YOUTUBE_CHAT_EXTENSION_ID) youtubeChatExtension = disabled
+                                remaining--
+                                if (remaining == 0 && !isDestroyed) onComplete?.invoke()
+                            },
+                            GeckoResult.Consumer<Throwable?> { error ->
+                                if (!isDestroyed) Toast.makeText(
+                                    this, "无法停用旧版网页组件：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG
+                                ).show()
+                                remaining--
+                                if (remaining == 0 && !isDestroyed) onComplete?.invoke()
+                            }
+                        )
+                    }
+                }
             },
-            GeckoResult.Consumer<Throwable?> { if (!isDestroyed) renderExtensionActions() }
+            GeckoResult.Consumer<Throwable?> { error ->
+                if (isDestroyed) return@Consumer
+                renderExtensionActions()
+                if (error != null) Toast.makeText(this, "读取扩展列表失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                onComplete?.invoke()
+            }
         )
     }
 
