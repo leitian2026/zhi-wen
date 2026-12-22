@@ -2764,7 +2764,6 @@ class BrowserActivity : Activity() {
         pageTimeWidth = (pageTimeText.paint.measureText("88.888秒") + 0.5f).toInt() + 1
         updateUrlPadding(false)
         val urlBox = FrameLayout(this)
-        urlInput.setPadding(dp(44), 0, dp(44), 0)
         urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
         trackingShieldButton = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
