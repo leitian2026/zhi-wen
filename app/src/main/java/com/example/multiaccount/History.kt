@@ -153,7 +153,9 @@ class History(context: Context) {
 
     fun remove(entry: Entry) {
         ensureLoaded()
-        if (list.remove(entry)) forget(entry)
+        synchronized(this) {
+            if (list.remove(entry)) forget(entry)
+        }
     }
 
     private fun markChanged(entry: Entry) {
@@ -171,12 +173,14 @@ class History(context: Context) {
 
     private fun removeWhere(match: (Entry) -> Boolean) {
         ensureLoaded()
-        val iterator = list.iterator()
-        while (iterator.hasNext()) {
-            val e = iterator.next()
-            if (match(e)) {
-                iterator.remove()
-                forget(e)
+        synchronized(this) {
+            val iterator = list.iterator()
+            while (iterator.hasNext()) {
+                val e = iterator.next()
+                if (match(e)) {
+                    iterator.remove()
+                    forget(e)
+                }
             }
         }
     }
@@ -190,44 +194,82 @@ class History(context: Context) {
     /** 同步合并后换成这份列表（调用方保证已按时间从新到旧排好、不超过 MAX）；只写有差别的记录。 */
     fun replaceAll(entries: List<Entry>) {
         ensureLoaded()
-        val old = HashMap(index)
-        list.clear()
-        list.addAll(entries)
-        reindex()
-        for ((key, e) in index) {
-            val before = old.remove(key)
-            if (before == null || before.title != e.title || before.time != e.time) markChanged(e)
+        synchronized(this) {
+            val old = HashMap(index)
+            list.clear()
+            list.addAll(entries)
+            reindex()
+            for ((key, e) in index) {
+                val before = old.remove(key)
+                if (before == null || before.title != e.title || before.time != e.time) markChanged(e)
+            }
+            for (e in old.values) forget(e)
         }
-        for (e in old.values) forget(e)
         saveIfDirty()
     }
 
+    /**
+     * 先在锁内取得不可变数据副本，再在锁外执行磁盘事务。
+     * 保存期间新到达的 record / 删除操作不会被旧快照的 clear() 误清掉。
+     */
     fun saveIfDirty() {
         val hasPendingRecords = synchronized(pendingRecordsLock) { pendingRecords.isNotEmpty() }
-        if (!hasPendingRecords && changed.isEmpty() && removed.isEmpty()) return
-        // 退出前确保加载期间排队的记录也被合并并写盘；网页完成回调本身不走这里。
-        ensureLoaded()
-        if (changed.isEmpty() && removed.isEmpty()) return
-        if (legacyMode) {
-            prefs.edit().putString(KEY, toJson(list)).apply()
-            changed.clear()
-            removed.clear()
-            return
-        }
-        try {
-            val db = database(app).writableDatabase
-            db.beginTransaction()
-            try {
-                for (e in removed.values) db.delete(TABLE, "env=? AND url=?", arrayOf(e.envId, e.url))
-                for (e in changed.values) write(db, e)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+        if (!hasPendingRecords) {
+            synchronized(this) {
+                if (changed.isEmpty() && removed.isEmpty()) return
             }
-            changed.clear()
-            removed.clear()
+        }
+        // 退出前确保加载期间排队的记录也被合并并写盘。
+        ensureLoaded()
+
+        val changedSnapshot: List<Entry>
+        val removedSnapshot: List<Entry>
+        val legacySnapshot: String?
+        synchronized(this) {
+            if (changed.isEmpty() && removed.isEmpty()) return
+            changedSnapshot = changed.values.map { Entry(it.envId, it.url, it.title, it.time) }
+            removedSnapshot = removed.values.map { Entry(it.envId, it.url, it.title, it.time) }
+            legacySnapshot = if (legacyMode) toJson(list.map {
+                Entry(it.envId, it.url, it.title, it.time)
+            }) else null
+        }
+
+        try {
+            if (legacySnapshot != null) {
+                prefs.edit().putString(KEY, legacySnapshot).apply()
+            } else {
+                val db = database(app).writableDatabase
+                db.beginTransaction()
+                try {
+                    for (e in removedSnapshot) {
+                        db.delete(TABLE, "env=? AND url=?", arrayOf(e.envId, e.url))
+                    }
+                    for (e in changedSnapshot) write(db, e)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+
+            // 只清除与本次成功写入完全一致的版本；并发期间更新过的记录继续保留待写。
+            synchronized(this) {
+                for (saved in changedSnapshot) {
+                    val key = keyOf(saved.envId, saved.url)
+                    val current = changed[key]
+                    if (current != null && current.title == saved.title && current.time == saved.time) {
+                        changed.remove(key)
+                    }
+                }
+                for (saved in removedSnapshot) {
+                    val key = keyOf(saved.envId, saved.url)
+                    val current = removed[key]
+                    if (current != null && current.title == saved.title && current.time == saved.time) {
+                        removed.remove(key)
+                    }
+                }
+            }
         } catch (e: Exception) {
-            // 写失败：改动保留在内存里，下次退到后台时再一起写
+            // 写失败：快照对应的改动仍留在集合中，下次退到后台时重试。
         }
     }
 
