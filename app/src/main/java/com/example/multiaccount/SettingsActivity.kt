@@ -91,7 +91,7 @@ class SettingsActivity : Activity() {
                 if (tabletLayout) Ui.dp(context, 18) else 0, Ui.dp(context, 12))
         }
         searchInput = EditText(this).apply {
-            singleLine = true
+            setSingleLine(true)
             textSize = 14f
             setTextColor(Color.rgb(35, 45, 58))
             setHintTextColor(Color.rgb(145, 153, 164))
