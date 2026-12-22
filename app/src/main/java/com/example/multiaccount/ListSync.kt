@@ -212,8 +212,11 @@ object ListSync {
             val previous = meta[key]
             // 兼容上一版把 opened 也放进 fingerprint 的格式；迁移时沿用原 mt，
             // 不把所有已有书签一次性标成“刚修改”。
-            val legacyFp = fp + "\u0001" + b.opened
-            val mt = if (previous != null && !previous.dead && previous.fp == legacyFp) previous.mt
+            val legacyPrefix = fp + "\u0001"
+            val hasLegacyOpenedField = previous != null && !previous.dead &&
+                previous.fp.startsWith(legacyPrefix) &&
+                previous.fp.substring(legacyPrefix.length).toLongOrNull() != null
+            val mt = if (hasLegacyOpenedField) previous!!.mt
                 else stamp(previous, fp, if (b.added > 0) b.added else 1L, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
