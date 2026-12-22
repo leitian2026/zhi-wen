@@ -138,6 +138,7 @@ class BrowserActivity : Activity() {
     private var lastDownX = -1f
     private var lastDownY = -1f
     private lateinit var startPage: View
+    private lateinit var startPageContent: LinearLayout
     private lateinit var pageCover: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
@@ -1344,8 +1345,10 @@ class BrowserActivity : Activity() {
         shortcuts.clear()
         shortcuts.addAll(shortcutStore.load())
         shortcutsLoaded = true
-        shortcutGrid.removeAllViews()
-        if (startPage.visibility == View.VISIBLE) ensureStartPageContent()
+        if (::shortcutGrid.isInitialized) {
+            shortcutGrid.removeAllViews()
+            if (startPage.visibility == View.VISIBLE) ensureStartPageContent()
+        }
 
         bookmarks.clear()
         bookmarkFolders.clear()
@@ -2534,6 +2537,7 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(dp(24), 0, dp(24), dp(56))
         }
+        startPageContent = page
         startTitle = TextView(this).apply {
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
@@ -2570,11 +2574,7 @@ class BrowserActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(32) })
 
-        // 快捷方式网格：所有账号共用一份名称 + 网址。点开时加载到当前标签，用的是当前标签自己的账号会话。
-        shortcutGrid = GridLayout(this).apply { columnCount = SHORTCUT_COLUMNS }
-        page.addView(shortcutGrid, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(32) })
+        // 快捷方式网格延迟到起始页首次显示时创建，普通网页启动不分配网格和卡片。
 
         // 快捷方式多、屏幕矮（横屏）时可以滚动；内容少时 fillViewport 让它仍然居中
         return ScrollView(this).apply {
@@ -2736,7 +2736,7 @@ class BrowserActivity : Activity() {
         topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
         bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
         setViewWidth(startSearch, if (wide) dp(520) else MATCH)
-        setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
+        if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
         if (wide) ensureStrip()
     }
 
@@ -2911,6 +2911,13 @@ class BrowserActivity : Activity() {
             shortcuts.clear()
             shortcuts.addAll(shortcutStore.load())
             shortcutsLoaded = true
+        }
+        if (!::shortcutGrid.isInitialized) {
+            shortcutGrid = GridLayout(this).apply { columnCount = SHORTCUT_COLUMNS }
+            startPageContent.addView(shortcutGrid, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(32) })
+            setViewWidth(shortcutGrid, if (tablet) dp(520) else MATCH)
         }
         if (shortcutGrid.childCount == 0) {
             shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
