@@ -488,6 +488,14 @@ class BrowserActivity : Activity() {
             geckoView.post { if (tabs.contains(tab)) closeTabFromStrip(tab) }
         }
 
+        override fun onCrash(session: GeckoSession) {
+            handleContentProcessDeath(tab, session, "crash")
+        }
+
+        override fun onKill(session: GeckoSession) {
+            handleContentProcessDeath(tab, session, "kill")
+        }
+
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
             diagLoadEvent(tab, "首次内容绘制 FCP")
@@ -689,7 +697,11 @@ class BrowserActivity : Activity() {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val data = try { bookmarkStore.load() } catch (_: Exception) { null }
             runOnUiThread {
-                if (isDestroyed || bookmarkDataLoaded || data == null) return@runOnUiThread
+                if (isDestroyed || bookmarkDataLoaded) return@runOnUiThread
+                if (data == null) {
+                    bookmarkPreloadStarted = false
+                    return@runOnUiThread
+                }
                 bookmarks.clear()
                 bookmarks.addAll(data.items)
                 bookmarkFolders.clear()
@@ -869,6 +881,7 @@ class BrowserActivity : Activity() {
             needExtensionRefresh = false
             requestInstalledExtensionsLoad()
         }
+        current?.takeIf { it.session == null && it.url != null }?.let { selectTab(it) }
         syncSessionActivity()
         trimBackground()
         if (pendingExternalUrl != null) handleExternalUrl()
@@ -894,8 +907,8 @@ class BrowserActivity : Activity() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // UI_HIDDEN 只是界面被遮住/切到后台，不代表系统正在回收内存。
-        if (level == TRIM_MEMORY_UI_HIDDEN) return
+        // UI_HIDDEN 和 BACKGROUND 都是应用进入后台的状态通知，不应因此中断后台标签。
+        if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) return
         if (level < TRIM_MEMORY_RUNNING_LOW) return
         for (tab in tabs) releaseTabThumb(tab)
         if (!BrowserPrefs.keepBackgroundMedia(this)) {
@@ -1035,6 +1048,10 @@ class BrowserActivity : Activity() {
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
             if (!keepBg && prev.url != null && (prev.loading || prev.pendingUri != null)) {
                 // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
+                // 旧快照可能仍指向上一次完成的页面，不能在切回时优先恢复它。
+                prev.sessionState = null
+                prev.sessionStateJson = null
+                prev.restoringSessionState = false
                 prev.pendingUri = null
                 prev.reloadOnSelect = true
                 // 这次导航尚未完成，直接关闭旧会话，避免 stop 回调与切回重载发生竞态。
@@ -1171,6 +1188,51 @@ class BrowserActivity : Activity() {
             .setNegativeButton("关闭", null)
             .show()
     }
+    /**
+     * 内容进程崩溃或被系统终止后，原 GeckoSession 已关闭且不可复用。
+     * 稳定页面保留最后一份快照；正在导航时丢弃旧快照并按目标网址重载。
+     */
+    private fun handleContentProcessDeath(tab: Tab, session: GeckoSession, reason: String) {
+        if (tab.session !== session) return
+        val wasLoading = tab.loading || tab.pendingUri != null
+        if (wasLoading) {
+            tab.sessionState = null
+            tab.sessionStateJson = null
+        }
+        tab.restoringSessionState = false
+        tab.pendingUri = null
+        tab.session = null
+        tab.awaitingOpen = false
+        tab.loading = false
+        tab.started = false
+        tab.progress = 0
+        tab.reloadOnSelect = tab.url != null
+
+        extensionSessionActions.remove(session)
+        translationInjector.cancel(tab.id)
+        youtubeChatInjector.cancel(tab.id)
+        translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        translationPendingCommands.remove(tab.id)
+        youtubeChatPending.remove(tab.id)
+        youtubeChatActivationWaiters.remove(tab.id)
+        youtubeChatInFlightTabs.remove(tab.id)
+        youtubeChatExpandedTabs.remove(tab.id)
+        resetTranslateState(tab.id)
+
+        if (geckoView.session === session) {
+            selectionBar.hide()
+            geckoView.releaseSession()
+        }
+        syncBackgroundTaskScheduler()
+        if (diagOn) diagEvent("Gecko 内容进程 $reason：标签 ${tab.id.take(8)}，${if (wasLoading) "丢弃旧快照并重载" else "保留最近快照"}")
+        if (tab === current) {
+            updateRefreshButton(tab)
+            hideProgress()
+            if (isStarted && tab.url != null) selectTab(tab) else updateChrome()
+        }
+    }
+
     /** 建一个会话并装好各种回调，但不打开。 */
     private fun newSession(tab: Tab): GeckoSession {
         val settings = GeckoSessionSettings.Builder()
@@ -1488,6 +1550,8 @@ class BrowserActivity : Activity() {
         } else {
             updateChrome()
         }
+        // 删除账号时同步写回剩余标签，已删除账号的会话快照不再留在磁盘。
+        tabStore.save(tabs, current)
     }
 
     /**
@@ -1518,15 +1582,23 @@ class BrowserActivity : Activity() {
         if (wanted.isEmpty()) return
         var reloadCurrent = false
         for (t in tabs) {
-            if (t.envId !in wanted || t.session == null) continue
-            if (t === current) reloadCurrent = true
-            discardSession(t)
+            if (t.envId !in wanted) continue
+            if (t === current && t.url != null) reloadCurrent = true
+            // 清网站数据也必须清掉磁盘和内存里的 Gecko 快照，避免恢复历史、表单内容。
+            t.sessionState = null
+            t.sessionStateJson = null
+            t.restoringSessionState = false
+            t.pendingUri = null
+            if (t.session != null || t.loading) discardSession(t)
+            t.reloadOnSelect = t.url != null
         }
         val storage = Gecko.runtime(this).storageController
         for (id in wanted) storage.clearDataForSessionContext(id)
         val names = wanted.mapNotNull { envs[it]?.name }.joinToString("、")
         Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
         if (reloadCurrent) current?.let { selectTab(it) }
+        // 快照清理立即持久化，避免应用意外退出后旧状态再次出现。
+        tabStore.save(tabs, current)
     }
 
     /** 新建标签：先选账号。没有账号时直接让用户起名新建。 */
@@ -3010,6 +3082,8 @@ class BrowserActivity : Activity() {
 
     /** 起始页首次显示时才读取快捷方式并解码图标；普通网页启动不创建这些卡片。 */
     private fun ensureStartPageContent() {
+        // 起始页可能一直停留而没有网页首绘；显示起始页本身也应触发书签预加载。
+        requestBookmarkPreloadAfterFirstPaint()
         if (!shortcutsLoaded) {
             shortcuts.clear()
             shortcuts.addAll(shortcutStore.load())
