@@ -519,6 +519,10 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             sessionOpened(tab, session)
             if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this@BrowserActivity)) {
+                // 后台标签发生了新导航，旧页面快照不再对应当前网址。
+                tab.sessionState = null
+                tab.sessionStateJson = null
+                tab.restoringSessionState = false
                 // 拦住由网页 / 扩展在后台触发的新导航；保存目标网址，切回时再加载。
                 if (url.isNotBlank() && url != BLANK) {
                     tab.url = url
@@ -530,13 +534,22 @@ class BrowserActivity : Activity() {
                 discardSession(tab)
                 return
             }
-            // 快照恢复触发的首次导航保留已恢复状态；之后的新导航清除旧快照。
-            if (!tab.restoringSessionState) {
+            // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”。
+            // 若这是恢复快照时产生的空白回调，不消费恢复标记。
+            if (url == BLANK) {
+                if (!tab.restoringSessionState) {
+                    tab.sessionState = null
+                    tab.sessionStateJson = null
+                }
+                return
+            }
+            // 快照恢复触发的首次真实导航保留状态；之后的新导航清除旧快照。
+            if (tab.restoringSessionState) {
+                tab.restoringSessionState = false
+            } else {
                 tab.sessionState = null
                 tab.sessionStateJson = null
             }
-            // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
-            if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
             // 任一标签正在导航时都暂停非必要后台任务；当前标签的网页请求始终由 Gecko 自己处理。
             backgroundTaskScheduler.setForegroundLoading(true)
