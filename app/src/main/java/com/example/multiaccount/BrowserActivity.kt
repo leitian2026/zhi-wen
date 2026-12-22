@@ -2236,34 +2236,47 @@ class BrowserActivity : Activity() {
         Ui.applyInsets(root)
 
         val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        browser.addView(buildTabStrip(), LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
-        browser.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-        buildUrlActionsBar() // 悬浮面板不加入纵向布局，避免挤压网页。
-        browser.addView(buildTranslateBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         progressBar = View(this).apply {
             visibility = View.GONE
             setBackgroundColor(PROGRESS_CONNECTING)
         }
 
-        // 中间：网页 / 起始页 / 没有标签时的提示
+        // 先只创建发出网页请求所必需的页面容器和 GeckoView。
         pageFrame = FrameLayout(this).apply { isFocusableInTouchMode = true }
         geckoView = GeckoView(this).apply {
-            // 导航开始到网页首批内容绘制之间，先显示空白页面底色，避免起始页遮挡或黑底闪烁。
             setBackgroundColor(Color.WHITE)
         }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 新页面首帧到达前遮住 GeckoView 可能残留的上一页面 Surface 帧。
         pageCover = View(this).apply {
             setBackgroundColor(Color.WHITE)
             visibility = View.GONE
             isClickable = true
         }
         pageFrame.addView(pageCover, FrameLayout.LayoutParams(MATCH, MATCH))
+        browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
+        selectionBar = SelectionBar(
+            this, pageFrame,
+            isShown = { s -> geckoView.session === s },
+            touchX = { lastDownX },
+            touchY = { lastDownY },
+            onSearch = { text -> current?.let { openTab(it.envId, BrowserPrefs.searchUrl(this, text)) } },
+            onShare = { text -> shareText(text) },
+            onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
+        )
+        startPreparedStartupTab()
+
+        // 网页请求已经发出，再创建不参与请求的工具栏、翻译栏和起始页。
+        browser.addView(buildTabStrip(), 0, LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
+        browser.addView(buildTopBar(), 1, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        buildUrlActionsBar()
+        browser.addView(buildTranslateBar(), 2, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         startPage = buildStartPage()
         pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 进度条盖在页面顶端，不占布局空间（显示 / 隐藏时页面不会跳动）
         pageFrame.addView(progressBar, FrameLayout.LayoutParams(MATCH, dp(1), Gravity.TOP))
         pageFrame.addView(
             buildFindBar(),
@@ -2275,24 +2288,9 @@ class BrowserActivity : Activity() {
         )
         menuAnchor = View(this)
         pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
-        // 选项条盖在网页上方，默认隐藏；只由 GeckoView 的选择回调显示 / 隐藏
-        selectionBar = SelectionBar(
-            this, pageFrame,
-            isShown = { s -> geckoView.session === s },
-            touchX = { lastDownX },
-            touchY = { lastDownY },
-            onSearch = { text -> current?.let { openTab(it.envId, BrowserPrefs.searchUrl(this, text)) } },
-            onShare = { text -> shareText(text) },
-            onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
-        )
-        browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        // 页面容器与必要委托已就绪，先让恢复中的网页开始请求；其余界面随后补齐。
-        startPreparedStartupTab()
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 下载提示覆盖在整个浏览器窗口上，位置在原来系统 Toast 出现的地方（底边距屏幕底部 DOWNLOAD_BAR_BOTTOM_DP），
-        // 不受网页区域和底部工具栏高度影响；具体边距在 showDownloadBar 里按系统栏高度换算。
         root.addView(
             buildDownloadBar(),
             FrameLayout.LayoutParams(
