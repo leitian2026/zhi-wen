@@ -207,6 +207,8 @@ class BrowserActivity : Activity() {
     private var iconPumpPosted = false
     /** 菜单里的“下载”页（见 DownloadsPage.kt）；网页文字选中后的选项条（见 SelectionBar.kt）。 */
     private lateinit var downloadsPage: DownloadsPage
+    /** 下载页和书签/历史面板不参与首屏；首次绘制后构建，用户提前打开时按需构建。 */
+    private var secondaryPagesBuilt = false
     private lateinit var selectionBar: SelectionBar
 
     // 平板布局（屏幕宽度 >= TABLET_DP）：顶部标签条 + 单行工具栏，不显示底栏
@@ -767,7 +769,7 @@ class BrowserActivity : Activity() {
                             bookmarkDataLoaded = true
                             updateStar()
                             if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
-                            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+                            if (::listPage.isInitialized && listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
                         }
                         done()
                     }
@@ -920,8 +922,8 @@ class BrowserActivity : Activity() {
         pendingExternalUrl = null
         // 盖在网页上的面板先收起来，免得新标签被挡住
         if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
-        if (listPage.visibility == View.VISIBLE) closeList()
-        downloadsPage.hide()
+        if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
+        hideDownloadsPage()
         hideSuggestions()
         val list = envs.values.toList()
         if (list.isEmpty()) {
@@ -967,7 +969,7 @@ class BrowserActivity : Activity() {
             bookmarkFolders.clear()
             bookmarkFolders.addAll(latestBookmarks.folders)
             bookmarkDataLoaded = true
-            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+            if (::listPage.isInitialized && listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
             reconcileEnvs()
         }
         if (needExtensionRefresh) {
@@ -1071,7 +1073,7 @@ class BrowserActivity : Activity() {
     override fun onDestroy() {
         translationWorkers.keys.toList().forEach { cancelTranslationRequests(it) }
         prompts.cancelPendingFile()
-        downloadsPage.hide()
+        hideDownloadsPage()
         accountPickerPopup?.dismiss()
         accountPickerPopup = null
         extensionPopup?.dismiss()
@@ -1113,11 +1115,11 @@ class BrowserActivity : Activity() {
             extensionPopup?.dismiss()
             return
         }
-        if (downloadsPage.isShowing) {
+        if (::downloadsPage.isInitialized && downloadsPage.isShowing) {
             downloadsPage.hide()
             return
         }
-        if (listPage.visibility == View.VISIBLE) {
+        if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) {
             listBackAction()
             return
         }
@@ -1633,9 +1635,9 @@ class BrowserActivity : Activity() {
         needEnvRefresh = false
         // 书签 / 历史被备份整份换掉了，“上次同步时的样子”作废：不清的话，备份里没有的条目会被当成用户删除而同步出去
         ListSync.State(this).clearMeta()
-        if (listPage.visibility == View.VISIBLE) closeList()
+        if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
         if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
-        downloadsPage.hide()
+        hideDownloadsPage()
         hideSuggestions()
         for (tab in tabs.toList()) {
             discardSession(tab)
@@ -2475,15 +2477,34 @@ class BrowserActivity : Activity() {
 
         switcher = buildSwitcher()
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
-        root.addView(buildListPage(), FrameLayout.LayoutParams(MATCH, MATCH))
+        // 书签/历史面板和下载页体积较大，留到首屏已经绘制后再创建。
+        // 用户若在此之前主动打开对应页面，showList / showDownloads 会按需立即创建。
+        root.post {
+            if (!isDestroyed) ensureSecondaryPages()
+        }
+        return root
+    }
+
+    private fun ensureSecondaryPages() {
+        if (secondaryPagesBuilt || isDestroyed) return
+        secondaryPagesBuilt = true
+        rootFrame.addView(buildListPage(), FrameLayout.LayoutParams(MATCH, MATCH))
         downloadsPage = DownloadsPage(
             this,
             anchor = { pageFrame },
             onBookmarks = { showList(LIST_BOOKMARKS) },
             onHistory = { showList(LIST_HISTORY) }
         )
-        root.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
-        return root
+        rootFrame.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
+    }
+
+    private fun showDownloads() {
+        ensureSecondaryPages()
+        downloadsPage.show()
+    }
+
+    private fun hideDownloadsPage() {
+        if (::downloadsPage.isInitialized) downloadsPage.hide()
     }
 
     // ───────────────────────── 开始下载提示条 ─────────────────────────
@@ -5077,7 +5098,7 @@ class BrowserActivity : Activity() {
             MENU_YOUTUBE_CHAT_INLINE -> current?.let { toggleYoutubeLiveChatBelow(it) }
             MENU_BOOKMARKS -> showList(LIST_BOOKMARKS)
             MENU_HISTORY -> showList(LIST_HISTORY)
-            MENU_DOWNLOADS -> downloadsPage.show()
+            MENU_DOWNLOADS -> showDownloads()
             MENU_RECENT_CLOSED -> showRecentlyClosed()
             MENU_PASSWORDS -> current?.envId?.let { envId ->
                 startActivity(Intent(this, PasswordsActivity::class.java).putExtra(PasswordsActivity.EXTRA_ACCOUNT_ID, envId))
@@ -5939,6 +5960,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun showList(mode: Int) {
+        ensureSecondaryPages()
         val tab = current
         if (mode == LIST_HISTORY && tab == null) {
             Toast.makeText(this, "先新建标签", Toast.LENGTH_SHORT).show()
