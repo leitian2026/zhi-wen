@@ -100,7 +100,10 @@ class TabStore(context: Context) {
         val root = JSONObject()
         root.put("tabs", arr)
         root.put("current", current?.id ?: "")
-        prefs.edit().putString(KEY, root.toString()).apply()
+        val json = root.toString()
+        // 和已存的完全一样就不写盘（读的是 SharedPreferences 内存里的值；备份恢复改了文件也不会读到旧值）
+        if (prefs.getString(KEY, null) == json) return
+        prefs.edit().putString(KEY, json).apply()
     }
 
     companion object {

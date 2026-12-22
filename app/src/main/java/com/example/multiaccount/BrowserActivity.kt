@@ -245,6 +245,8 @@ class BrowserActivity : Activity() {
     private lateinit var extensionActionBar: HorizontalScrollView
     private lateinit var extensionActionRow: LinearLayout
     private val installedExtensions = LinkedHashMap<String, WebExtension>()
+    /** installedExtensions 按名字排好序的结果；列表只在 loadInstalledExtensions 里变，那里清掉它。 */
+    private var sortedExtensionsCache: List<WebExtension>? = null
     private class ExtensionActions(var browser: WebExtension.Action? = null, var page: WebExtension.Action? = null)
     private val extensionDefaults = HashMap<String, ExtensionActions>()
     private val extensionSessionActions = HashMap<GeckoSession, HashMap<String, ExtensionActions>>()
@@ -376,11 +378,13 @@ class BrowserActivity : Activity() {
             // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
             // 已经有网址时别把网址和标题清掉，否则地址栏和标签文字会闪一下
             if (next == null && old != null) return
-            // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调
-            if (old == null || next == null || hostOf(old) != hostOf(next)) tab.title = null
+            val oldTitle = tab.title
+            // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
+            if (old == null || next == null || (old != next && hostOf(old) != hostOf(next))) tab.title = null
             tab.url = next
-            updateStripLabel(tab)
-            if (tab === current) updateLocation(tab)
+            // 标签文字只由标题和网址决定，两者都没变就不重算
+            if (old != next || oldTitle != tab.title) updateStripLabel(tab)
+            if (tab === current) updateLocation(tab, old != next)
         }
 
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
@@ -501,7 +505,7 @@ class BrowserActivity : Activity() {
                 return
             }
             refreshingTabs.remove(tab.id)
-            diagLoadEvent(tab, "Gecko onPageStop success=$success")
+            if (diagOn) diagLoadEvent(tab, "Gecko onPageStop success=$success")
             diagLoadStarted.remove(tab.id)
             diagProgressLogged.remove(tab.id)
             tab.loading = false
@@ -1692,7 +1696,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
-    private fun updateLocation(tab: Tab) {
+    private fun updateLocation(tab: Tab, urlChanged: Boolean = true) {
         val blank = tab.url == null
         // 有网址但新页面尚未首绘时，用纯白遮罩挡住 GeckoView 可能残留的旧 Surface 帧。
         // 首次内容绘制回调到达后由 markPainted 撤掉；不影响 Gecko 的网页缓存。
@@ -1705,7 +1709,8 @@ class BrowserActivity : Activity() {
             val text = tab.url ?: ""
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
-        updateStar()
+        // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
+        if (urlChanged) updateStar()
         updatePageTime(tab)
     }
 
@@ -1714,6 +1719,8 @@ class BrowserActivity : Activity() {
         val loading = tab?.loading == true
         updatePhoneRefreshButton(loading)
         if (!::refreshButton.isInitialized) return
+        if (refreshButton.tag == loading) return
+        refreshButton.tag = loading
         refreshButton.setImageDrawable(Icon(
             if (loading) Icon.Kind.CLOSE else Icon.Kind.REFRESH, ICON, dp(24)
         ))
@@ -2032,6 +2039,11 @@ class BrowserActivity : Activity() {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
+                    // 程序给地址框赋值（导航时）没有焦点：不用转字符串、不用算建议，只确保建议框收起
+                    if (!urlInput.hasFocus()) {
+                        hideSuggestions()
+                        return
+                    }
                     updateSuggestions()
                     val typed = s?.toString().orEmpty().trim()
                     val authority = typed.substringAfter("://", typed)
@@ -3594,6 +3606,7 @@ class BrowserActivity : Activity() {
                     for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(old, null)
                 }
                 installedExtensions.clear()
+                sortedExtensionsCache = null
                 extensionDefaults.clear()
                 extensionSessionActions.clear()
                 val builtInsToDisable = ArrayList<WebExtension>()
@@ -3675,7 +3688,9 @@ class BrowserActivity : Activity() {
         val session = current?.session
         val desired = LinkedHashMap<String, Triple<WebExtension, WebExtension.Action, Boolean>>()
         extensionMenuActions.clear()
-        for (extension in installedExtensions.values.sortedBy { it.metaData.name ?: it.id }) {
+        val sortedExtensions = sortedExtensionsCache
+            ?: installedExtensions.values.sortedBy { it.metaData.name ?: it.id }.also { sortedExtensionsCache = it }
+        for (extension in sortedExtensions) {
             val defaults = extensionDefaults[extension.id] ?: ExtensionActions()
             val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
             val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
