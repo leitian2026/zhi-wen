@@ -609,7 +609,7 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 内置扩展可能还启用着时，等它们停用后再创建首个网页会话，避免它们抢先注入启动页面。 */
+    /** 恢复标签并立即创建当前会话；扩展列表与内置扩展状态在后台回调中补齐。 */
     private fun initializeTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
         val requestedEnvId = launchIntent?.getStringExtra(EXTRA_ID)
         if (isFreshLaunch) pendingExternalUrl = externalUrlOf(launchIntent)
