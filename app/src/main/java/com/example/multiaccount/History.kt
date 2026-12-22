@@ -68,15 +68,9 @@ class History(context: Context) {
         }
     }
 
-    /**
-     * 启动后一次性在后台预热历史数据，避免首次成功加载网页时由 onPageStop 同步读 SQLite。
-     * 如果用户先打开历史页，ensureLoaded 会等待同一把锁，保证只加载一次且数据完整。
-     */
-    init {
-        Thread({
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            ensureLoaded()
-        }, "history-preload").start()
+    /** 由浏览器低优先级调度任务调用；不在构造 History 时抢占冷启动资源。 */
+    fun preload() {
+        ensureLoaded()
     }
 
     /** 旧格式 JSON → 记录（去掉重复、最多 MAX 条）；内容损坏返回 null。 */
