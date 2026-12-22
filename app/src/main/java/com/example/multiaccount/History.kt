@@ -45,7 +45,7 @@ class History(context: Context) {
     @Volatile
     private var loaded = false
 
-    /** 首次读取由创建时启动的低优先级预热线程执行；网页完成回调不等待这次读取。 */
+    /** 首次读取由 BrowserActivity 的空闲调度任务执行；网页完成回调不等待这次读取。 */
     private fun ensureLoaded() {
         synchronized(this) {
             if (loaded) return
