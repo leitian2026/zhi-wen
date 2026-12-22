@@ -526,7 +526,6 @@ class BrowserActivity : Activity() {
             tab.sessionState = sessionState
             tab.sessionStateJson = null
             tab.sessionStateDirty = true
-            tabStore.serializeSessionStateAsync(tab)
             tab.restoringSessionState = false
             // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
             tab.changed = true
@@ -4475,10 +4474,31 @@ class BrowserActivity : Activity() {
     }
 
     /** 当前标签停止后再启动延后的非必要工作；后台标签加载不阻塞前台。完全由 Gecko 回调驱动。 */
+    private var sessionStateSerializationQueued = false
+
+    private fun requestSessionStateSerialization() {
+        if (sessionStateSerializationQueued || isDestroyed) return
+        val tab = tabs.firstOrNull { it.sessionStateDirty && it.sessionState != null } ?: return
+        sessionStateSerializationQueued = true
+        backgroundTaskScheduler.enqueue(
+            "session-state-serialize:" + tab.id,
+            BackgroundTaskScheduler.Priority.MAINTENANCE
+        ) { done ->
+            tabStore.serializeSessionStateAsync(tab) {
+                runOnUiThread {
+                    sessionStateSerializationQueued = false
+                    done()
+                    requestSessionStateSerialization()
+                }
+            }
+        }
+    }
+
     private fun runDeferredBackgroundWorkIfIdle() {
         val loading = tabs.any { it.loading }
         backgroundTaskScheduler.setForegroundLoading(loading)
         if (loading) return
+        requestSessionStateSerialization()
         if (extensionsLoadPending) requestInstalledExtensionsLoad()
         if (startPage.visibility == View.VISIBLE && iconsWanted.isNotEmpty()) fetchWantedIcons()
         if (listMode != LIST_NONE && iconQueue.isNotEmpty()) pumpIcons()
