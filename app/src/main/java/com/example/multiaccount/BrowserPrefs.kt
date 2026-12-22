@@ -29,6 +29,10 @@ object BrowserPrefs {
     private const val KEY_TRACKING_CRYPTOMINING = "tracking_cryptomining"
     private const val KEY_TRACKING_COOKIE_PURGING = "tracking_cookie_purging"
     private const val KEY_TRACKING_THIRD_PARTY_COOKIES = "tracking_third_party_cookies"
+    private const val KEY_TRACKING_CONTENT = "tracking_content"
+    private const val KEY_TRACKING_EMAIL = "tracking_email"
+    private const val KEY_TRACKING_STRICT_SOCIAL = "tracking_strict_social"
+    private const val KEY_TRACKING_COOKIE_BEHAVIOR = "tracking_cookie_behavior"
 
     fun trackingEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_ENABLED, true)
@@ -91,6 +95,45 @@ object BrowserPrefs {
 
     fun setTrackingThirdPartyCookies(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_THIRD_PARTY_COOKIES, value).apply()
+    }
+
+    fun trackingContent(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_CONTENT, false)
+
+    fun setTrackingContent(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_CONTENT, value).apply()
+    }
+
+    fun trackingEmail(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_EMAIL, false)
+
+    fun setTrackingEmail(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_EMAIL, value).apply()
+    }
+
+    fun trackingStrictSocial(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_STRICT_SOCIAL, false)
+
+    fun setTrackingStrictSocial(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_STRICT_SOCIAL, value).apply()
+    }
+
+    /** GeckoView CookieBehavior 的策略名；旧版布尔开关会在首次读取时映射为兼容值。 */
+    fun trackingCookieBehavior(context: Context): String {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_TRACKING_COOKIE_BEHAVIOR, null)
+            ?: if (prefs.getBoolean(KEY_TRACKING_THIRD_PARTY_COOKIES, true)) "non_trackers" else "all"
+    }
+
+    fun setTrackingCookieBehavior(context: Context, value: String) {
+        val safeValue = when (value) {
+            "non_trackers", "partition", "first_party", "visited", "none", "all" -> value
+            else -> "non_trackers"
+        }
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putString(KEY_TRACKING_COOKIE_BEHAVIOR, safeValue)
+            .putBoolean(KEY_TRACKING_THIRD_PARTY_COOKIES, safeValue != "all")
+            .apply()
     }
 
     fun searchEngine(context: Context): String =

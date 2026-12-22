@@ -425,6 +425,9 @@ class BrowserActivity : Activity() {
             hasUserGesture: Boolean
         ) {
             if (tab.session !== session) return
+            tab.trackingPermission = perms.firstOrNull {
+                it.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING
+            }
             sessionOpened(tab, session)
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
@@ -5063,6 +5066,16 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
             val currentUrl = tab.url
+            if (tab.session != null && currentUrl?.startsWith("http") == true) {
+                cells.add(MenuCell(MENU_TRACKING_REPORT, "网站防护报告", Icon.Kind.FILE, INK))
+                val excluded = tab.trackingPermission?.value ==
+                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                cells.add(MenuCell(
+                    MENU_TRACKING_TOGGLE,
+                    if (excluded) "恢复此站防护" else "暂停此站防护",
+                    Icon.Kind.KEY, INK
+                ))
+            }
             if (!tab.desktop && currentUrl != null && youtubeLiveChatUrl(currentUrl) != null) {
                 cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
                 cells.add(
@@ -5144,6 +5157,74 @@ class BrowserActivity : Activity() {
         p.showAsDropDown(anchor, 0, 0, if (tablet) Gravity.END else Gravity.START)
     }
 
+    private fun toggleCurrentSiteTrackingProtection() {
+        val tab = current ?: return
+        val permission = tab.trackingPermission
+        if (tab.session == null || tab.url?.startsWith("http") != true ||
+            permission == null ||
+            permission.permission != GeckoSession.PermissionDelegate.PERMISSION_TRACKING
+        ) {
+            Toast.makeText(this, "当前页面暂时没有可管理的防护权限记录", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val wasExcluded = permission.value ==
+            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        Gecko.runtime(this).storageController.setPermission(
+            permission,
+            if (wasExcluded) {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+            } else {
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            }
+        )
+        Toast.makeText(
+            this,
+            if (wasExcluded) "已恢复此站跟踪防护，刷新页面后生效" else "已暂停此站跟踪防护，刷新页面后生效",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun showCurrentSiteTrackingReport() {
+        val tab = current ?: return
+        val session = tab.session
+        if (session == null || tab.url?.startsWith("http") != true) {
+            Toast.makeText(this, "当前没有可查看的网站页面", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Gecko.runtime(this).contentBlockingController.getLog(session).accept({ entries ->
+            runOnUiThread {
+                if (isFinishing || isDestroyed || current !== tab || tab.session !== session) return@runOnUiThread
+                val originCounts = entries.orEmpty().mapNotNull { entry ->
+                    val count = entry.blockingData.filter { it.blocked }.sumOf { it.count }
+                    if (count <= 0) null
+                    else (Uri.parse(entry.origin).host ?: entry.origin) to count
+                }
+                val grouped = originCounts.groupBy { it.first }
+                    .map { (origin, counts) -> origin to counts.sumOf { it.second } }
+                    .sortedByDescending { it.second }
+                val total = grouped.sumOf { it.second }
+                val body = if (total == 0) {
+                    "当前页面没有记录到被拦截的跟踪器或 Cookie 事件。"
+                } else {
+                    "当前页面记录到 $total 次防护拦截 / 处理事件：\n\n" +
+                        grouped.take(12).joinToString("\n") { "${it.first}：${it.second} 次" } +
+                        if (grouped.size > 12) "\n……还有 ${grouped.size - 12} 个来源" else ""
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("网站防护报告")
+                    .setMessage(body)
+                    .setPositiveButton("完成", null)
+                    .show()
+            }
+        }, { error ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, "读取防护报告失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
+    }
+
     private fun onBrowserMenuPick(id: Int, anchor: View) {
         when (id) {
             MENU_DESKTOP -> toggleDesktop()
@@ -5166,6 +5247,8 @@ class BrowserActivity : Activity() {
                 needExtensionRefresh = true
                 startActivity(Intent(this, ExtensionsActivity::class.java))
             }
+            MENU_TRACKING_REPORT -> showCurrentSiteTrackingReport()
+            MENU_TRACKING_TOGGLE -> toggleCurrentSiteTrackingProtection()
             MENU_DIAG -> exportDiagnosticLog()
             MENU_SETTINGS -> {
                 needEnvRefresh = true
@@ -6788,6 +6871,8 @@ class BrowserActivity : Activity() {
         private const val MENU_RECENT_CLOSED = 13
         private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
+        private const val MENU_TRACKING_REPORT = 16
+        private const val MENU_TRACKING_TOGGLE = 17
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"

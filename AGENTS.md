@@ -11,7 +11,7 @@
 - AGP 9.4.1 用于满足 GeckoView 162 要求的 Android API 37.2；Kotlin Gradle Plugin 2.5.0 用于读取 GeckoView 传递依赖中的 Kotlin 2.4.x metadata。
 - 依赖只有一个：`org.mozilla.geckoview:geckoview-omni:162.0.20261218144139`，版本号在 `app/build.gradle.kts` 的 `geckoVersion`。升级只改这一行；升级后 GeckoView 的 API 可能变，要对照官方 javadoc 逐个核对用到的方法签名。
 - 只打 arm64-v8a。
-- 工作流只能手动触发（Actions 页面 Run workflow），不会随 push 自动构建。
+- `.github/workflows/build.yml` 支持 `workflow_dispatch`，并在 push 到 `main` 时自动构建；修改后必须检查该提交对应的 Actions 实际结果。
 - release 已开启 R8（`isMinifyEnabled = true`），规则在 `app/proguard-rules.pro`。AGP 9 不允许用 `proguard-android.txt`，必须用 `proguard-android-optimize.txt`。构建报 R8 的 Missing classes 时，按日志建议的规则补进 `proguard-rules.pro`；混淆后才出现的运行时崩溃，需要用户贴 logcat。
 - 签名用仓库里固定的 `app/multiaccount.keystore`（个人侧载用，密码写在 `app/build.gradle.kts`），保证新 APK 能覆盖安装、不丢环境数据。不要换掉这个文件。
 
@@ -41,8 +41,9 @@
 - `ExtensionsActivity.kt`：Firefox WebExtension 管理页。仅在用户打开该页时读取扩展列表；XPI 导入、HTTPS 安装、权限确认、启用 / 禁用、手动更新和卸载均由用户操作触发。
 - `CloudSync.kt`：坚果云（WebDAV）同步，只用 MKCOL / PUT / GET 传一份加密备份（云端 `zhi-wen-browser/zhi-wen-backup.zwbackup`，每次上传覆盖）。网盘地址 / 账号 / 应用密码存在单独的 SharedPreferences `cloud_sync`（不在备份白名单里），应用密码用 Keystore AES-GCM（别名 `zhi_wen_cloud_sync_key`）加密。入口在 `BackupActivity`（上传备份到坚果云 / 从坚果云恢复 / 坚果云设置），全部由点击触发，网络请求在一次性后台线程里做，失败只提示、不自动重试，没有后台工作。上传时仍先让用户保存 `.zwkey`（每次上传都是新的随机密钥），再上传 `.zwbackup`；从云端恢复是下载到内存后走原来的“选择 .zwkey → 确认恢复”，确认框显示云端文件的最后修改时间。依赖 `okhttp:4.12.0`（和互传一致）。没法编译验证，要实机测上传 / 恢复。
 - `ListSync.kt`：书签 / 历史多设备同步（走 `CloudSync` 的坚果云 WebDAV，书签页和历史页标题栏的刷新图标触发，只在点击时联网，没有后台工作）。云端 `zhi-wen-browser/sync/` 里每台设备只写自己的 `bm-<设备>.zws`（书签和文件夹）、`hist-<设备>.zws`（历史），从不改别人的；内容是一批记录（key、修改时间 mt、是否已删除），gzip + AES-256-GCM，密钥由坚果云应用密码加固定盐 PBKDF2 得到。合并规则只有一条：同一 key 谁的 mt 大听谁的，一样大时已删除优先，再一样大保留本机。删除靠“上次同步时的样子”（`sync_state` 里的 meta，不进备份）：同步时拿现在的列表和 meta 对比，少了的记为已删除保留 30 天。key：书签 = 网址，文件夹 = 名称，历史 = 账号名称 + 网址（各设备账号 id 是随机的，所以历史按账号名称对应，本机没有的账号跳过）。书签同步还包含当前书签排序方式（手动 / 添加时间 / 上次打开时间 / 名称及方向）、每条书签和文件夹的手动位置 `ot`、上次打开时间 `opened`；这些字段发生变化时刷新记录修改时间并按同一 key 的修改时间解决冲突，合并后应用云端位置和排序设置。切换自动排序不会清除手动位置，切回手动排序仍可恢复。流程：主线程算本机记录 → 后台线程列目录、下载别的设备的文件、合并、变了才上传 → 主线程应用结果并刷新列表。没法编译验证，要实机测。
-- `BrowserPrefs.kt`：持久化搜索引擎、新标签起始页、书签 / 历史排序偏好；书签排序额外保存选择变更时间，供多设备同步冲突判断。
-- `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）；同时注册唯一的 `Autocomplete.StorageDelegate`，负责登录信息读取 / 保存，并启用单条候选自动填充。
+- `BrowserPrefs.kt`：持久化搜索引擎、新标签起始页、书签 / 历史排序偏好和跟踪防护策略；书签排序额外保存选择变更时间，供多设备同步冲突判断。
+- `Gecko.kt`：`GeckoRuntime` 进程内单例，懒创建（每个进程只能创建一次）；同时注册唯一的 `Autocomplete.StorageDelegate`，负责登录信息读取 / 保存，并启用单条候选自动填充。跟踪防护通过 GeckoView `ContentBlocking.Settings` 配置 ETP category / level、反跟踪类别、CookieBehavior 和 Cookie purging；设置页打开时不创建 Runtime，只有用户主动应用设置或管理网站例外时才访问内核。
+- 跟踪防护网站例外保存在 GeckoView `StorageController` 权限中，按 `ContentPermission.contextId`（浏览器账号环境）隔离；当前网站的例外开关只使用该标签 `NavigationDelegate.onLocationChange` 返回的 `PERMISSION_TRACKING` 权限对象。当前网站防护报告只在用户点击菜单时调用 `ContentBlockingController.getLog(session)`，不在网页加载时采集或轮询。
 - `Passwords.kt`：`PasswordVault` / `SavedLogin`。密码库用 SQLite 保存，按 `account_id` 隔离；密码使用 Android Keystore AES-GCM 加密，GeckoView 登录表单自动保存 / 填充通过 Autocomplete API 接入。运行时读取只返回当前活动标签所属账号的凭据；保存确认时把来源标签的账号 ID 绑定到该条记录，StorageDelegate 只接受这次确认绑定，不得回退到当前活动账号，避免标签切换时错存。保存 / 更新提示由 GeckoSession.PromptDelegate.onLoginSave 处理；取消会 dismiss，不写入密码库。 网站凭据按规范化后的精确主机名匹配（忽略大小写和末尾点，可接受带 scheme / 端口的 domain 输入），不向相邻子域名共享密码；同一网站多组凭据全部交给 GeckoView，由 onLoginSelect 展示用户名、网站和 HTTP realm 供用户选择，选中后成对填充用户名与密码。浏览器进入前台时恢复当前账号范围，离开前台时立即清空活动账号，避免后台延迟回调继续访问密码库。
 - `PasswordsActivity.kt`：当前账号的密码管理页，支持按网站地址 / 用户名搜索，并可查看、复制用户名或密码、添加、编辑和删除登录信息；每条记录直接显示常用操作；由浏览器菜单“密码管理”打开。
 - `Ui.kt`：边到边适配、dp 换算、系统栏图标深浅色、账号颜色淡色 / 圆点、起名对话框。

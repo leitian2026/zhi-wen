@@ -8,6 +8,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -39,6 +40,8 @@ class Tab(val id: String, val envId: String, url: String?) {
             return hostValue
         }
     var session: GeckoSession? = null
+    /** 当前页面的跟踪防护权限对象，携带账号 contextId；仅用于用户主动管理本站例外。 */
+    var trackingPermission: ContentPermission? = null
     /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换。 */
     /** 只有快照本身变化时才重新序列化；普通标签字段变化不触碰大快照。 */
     @Volatile

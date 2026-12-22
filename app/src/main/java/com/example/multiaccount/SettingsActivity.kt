@@ -434,6 +434,24 @@ class SettingsActivity : Activity() {
                 Gecko.applyTrackingProtection(this)
                 refreshTrackingSettings()
             },
+            switchRow("严格社交跟踪拦截", "启用后不仅限制社交跟踪 Cookie，也会拦截社交跟踪内容。", BrowserPrefs.trackingStrictSocial(this)) { on ->
+                BrowserPrefs.setTrackingStrictSocial(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("跟踪内容", "拦截已知的跟踪内容资源；可能影响部分网站功能。", BrowserPrefs.trackingContent(this)) { on ->
+                BrowserPrefs.setTrackingContent(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("邮件跟踪器", "拦截已知邮件打开跟踪资源。", BrowserPrefs.trackingEmail(this)) { on ->
+                BrowserPrefs.setTrackingEmail(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
             switchRow("指纹识别防护", "阻止已知用于设备指纹识别的跟踪器。", BrowserPrefs.trackingFingerprinting(this)) { on ->
                 BrowserPrefs.setTrackingFingerprinting(this, on)
                 BrowserPrefs.setTrackingPreset(this, "custom")
@@ -452,13 +470,100 @@ class SettingsActivity : Activity() {
                 Gecko.applyTrackingProtection(this)
                 refreshTrackingSettings()
             },
-            switchRow("限制第三方 Cookie", "只接受非跟踪器 Cookie；关闭后接受所有 Cookie。", BrowserPrefs.trackingThirdPartyCookies(this)) { on ->
-                BrowserPrefs.setTrackingThirdPartyCookies(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
+            settingRow("Cookie 策略", "自定义 Cookie 接受、限制与隔离方式。", itemText(trackingCookieBehaviorLabel(), 13f, Color.rgb(35, 105, 190))) {
+                chooseTrackingCookieBehavior()
+            },
+            settingRow("网站例外名单", "按账号环境隔离例外；移除例外后刷新网站恢复防护。", itemText("管理", 13f, Color.rgb(35, 105, 190))) {
+                showTrackingExceptions()
             }
         ))
+    }
+
+    private fun trackingCookieBehaviorLabel(): String =
+        when (BrowserPrefs.trackingCookieBehavior(this)) {
+            "partition" -> "动态第一方隔离（dFPI）"
+            "first_party" -> "仅第一方 Cookie"
+            "visited" -> "仅允许已访问网站"
+            "none" -> "拒绝全部 Cookie"
+            "all" -> "接受全部 Cookie"
+            else -> "仅允许非跟踪器 Cookie"
+        }
+
+    private fun chooseTrackingCookieBehavior() {
+        val values = arrayOf("non_trackers", "partition", "first_party", "visited", "all", "none")
+        val labels = arrayOf(
+            "仅允许非跟踪器 Cookie",
+            "动态第一方隔离（dFPI）",
+            "仅第一方 Cookie",
+            "仅允许已访问网站",
+            "接受全部 Cookie",
+            "拒绝全部 Cookie"
+        )
+        val selected = values.indexOf(BrowserPrefs.trackingCookieBehavior(this)).coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle("Cookie 策略")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setTrackingCookieBehavior(this, values[which])
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                dialog.dismiss()
+                refreshTrackingSettings()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showTrackingExceptions() {
+        val runtime = Gecko.runtime(applicationContext)
+        runtime.storageController.getAllPermissions().accept({ permissions ->
+            val exceptions = permissions.orEmpty().filter {
+                it.permission == org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING &&
+                    it.value == org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (exceptions.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("网站例外名单")
+                        .setMessage("目前没有暂停跟踪防护的网站。")
+                        .setPositiveButton("完成", null)
+                        .show()
+                    return@runOnUiThread
+                }
+                val names = store.load().associate { it.id to it.name }
+                val labels = exceptions.map { permission ->
+                    val account = permission.contextId?.let { names[it] } ?: "默认环境"
+                    val host = Uri.parse(permission.uri).host ?: permission.uri
+                    "$account · $host"
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("网站例外名单")
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        val permission = exceptions[which]
+                        val host = Uri.parse(permission.uri).host ?: permission.uri
+                        AlertDialog.Builder(this)
+                            .setTitle("恢复网站防护")
+                            .setMessage("移除“$host”的跟踪防护例外？")
+                            .setPositiveButton("恢复防护") { _, _ ->
+                                runtime.storageController.setPermission(
+                                    permission,
+                                    org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                )
+                                Toast.makeText(this, "已恢复该网站防护；刷新页面后生效", Toast.LENGTH_LONG).show()
+                                showTrackingExceptions()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                    .setNegativeButton("关闭", null)
+                    .show()
+            }
+        }, { error ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, "读取网站例外失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
     }
 
     private fun chooseTrackingPreset() {

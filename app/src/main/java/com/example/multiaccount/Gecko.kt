@@ -45,9 +45,9 @@ object Gecko {
     }
 
     private fun applyTrackingProtection(target: GeckoRuntime, context: Context) {
-        val enabled = BrowserPrefs.trackingEnabled(context)
         val settings = target.settings.contentBlocking
-        if (!enabled) {
+        if (!BrowserPrefs.trackingEnabled(context)) {
+            settings.setEnhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
             settings.setAntiTracking(ContentBlocking.AntiTracking.NONE)
             settings.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
             settings.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
@@ -57,32 +57,65 @@ object Gecko {
             return
         }
 
-        var categories = 0
-        if (BrowserPrefs.trackingAds(context)) categories = categories or ContentBlocking.AntiTracking.AD
-        if (BrowserPrefs.trackingAnalytics(context)) categories = categories or ContentBlocking.AntiTracking.ANALYTIC
-        if (BrowserPrefs.trackingSocial(context)) {
-            categories = categories or ContentBlocking.AntiTracking.SOCIAL or ContentBlocking.AntiTracking.STP
+        val preset = BrowserPrefs.trackingPreset(context)
+        val categories = when (preset) {
+            "standard" -> ContentBlocking.AntiTracking.DEFAULT or ContentBlocking.AntiTracking.STP
+            "strict" -> ContentBlocking.AntiTracking.STRICT or ContentBlocking.AntiTracking.STP
+            else -> {
+                var custom = 0
+                if (BrowserPrefs.trackingAds(context)) custom = custom or ContentBlocking.AntiTracking.AD
+                if (BrowserPrefs.trackingAnalytics(context)) custom = custom or ContentBlocking.AntiTracking.ANALYTIC
+                if (BrowserPrefs.trackingSocial(context)) {
+                    custom = custom or ContentBlocking.AntiTracking.SOCIAL or ContentBlocking.AntiTracking.STP
+                }
+                if (BrowserPrefs.trackingContent(context)) custom = custom or ContentBlocking.AntiTracking.CONTENT
+                if (BrowserPrefs.trackingFingerprinting(context)) custom = custom or ContentBlocking.AntiTracking.FINGERPRINTING
+                if (BrowserPrefs.trackingCryptomining(context)) custom = custom or ContentBlocking.AntiTracking.CRYPTOMINING
+                if (BrowserPrefs.trackingEmail(context)) custom = custom or ContentBlocking.AntiTracking.EMAIL
+                custom
+            }
         }
-        if (BrowserPrefs.trackingFingerprinting(context)) categories = categories or ContentBlocking.AntiTracking.FINGERPRINTING
-        if (BrowserPrefs.trackingCryptomining(context)) categories = categories or ContentBlocking.AntiTracking.CRYPTOMINING
 
+        val category = when (preset) {
+            "standard" -> ContentBlocking.EtpCategory.STANDARD
+            "strict" -> ContentBlocking.EtpCategory.STRICT
+            else -> ContentBlocking.EtpCategory.CUSTOM
+        }
+        val level = when (preset) {
+            "standard" -> ContentBlocking.EtpLevel.DEFAULT
+            "strict" -> ContentBlocking.EtpLevel.STRICT
+            else -> when {
+                categories == ContentBlocking.AntiTracking.NONE -> ContentBlocking.EtpLevel.NONE
+                BrowserPrefs.trackingContent(context) -> ContentBlocking.EtpLevel.STRICT
+                else -> ContentBlocking.EtpLevel.DEFAULT
+            }
+        }
+        val cookieBehavior = when (BrowserPrefs.trackingCookieBehavior(context)) {
+            "partition" -> ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+            "first_party" -> ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY
+            "visited" -> ContentBlocking.CookieBehavior.ACCEPT_VISITED
+            "none" -> ContentBlocking.CookieBehavior.ACCEPT_NONE
+            "all" -> ContentBlocking.CookieBehavior.ACCEPT_ALL
+            else -> ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+        }
+
+        settings.setEnhancedTrackingProtectionCategory(category)
         settings.setAntiTracking(categories)
-        settings.setEnhancedTrackingProtectionLevel(
-            if (BrowserPrefs.trackingPreset(context) == "strict") {
-                ContentBlocking.EtpLevel.STRICT
-            } else {
-                ContentBlocking.EtpLevel.DEFAULT
+        settings.setEnhancedTrackingProtectionLevel(level)
+        settings.setCookieBehavior(cookieBehavior)
+        // 当前应用没有独立隐私浏览会话入口；若 GeckoView 私密会话被引入，先沿用同一策略。
+        settings.setCookieBehaviorPrivateMode(cookieBehavior)
+        settings.setStrictSocialTrackingProtection(
+            when (preset) {
+                "strict" -> true
+                "standard" -> false
+                else -> BrowserPrefs.trackingStrictSocial(context) && BrowserPrefs.trackingSocial(context)
             }
         )
-        val cookieBehavior = if (BrowserPrefs.trackingThirdPartyCookies(context)) {
-            ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
-        } else {
-            ContentBlocking.CookieBehavior.ACCEPT_ALL
-        }
-        settings.setCookieBehavior(cookieBehavior)
-        settings.setCookieBehaviorPrivateMode(cookieBehavior)
-        settings.setStrictSocialTrackingProtection(false)
-        settings.setCookiePurging(BrowserPrefs.trackingCookiePurging(context))
+        val cookiePurgingSupported =
+            cookieBehavior == ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS ||
+                cookieBehavior == ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+        settings.setCookiePurging(BrowserPrefs.trackingCookiePurging(context) && cookiePurgingSupported)
     }
 
     /**
