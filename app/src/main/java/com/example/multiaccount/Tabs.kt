@@ -277,7 +277,10 @@ class TabStore(context: Context) {
                     stateDirty = tab.sessionStateDirty,
                     state = tab.sessionState,
                     stateVersion = tab.sessionStateVersion,
-                    cachedStateJson = tab.sessionStateJson
+                    // 最终退后台保存不能依赖进程继续存活；若异步快照尚未完成，主线程只为这个脏快照做一次可靠兜底。
+                    cachedStateJson = tab.sessionStateJson ?: if (tab.sessionStateDirty) {
+                        tab.sessionState?.let { runCatching { it.toString() }.getOrNull() }
+                    } else null
                 )
             }
         }
