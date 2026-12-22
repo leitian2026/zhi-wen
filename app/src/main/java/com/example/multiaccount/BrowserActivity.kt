@@ -827,6 +827,8 @@ class BrowserActivity : Activity() {
                 if (tab !== current && tab.session != null) discardSession(tab)
             }
         }
+        // 系统确实报告内存压力时，先把最近的会话快照落盘，避免进程随后被杀而丢失恢复点。
+        tabStore.save(tabs, current)
     }
 
     private fun releaseTabThumb(tab: Tab) {
