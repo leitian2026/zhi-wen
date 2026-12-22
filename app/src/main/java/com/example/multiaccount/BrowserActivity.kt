@@ -994,6 +994,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        prompts.cancelPendingFile()
         downloadsPage.hide()
         accountPickerPopup?.dismiss()
         accountPickerPopup = null
