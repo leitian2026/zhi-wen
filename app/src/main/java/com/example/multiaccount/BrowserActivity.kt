@@ -3430,7 +3430,7 @@ class BrowserActivity : Activity() {
         )
     }
 
-    private fun finishYoutubeChatActivation(success: Boolean) {
+    private fun finishYoutubeChatActivation(success: Boolean, disableIfIdle: Boolean = true) {
         youtubeChatEnsuring = false
         val waiters = youtubeChatActivationWaiters.values.toList()
         youtubeChatActivationWaiters.clear()
@@ -3439,8 +3439,10 @@ class BrowserActivity : Activity() {
                 if (success) waiter.onReady() else waiter.onFailure?.invoke()
             }
             if (youtubeChatActivationWaiters.isNotEmpty()) startYoutubeChatActivation()
-            else if (success && youtubeChatPending.isEmpty() && youtubeChatInFlightTabs.isEmpty() &&
-                youtubeChatExpandedTabs.isEmpty()) maybeDisableYoutubeChatExtension()
+            else if (disableIfIdle && success && youtubeChatPending.isEmpty() &&
+                youtubeChatInFlightTabs.isEmpty() && youtubeChatExpandedTabs.isEmpty()) {
+                maybeDisableYoutubeChatExtension()
+            }
         }
     }
 
@@ -3484,7 +3486,7 @@ class BrowserActivity : Activity() {
             },
             GeckoResult.Consumer<Throwable?> {
                 youtubeChatDisabling = false
-                if (extension.metaData.enabled) finishYoutubeChatActivation(true)
+                if (extension.metaData.enabled) finishYoutubeChatActivation(true, disableIfIdle = false)
                 else startYoutubeChatActivation()
             }
         )
@@ -3602,7 +3604,10 @@ class BrowserActivity : Activity() {
     private fun youtubeChatMessageDelegate(tab: Tab): WebExtension.MessageDelegate =
         object : WebExtension.MessageDelegate {
             override fun onConnect(port: WebExtension.Port) {
-                youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+                youtubeChatPorts.remove(tab.id)?.let {
+                    youtubeChatInFlightTabs.remove(tab.id)
+                    try { it.disconnect() } catch (_: Exception) { }
+                }
                 youtubeChatPorts[tab.id] = port
                 if (diagOn) diagEvent("直播聊天：页面连接建立 标签=${tab.id.take(8)} 有挂起命令=${youtubeChatPending.containsKey(tab.id)}")
                 port.setDelegate(object : WebExtension.PortDelegate {
