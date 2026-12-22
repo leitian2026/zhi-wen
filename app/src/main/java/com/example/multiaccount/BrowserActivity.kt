@@ -1532,9 +1532,9 @@ class BrowserActivity : Activity() {
         val keepBackground = BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
             val session = tab.session ?: continue
-            if (tab !== current) holdActive(session, isStarted && keepBackground)
-            // 退后台时默认所有网页 inactive；开启后台媒体时才允许后台会话继续活动。
-            session.setActive(isStarted && (tab === current || keepBackground))
+            if (tab !== current) holdActive(session, keepBackground)
+            // 默认退后台后停用全部网页；开启后台媒体时保留媒体会话的活动状态。
+            session.setActive((isStarted && tab === current) || keepBackground)
         }
     }
 
