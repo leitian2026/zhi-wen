@@ -1633,54 +1633,74 @@ class BrowserActivity : Activity() {
      * 必须在这些账号的会话都关闭之后清（官方文档要求）。
      */
     private fun clearDeletedData() {
-        val ids = envStore.takePendingClear()
+        val ids = envStore.pendingClear()
         if (ids.isNotEmpty()) {
+            val completed = ArrayList<String>()
             val storage = Gecko.runtime(this).storageController
             for (id in ids) {
-                storage.clearDataForSessionContext(id)
-                PasswordVault.removeAccount(this, id)
+                try {
+                    storage.clearDataForSessionContext(id)
+                    PasswordVault.removeAccount(this, id)
+                    history.removeEnvs(listOf(id))
+                    closedTabStore.removeEnvs(listOf(id))
+                    completed.add(id)
+                } catch (_: Exception) {
+                    // 保留失败账号的请求，下次启动继续清理；不影响其他账号。
+                }
             }
-            history.removeEnvs(ids)
-            closedTabStore.removeEnvs(ids)
+            envStore.completePendingClear(completed)
         }
         wipePendingData()
     }
 
     /**
      * 只清网站数据、账号和标签保留：先关掉这些账号所有标签的会话（标签和网址保留），再清数据；
-     * 当前标签属于它的话，清完后重新加载。历史记录不动。只在用户确认后做一次。
+     * 当前标签属于它的话，清完后重新加载。历史 / 最近关闭记录按用户勾选项处理。
+     * 只有某个账号的清理步骤全部完成后才确认该请求，异常时留待下次启动重试。
      */
     private fun wipePendingData() {
-        val pending = envStore.takePendingWipe()
+        val pending = envStore.pendingWipes()
         if (pending.isEmpty()) return
-        val wanted = pending.map { it.id }.filter { envs.containsKey(it) }
-        if (wanted.isEmpty()) return
         var reloadCurrent = false
-        for (t in tabs) {
-            if (t.envId !in wanted) continue
-            if (t === current && t.url != null) reloadCurrent = true
-            // 清网站数据也必须清掉磁盘和内存里的 Gecko 快照，避免恢复历史、表单内容。
-            t.sessionState = null
-            t.sessionStateJson = null
-            t.sessionStateDirty = true
-            t.restoringSessionState = false
-            t.changed = true
-            t.pendingUri = null
-            if (t.session != null || t.loading) discardSession(t)
-            t.reloadOnSelect = t.url != null
-        }
+        var tabsChanged = false
+        val completed = ArrayList<String>()
         val storage = Gecko.runtime(this).storageController
-        for (id in wanted) storage.clearDataForSessionContext(id)
-        val wantedSet = wanted.toHashSet()
-        val historyIds = pending.filter { it.id in wantedSet && it.clearHistory }.map { it.id }
-        val closedIds = pending.filter { it.id in wantedSet && it.clearRecentlyClosed }.map { it.id }
-        if (historyIds.isNotEmpty()) history.removeEnvs(historyIds)
-        if (closedIds.isNotEmpty()) closedTabStore.removeEnvs(closedIds)
-        val names = wanted.mapNotNull { envs[it]?.name }.joinToString("、")
-        Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
+        for (request in pending) {
+            val id = request.id
+            if (!envs.containsKey(id)) {
+                // 账号已删除；删除账号的清理流程负责网站数据和关联记录。
+                completed.add(id)
+                continue
+            }
+            try {
+                for (t in tabs) {
+                    if (t.envId != id) continue
+                    if (t === current && t.url != null) reloadCurrent = true
+                    // 清网站数据也必须清掉磁盘和内存里的 Gecko 快照，避免恢复历史、表单内容。
+                    t.sessionState = null
+                    t.sessionStateJson = null
+                    t.sessionStateDirty = true
+                    t.restoringSessionState = false
+                    t.changed = true
+                    t.pendingUri = null
+                    if (t.session != null || t.loading) discardSession(t)
+                    t.reloadOnSelect = t.url != null
+                    tabsChanged = true
+                }
+                storage.clearDataForSessionContext(id)
+                if (request.clearHistory) history.removeEnvs(listOf(id))
+                if (request.clearRecentlyClosed) closedTabStore.removeEnvs(listOf(id))
+                completed.add(id)
+            } catch (_: Exception) {
+                // 失败账号保留请求；其他账号仍可独立完成。
+            }
+        }
+        envStore.completePendingWipes(completed)
+        val names = completed.mapNotNull { envs[it]?.name }.joinToString("、")
+        if (names.isNotEmpty()) Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
         if (reloadCurrent) current?.let { selectTab(it) }
         // 快照清理立即持久化，避免应用意外退出后旧状态再次出现。
-        tabStore.save(tabs, current)
+        if (tabsChanged) tabStore.save(tabs, current)
     }
 
     /** 新建标签：先选账号。没有账号时直接让用户起名新建。 */

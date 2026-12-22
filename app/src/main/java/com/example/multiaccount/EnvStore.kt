@@ -87,13 +87,18 @@ class EnvStore(context: Context) {
         prefs.edit().putStringSet(KEY_PENDING, pending).apply()
     }
 
-    /** 取出所有“已删除但数据还没清”的账号 id，并清空记录。 */
-    fun takePendingClear(): List<String> {
-        val set = prefs.getStringSet(KEY_PENDING, null) ?: return emptyList()
-        if (set.isEmpty()) return emptyList()
-        val ids = ArrayList<String>(set)
-        prefs.edit().remove(KEY_PENDING).apply()
-        return ids
+    /** 读取待清理账号，但先不删除记录；调用方完成清理后再确认，避免中途异常丢失请求。 */
+    fun pendingClear(): List<String> =
+        (prefs.getStringSet(KEY_PENDING, null) ?: emptySet()).toList()
+
+    /** 只确认已完成的账号，其他账号继续保留待清理状态。 */
+    fun completePendingClear(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val pending = HashSet<String>(prefs.getStringSet(KEY_PENDING, null) ?: emptySet())
+        if (pending.removeAll(ids.toSet())) {
+            if (pending.isEmpty()) prefs.edit().remove(KEY_PENDING).apply()
+            else prefs.edit().putStringSet(KEY_PENDING, pending).apply()
+        }
     }
 
     /**
@@ -114,19 +119,28 @@ class EnvStore(context: Context) {
             .apply()
     }
 
-    /** 取出网站数据清理请求及可选范围，并清空待处理记录。 */
-    fun takePendingWipe(): List<PendingAccountWipe> {
+    /** 读取网站数据清理请求但暂不确认；成功处理后再逐项移除，异常时保留以便下次启动重试。 */
+    fun pendingWipes(): List<PendingAccountWipe> {
         val ids = prefs.getStringSet(KEY_WIPE, null) ?: emptySet()
-        if (ids.isEmpty()) return emptyList()
         val history = prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet()
         val closed = prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet()
-        val result = ids.map { PendingAccountWipe(it, it in history, it in closed) }
-        prefs.edit()
-            .remove(KEY_WIPE)
-            .remove(KEY_WIPE_HISTORY)
-            .remove(KEY_WIPE_CLOSED)
-            .apply()
-        return result
+        return ids.map { PendingAccountWipe(it, it in history, it in closed) }
+    }
+
+    /** 只确认已完成的账号清理请求，不影响其他待处理账号。 */
+    fun completePendingWipes(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val completed = ids.toSet()
+        val pending = HashSet(prefs.getStringSet(KEY_WIPE, null) ?: emptySet())
+        val history = HashSet(prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet())
+        val closed = HashSet(prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet())
+        val changed = pending.removeAll(completed) or history.removeAll(completed) or closed.removeAll(completed)
+        if (!changed) return
+        prefs.edit().apply {
+            if (pending.isEmpty()) remove(KEY_WIPE) else putStringSet(KEY_WIPE, pending)
+            if (history.isEmpty()) remove(KEY_WIPE_HISTORY) else putStringSet(KEY_WIPE_HISTORY, history)
+            if (closed.isEmpty()) remove(KEY_WIPE_CLOSED) else putStringSet(KEY_WIPE_CLOSED, closed)
+        }.apply()
     }
 
     private fun pickColor(used: Set<Int>, count: Int): Int =
