@@ -600,15 +600,12 @@ class BrowserActivity : Activity() {
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         diagOn = BrowserPrefs.diagnostics(this)
         updateDiagnosticStatus()
-        if (BrowserPrefs.builtinMayBeEnabled(this)) {
-            loadInstalledExtensions {
-                initializeTabs(savedInstanceState == null, intent)
-            }
-        } else {
-            // 内置扩展上次已确认停用：不用等扩展列表，首个网页会话马上创建，列表在后面补上
-            initializeTabs(savedInstanceState == null, intent)
-            // 没装（或没启用）扩展：不读列表；从扩展管理页回来时 onStart 会读
-            if (BrowserPrefs.userExtensionsMayBeEnabled(this)) loadInstalledExtensions()
+        // 扩展在 GeckoRuntime 启动时已经由内核加载；list() 只用于取得对象并绑定应用委托。
+        // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
+        // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
+        initializeTabs(savedInstanceState == null, intent)
+        if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
+            loadInstalledExtensions()
         }
     }
 
