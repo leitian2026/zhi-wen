@@ -198,7 +198,8 @@ object ListSync {
             if (!seen.add(key)) continue
             pathById[f.id] = if (parentPath == null) f.name else "$parentPath\n${f.name}"
             val fp = (parentPath ?: "") + "\u0001" + f.ot + "\u0001" + f.opened
-            val mt = stamp(meta[key], fp, if (f.added > 0) f.added else now, now)
+            // 旧格式没有 added；用稳定的低基准初始化，不能把升级后的首次同步伪装成刚编辑。
+            val mt = stamp(meta[key], fp, if (f.added > 0) f.added else 1L, now)
             out.add(Rec(key, K_FOLDER, mt, false, f.name, parentPath, f.added, f.ot, f.opened))
         }
         for (b in items) {
@@ -208,7 +209,8 @@ object ListSync {
             // 最近打开时间是独立的活动字段，不应把它伪装成内容编辑时间；
             // 否则设备 B 只打开书签就可能用旧标题覆盖设备 A 的改名。
             val fp = fpOf(b.title, owner) + "\u0001" + b.ot
-            val mt = stamp(meta[key], fp, if (b.added > 0) b.added else now, now)
+            // 旧格式没有 added；低基准避免首次升级把全部旧书签标成当前新修改。
+            val mt = stamp(meta[key], fp, if (b.added > 0) b.added else 1L, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
         val sortKey = "s:bookmark-sort"
