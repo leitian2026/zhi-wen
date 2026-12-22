@@ -286,6 +286,8 @@ object ListSync {
             o.put("m", r.mt)
             if (r.dead) {
                 o.put("x", 1)
+                // 子文件夹删除墓碑必须携带父路径；否则另一台设备无法区分根目录同名文件夹。
+                if (r.kind == K_FOLDER && r.owner != null) o.put("o", r.owner)
             } else {
                 if (r.title.isNotEmpty()) o.put("t", r.title)
                 if (r.owner != null) o.put("o", r.owner)
