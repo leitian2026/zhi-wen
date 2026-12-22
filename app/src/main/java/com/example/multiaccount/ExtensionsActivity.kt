@@ -394,6 +394,8 @@ class ExtensionsActivity : Activity() {
 
     private fun toggleExtension(extension: WebExtension, enable: Boolean, toggle: View) {
         toggle.isEnabled = false
+        val app = applicationContext
+        if (enable) BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
         val operation = if (enable) {
             controller.enable(extension, WebExtensionController.EnableSource.USER)
         } else {
@@ -401,6 +403,8 @@ class ExtensionsActivity : Activity() {
         }
         operation.accept(
             GeckoResult.Consumer<WebExtension> { updated ->
+                // 页面可能已经关掉、浏览器刚记成“没有扩展”：完成时再记一次
+                if (enable) BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
                 if (isFinishing || isDestroyed) return@Consumer
                 replaceCard(extension.id, updated ?: extension)
             },
@@ -617,8 +621,11 @@ class ExtensionsActivity : Activity() {
 
     private fun installXpi(uri: String, method: String, temporaryFile: File? = null) {
         statusText.text = "正在安装扩展…"
+        val app = applicationContext
+        BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
         controller.install(uri, method).accept(
             GeckoResult.Consumer<WebExtension> {
+                BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
                 temporaryFile?.delete()
                 if (isFinishing || isDestroyed) return@Consumer
                 toast("扩展安装成功")

@@ -594,7 +594,8 @@ class BrowserActivity : Activity() {
         } else {
             // 内置扩展上次已确认停用：不用等扩展列表，首个网页会话马上创建，列表在后面补上
             initializeTabs(savedInstanceState == null, intent)
-            loadInstalledExtensions()
+            // 没装（或没启用）扩展：不读列表；从扩展管理页回来时 onStart 会读
+            if (BrowserPrefs.userExtensionsMayBeEnabled(this)) loadInstalledExtensions()
         }
     }
 
@@ -874,7 +875,7 @@ class BrowserActivity : Activity() {
             }
             prev.session?.let {
                 deactivateSessionExtensionActions(it)
-                extensionController.setTabActive(it, false)
+                if (installedExtensions.isNotEmpty()) extensionController.setTabActive(it, false)
             }
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
@@ -906,7 +907,7 @@ class BrowserActivity : Activity() {
         }
         if (s != null && !tab.awaitingOpen) {
             activateSessionExtensionActions(s)
-            extensionController.setTabActive(s, true)
+            if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
         }
         if (diagOn) diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
         renderExtensionActions()
@@ -1052,7 +1053,7 @@ class BrowserActivity : Activity() {
         if (tab === current && tab.session === session) {
             attach(session)
             activateSessionExtensionActions(session)
-            extensionController.setTabActive(session, true)
+            if (installedExtensions.isNotEmpty()) extensionController.setTabActive(session, true)
             if (tab.reloadOnSelect && tab.url != null) {
                 tab.reloadOnSelect = false
                 load(tab, tab.url!!)
@@ -3098,8 +3099,10 @@ class BrowserActivity : Activity() {
             attach(s)
             diagLoadEvent(tab, "GeckoSession 已挂载到 GeckoView")
             // 从起始页第一次加载网页时才创建会话：这里也要告诉扩展“这是活动标签”，否则扩展弹窗打不开
-            extensionController.setTabActive(s, true)
-            diagEvent("startLoad：已把新会话设为扩展活动标签")
+            if (installedExtensions.isNotEmpty()) {
+                extensionController.setTabActive(s, true)
+                if (diagOn) diagEvent("startLoad：已把新会话设为扩展活动标签")
+            }
         }
         diagLoadEvent(tab, "调用 GeckoSession.loadUri")
         s.loadUri(uri)
@@ -3836,6 +3839,14 @@ class BrowserActivity : Activity() {
                     extension.setActionDelegate(extensionActionDelegate)
                     extension.setTabDelegate(extensionTabDelegate)
                 }
+                BrowserPrefs.setUserExtensionsMayBeEnabled(applicationContext, installedExtensions.isNotEmpty())
+                // 之前没有扩展时没告诉过内核哪个是活动标签，这里补上
+                if (installedExtensions.isNotEmpty()) {
+                    for (tab in tabs) {
+                        val session = tab.session ?: continue
+                        if (!tab.awaitingOpen) extensionController.setTabActive(session, tab === current)
+                    }
+                }
                 current?.takeIf { it.session != null && !it.awaitingOpen }?.session?.let {
                     activateSessionExtensionActions(it)
                 }
@@ -3917,6 +3928,8 @@ class BrowserActivity : Activity() {
     /** 切换标签 / 扩展列表变化时：把工具栏按钮整组对到当前标签。 */
     private fun renderExtensionActions() {
         if (!::extensionActionRow.isInitialized) return
+        // 没有扩展、也没有要移除的旧按钮：什么都不做
+        if (installedExtensions.isEmpty() && extensionActionViews.isEmpty()) return
         val extensions = sortedExtensions()
         // 只移除已经不存在（卸载 / 停用 / 收进菜单）的扩展按钮；其余原位复用
         val wantedKeys = HashSet<String>()

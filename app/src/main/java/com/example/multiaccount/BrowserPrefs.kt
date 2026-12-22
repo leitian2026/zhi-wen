@@ -18,6 +18,7 @@ object BrowserPrefs {
     private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
     private const val KEY_PASSKEYS = "passkeys"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
+    private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -152,6 +153,21 @@ object BrowserPrefs {
         val editor = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_BUILTIN_MAYBE_ENABLED, value)
         // 记成“可能启用”要立刻落盘（用户点击触发，一次）；记成“已停用”用异步写，丢了只是多等一次
+        if (value) editor.commit() else editor.apply()
+    }
+
+    /**
+     * 用户装的扩展是否可能有启用着的。没有记录时按“可能”。
+     * 为 false 时启动不读扩展列表；安装 / 启用扩展时记回 true。
+     */
+    fun userExtensionsMayBeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_USER_EXT_MAYBE_ENABLED, true)
+
+    fun setUserExtensionsMayBeEnabled(context: Context, value: Boolean) {
+        if (userExtensionsMayBeEnabled(context) == value) return
+        val editor = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_USER_EXT_MAYBE_ENABLED, value)
         if (value) editor.commit() else editor.apply()
     }
 
