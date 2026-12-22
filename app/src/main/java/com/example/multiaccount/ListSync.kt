@@ -172,7 +172,7 @@ object ListSync {
             val parent = folder.parentId?.let { resolve(it, visiting) }
             visiting.remove(id)
             val path = if (folder.parentId == null || parent != null) {
-                if (parent == null) folder.name else "$" + "{parent}\\n" + "$" + "{folder.name}"
+                if (parent == null) folder.name else parent + "\\n" + folder.name
             } else return null
             paths[id] = path
             return path
@@ -537,22 +537,16 @@ object ListSync {
 
     /** 合并结果放回本机之后，记下“这次同步时的样子”，下次对比用。 */
     fun finishBookmarks(state: State, merged: Map<String, Rec>, items: List<Bookmark>, folders: List<BookmarkFolder>) {
-        val pathById = HashMap<String, String>()
+        val pathById = buildFolderPathIndex(folders)
         val folderKeys = HashSet<String>()
-        for (f in folders) {
-            val parent = f.parentId?.let { pathById[it] }
-            pathById[f.id] = if (parent == null) f.name else "$parent\n${f.name}"
-            folderKeys.add(if (parent == null) "f:" + f.name else "f:" + parent + "\n" + f.name)
-        }
-        val itemByUrl = HashMap<String, Bookmark>(items.size)
-        for (b in items) itemByUrl.putIfAbsent(b.url, b)
         val folderByPath = HashMap<String, BookmarkFolder>(folders.size)
         for (folder in folders) {
-            val parent = folder.parentId?.let { pathById[it] }
-            val path = if (parent == null) folder.name else parent + "\n" + folder.name
-            pathById[folder.id] = path
+            val path = pathById[folder.id] ?: continue
+            folderKeys.add("f:" + path)
             folderByPath[path] = folder
         }
+        val itemByUrl = HashMap<String, Bookmark>(items.size)
+        for (bookmark in items) itemByUrl.putIfAbsent(bookmark.url, bookmark)
         val meta = HashMap<String, Meta>()
         for (r in merged.values) {
             if (r.dead) {
