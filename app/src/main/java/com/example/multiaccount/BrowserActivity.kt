@@ -1462,7 +1462,7 @@ class BrowserActivity : Activity() {
                     showDownloadBar(if (saved != null) "下载完成：$name" else "下载失败：$name")
                 }
             }
-        }.start()
+        }
     }
 
     /** 把会话显示到唯一的 GeckoView 上并设为 active。 */
