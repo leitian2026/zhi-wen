@@ -200,11 +200,12 @@ object ListSync {
             val mt = stamp(meta[key], fp, if (b.added > 0) b.added else now, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
-        addDeleted(out, seen, meta, now) { false }
         val sortKey = "s:bookmark-sort"
+        seen.add(sortKey)
         val sortValue = sort.toString()
         val sortMt = stamp(meta[sortKey], sortValue, now, now)
         out.add(Rec(sortKey, K_SORT, sortMt, false, sortValue))
+        addDeleted(out, seen, meta, now) { false }
         return out
     }
 
@@ -425,7 +426,7 @@ object ListSync {
             if (b == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = items.indexOfFirst { it.ot < ot }.let { if (it < 0) items.size else it }
-                items.add(idx, Bookmark(r.title, url, fid, r.added, 0L, ot))
+                items.add(idx, Bookmark(r.title, url, fid, r.added, r.opened, ot))
                 a.added++
             } else if (b.title != r.title || b.folder != fid || b.ot != r.ot || b.opened != r.opened) {
                 b.title = r.title
