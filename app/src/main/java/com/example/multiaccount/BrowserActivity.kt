@@ -912,6 +912,8 @@ class BrowserActivity : Activity() {
             tab.reloadOnSelect = false
             s = createSession(tab)
             attach(s)
+            // 被回收的后台标签首次切回时直接 loadUri()，同样提前连接目标站点。
+            maybePreconnect(targetUrl, force = true)
             s.loadUri(targetUrl)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
@@ -1041,6 +1043,8 @@ class BrowserActivity : Activity() {
      * 会话真正打开之后（第一个回调来了，见 sessionOpened）才挂到 GeckoView 上。
      */
     private fun openWindowTab(opener: Tab, uri: String): GeckoSession {
+        // window.open / target=_blank 由 Gecko 创建会话，不经过 load()；在新窗口导航前预连接。
+        maybePreconnect(uri, force = true)
         val shown = uri.takeIf { it.isNotBlank() && !it.startsWith("about:") }
         val tab = Tab(TabStore.newId(), opener.envId, shown)
         tab.openerId = opener.id
