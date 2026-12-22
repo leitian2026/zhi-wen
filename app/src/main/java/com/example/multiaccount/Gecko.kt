@@ -21,6 +21,7 @@ object Gecko {
             runtime?.let { return it }
             val created = GeckoRuntime.create(context.applicationContext)
             applyTrackingProtection(created, context.applicationContext)
+            applyHttpsOnly(created, context.applicationContext)
             PasswordVault.initialize(context.applicationContext)
             created.settings.setLoginAutofillEnabled(true)
             // 忽略网站 viewport 中的 user-scalable=no，允许用户在所有网站双指缩放。
@@ -34,6 +35,23 @@ object Gecko {
             applyPasskeys(context)
             return created
         }
+    }
+
+    /**
+     * 应用 HTTPS-only 设置。Runtime 未启动时不创建它，避免打开设置页带起内核。
+     */
+    fun applyHttpsOnly(context: Context) {
+        runtime?.let { applyHttpsOnly(it, context.applicationContext) }
+    }
+
+    private fun applyHttpsOnly(target: GeckoRuntime, context: Context) {
+        target.settings.setAllowInsecureConnections(
+            if (BrowserPrefs.httpsOnly(context)) {
+                org.mozilla.geckoview.GeckoRuntimeSettings.HTTPS_ONLY
+            } else {
+                org.mozilla.geckoview.GeckoRuntimeSettings.ALLOW_ALL
+            }
+        )
     }
 
     /**

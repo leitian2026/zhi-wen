@@ -105,6 +105,12 @@ class SettingsActivity : Activity() {
 
         content.addView(sectionTitle("运行与安全"))
         addSettingGroup(content, listOf(
+            switchRow("HTTPS-only 模式",
+                "自动将 HTTP 升级为 HTTPS；不支持 HTTPS 的网站会被阻止。默认关闭。",
+                BrowserPrefs.httpsOnly(this)) { on ->
+                BrowserPrefs.setHttpsOnly(this, on)
+                Gecko.applyHttpsOnly(this)
+            },
             switchRow("后台标签继续播放媒体",
                 "切换到其他标签后，原标签的视频和音乐继续播放；开启后可能增加内存占用和耗电。",
                 BrowserPrefs.keepBackgroundMedia(this)) { on ->

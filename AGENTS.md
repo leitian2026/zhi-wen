@@ -107,6 +107,11 @@
 - **加载期开销收紧**（0.12.14）：① 诊断请求（`diagNetworkTiming` / `diagMedia`）由 `page_translation/diag.js` 处理，不再导入 `translation.js`；改内置扩展脚本时要同时提高它 manifest 里的 `version`。② `discardSession` 发现该标签用过聊天 / 翻译时立即尝试停用扩展。③ 快捷方式图标改为网页加载成功后再拉，不和网页同时请求。没法编译验证，要实机测。
 - **0.12.15**：① 内置扩展停用回调回来前（`translationDisabling` / `youtubeChatDisabling`），启用请求排队，停用完成后再启用。② 书签星星查 `bookmarkUrlCache`（任何改 `bookmarks` 的地方都要经 `saveBookmarks` 或置空）；`History` 用“账号 + 网址”索引。③ 自动填充的读库和解密在一次性后台线程，完成时活动账号已变则返回空。没法编译验证，要实机测。
 
+## HTTPS-only 模式
+
+- 设置页“HTTPS-only 模式”（`BrowserPrefs.httpsOnly`，默认关闭）控制 GeckoView `GeckoRuntimeSettings.setAllowInsecureConnections`：开启时使用 `HTTPS_ONLY`，关闭时使用 `ALLOW_ALL`；全浏览器生效。
+- `Gecko.applyHttpsOnly` 只更新已经创建的 Runtime，不因打开设置页而启动内核；Runtime 首次创建时同步应用。启用后 HTTP 导航会尝试升级到 HTTPS，目标站点无法通过 HTTPS 访问时会被阻止；不强制重载现有标签。
+
 ## 通行密钥开关
 
 - 设置页“通行密钥”（`BrowserPrefs.passkeys`，默认关闭）控制内核开关 `security.webauth.webauthn`，全浏览器生效。原因：本浏览器不在谷歌的特权浏览器名单里，通行密钥登录大概率卡住。

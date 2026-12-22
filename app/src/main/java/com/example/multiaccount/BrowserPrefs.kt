@@ -17,6 +17,7 @@ object BrowserPrefs {
     private const val KEY_TR_TARGET = "translate_target"
     private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
     private const val KEY_PASSKEYS = "passkeys"
+    private const val KEY_HTTPS_ONLY = "https_only"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
@@ -260,6 +261,16 @@ object BrowserPrefs {
     fun setPasskeys(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_PASSKEYS, value).apply()
+    }
+
+    /** 是否启用 HTTPS-only：默认关闭，避免影响仅支持 HTTP 的旧网站。 */
+    fun httpsOnly(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HTTPS_ONLY, false)
+
+    fun setHttpsOnly(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_HTTPS_ONLY, value).apply()
     }
 
     /**
