@@ -37,6 +37,8 @@ class Tab(val id: String, val envId: String, url: String?) {
     var session: GeckoSession? = null
     /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换，序列化延后到保存标签时。 */
     var sessionState: GeckoSession.SessionState? = null
+    /** 磁盘中的序列化快照延迟到标签真正打开时才解析，避免冷启动解析所有后台标签。 */
+    var sessionStateJson: String? = null
     /** 正在恢复快照；避免恢复动作本身触发的首次导航清掉快照。 */
     var restoringSessionState = false
     var canGoBack = false
@@ -124,9 +126,7 @@ class TabStore(context: Context) {
                 tab.title = o.optString("title", "").ifEmpty { null }
                 tab.desktop = o.optBoolean("desktop", false)
                 tab.pinned = o.optBoolean("pinned", false)
-                tab.sessionState = GeckoSession.SessionState.fromString(
-                    o.optString("sessionState", "").takeIf { it.isNotEmpty() }
-                )
+                tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
                 tab.changed = false
                 list.add(tab)
             }
@@ -158,7 +158,7 @@ class TabStore(context: Context) {
             o.put("title", t.title ?: "")
             o.put("desktop", t.desktop)
             o.put("pinned", t.pinned)
-            o.put("sessionState", t.sessionState?.toString() ?: "")
+            o.put("sessionState", t.sessionState?.toString() ?: t.sessionStateJson ?: "")
             arr.put(o)
         }
         val root = JSONObject()
