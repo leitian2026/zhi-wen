@@ -1430,6 +1430,8 @@ class BrowserActivity : Activity() {
                 if (tab.desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
+            // 标签切到后台并 setActive(false) 后，暂停该页媒体；后台媒体播放开关通过保持 session active 来保留播放。
+            .suspendMediaWhenInactive(true)
             .build()
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))

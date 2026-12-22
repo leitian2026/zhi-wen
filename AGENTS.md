@@ -19,6 +19,7 @@
 
 - `BrowserActivity.kt`：唯一的主界面，也是启动入口（没有“环境首页”了）。**手机布局**：顶部是当前标签的「账号名（带账号颜色）+ 地址栏」，底部是「菜单 刷新 后退 前进 新建标签 标签数」（菜单里有“起始页”，没有刷新）；点标签数进入全屏的**标签切换页**（卡片列表，每张卡片带账号颜色，可关闭 / 新建）。新建标签先选账号（也可以当场新建账号）。
   - 多标签：一个标签 = 一个 `Tab`（见 `Tabs.kt`）。只有当前标签的 `GeckoSession` 挂在唯一的 `GeckoView` 上并 `setActive(true)`，其他标签 `setActive(false)`。
+  - 非当前标签调用 `setActive(false)` 后，`GeckoSessionSettings.suspendMediaWhenInactive(true)` 会暂停其媒体播放；GeckoView 同时降低非活跃会话的内存占用并冻结页面脚本活动。设置“后台标签继续播放媒体”时，现有逻辑保持后台会话 active，因此仍可继续播放。
   - 后台最多保留 `MAX_BACKGROUND`（4）个还活着的会话（不含当前标签），超过的按 `lastUsed` 最久没用的 `close()`；标签和网址保留，并保存 GeckoView `SessionState`，再次选择时优先恢复后退历史、滚动位置、缩放和表单数据；没有有效快照时才按网址重新加载，登录状态在存储里，不受影响。
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
   - 标签列表只在 `onStop` 写（`TabStore`），标签没增删、没换当前标签、要保存的字段没变（`Tab.changed`），且会话快照没变化（`Tab.sessionStateDirty`）时不生成 JSON。**新增要持久化的 `Tab` 字段时，必须像 `url` / `title` 一样在 setter 里置 `changed`，否则不会保存**；保存时复用未变化标签已序列化的快照，只对快照变化的标签调用 `SessionState.toString()`；启动时恢复，只给当前标签创建会话。
