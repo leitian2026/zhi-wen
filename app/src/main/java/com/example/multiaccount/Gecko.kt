@@ -46,6 +46,8 @@ object Gecko {
 
     private fun applyTrackingProtection(target: GeckoRuntime, context: Context) {
         val settings = target.settings.contentBlocking
+        // 统计库只在跟踪防护开启时记录；关闭防护时停止新增记录，保留既有统计。
+        settings.setContentBlockingDatabaseStatus(BrowserPrefs.trackingEnabled(context))
         if (!BrowserPrefs.trackingEnabled(context)) {
             settings.setEnhancedTrackingProtectionCategory(ContentBlocking.EtpCategory.STANDARD)
             settings.setAntiTracking(ContentBlocking.AntiTracking.NONE)

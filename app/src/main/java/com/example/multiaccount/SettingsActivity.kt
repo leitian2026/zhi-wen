@@ -25,6 +25,9 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 浏览器设置页：所有设置在一页里，按小标题分组。 */
 class SettingsActivity : Activity() {
@@ -414,7 +417,13 @@ class SettingsActivity : Activity() {
             Gecko.applyTrackingProtection(this)
             refreshTrackingSettings()
         })
-        rows.add(settingRow("防护级别", "标准兼容性更好；严格拦截更多内容；自定义可逐项配置。", itemText(presetLabel, 13f, Color.rgb(35, 105, 190))) {
+        val cookieBehavior = BrowserPrefs.trackingCookieBehavior(this)
+        val etpLevelDescription = if (cookieBehavior == "non_trackers" || cookieBehavior == "partition") {
+            "标准兼容性更好；严格拦截更多内容；自定义可逐项配置。"
+        } else {
+            "当前 Cookie 策略不启用 ETP 标准/严格列表；独立跟踪器类别仍按所选类别执行。"
+        }
+        rows.add(settingRow("防护级别", etpLevelDescription, itemText(presetLabel, 13f, Color.rgb(35, 105, 190))) {
             chooseTrackingPreset()
         })
         if (preset == "custom") {
@@ -472,6 +481,9 @@ class SettingsActivity : Activity() {
         })
         rows.add(settingRow("网站例外名单", "按账号环境隔离例外；移除例外后刷新网站恢复防护。", itemText("管理", 13f, Color.rgb(35, 105, 190))) {
             showTrackingExceptions()
+        })
+        rows.add(settingRow("全局防护统计", "查看累计防护事件、最近 30 天分类统计和每日记录。", itemText("查看", 13f, Color.rgb(35, 105, 190))) {
+            showGlobalTrackingReport()
         })
         addSettingGroup(trackingBox, rows)
     }
@@ -559,6 +571,78 @@ class SettingsActivity : Activity() {
                 }
             }
         })
+    }
+
+    private fun showGlobalTrackingReport() {
+        val controller = Gecko.runtime(applicationContext).contentBlockingController
+        val now = System.currentTimeMillis()
+        val thirtyDaysAgo = now - 30L * 24L * 60L * 60L * 1000L
+        controller.sumAllTrackingDbEvents().accept({ total ->
+            controller.getTrackingDbEarliestRecordedDate().accept({ earliest ->
+                controller.getTrackingDbEventsByDateRange(thirtyDaysAgo, now).accept({ events ->
+                    val records = events.orEmpty()
+                    val typeNames = mapOf(
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.TRACKERS_ID to "跟踪器脚本",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.TRACKING_COOKIES_ID to "跟踪 Cookie",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.OTHER_COOKIES_BLOCKED_ID to "其他 Cookie",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.CRYPTOMINERS_ID to "加密货币挖矿",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.FINGERPRINTERS_ID to "指纹识别器",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.SOCIAL_ID to "社交跟踪器",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.SUSPICIOUS_FINGERPRINTERS_ID to "可疑指纹脚本",
+                        org.mozilla.geckoview.ContentBlockingController.TrackingDbEvent.BOUNCETRACKERS_ID to "跳转跟踪器"
+                    )
+                    val byType = records.groupBy { it.type }
+                        .map { (type, items) -> (typeNames[type] ?: "其他事件") to items.sumOf { it.count } }
+                        .sortedByDescending { it.second }
+                    val byDate = records.groupBy { it.date ?: "日期未知" }
+                        .map { (date, items) -> date to items.sumOf { it.count } }
+                        .sortedByDescending { it.first }
+                        .take(7)
+                    val recentTotal = records.sumOf { it.count }
+                    val earliestMillis = earliest ?: 0L
+                    val earliestLabel = if (earliestMillis > 0L) {
+                        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(earliestMillis))
+                    } else {
+                        "暂无记录"
+                    }
+                    val body = buildString {
+                        append("累计防护事件：").append(total ?: 0).append(" 次\n")
+                        append("最早记录日期：").append(earliestLabel).append("\n\n")
+                        append("最近 30 天：").append(recentTotal).append(" 次\n")
+                        if (byType.isEmpty()) {
+                            append("暂无分类记录")
+                        } else {
+                            byType.forEach { (name, count) ->
+                                append(name).append("：").append(count).append(" 次\n")
+                            }
+                        }
+                        if (byDate.isNotEmpty()) {
+                            append("\n最近 7 个有记录的日期：\n")
+                            byDate.forEach { (date, count) ->
+                                append(date).append("：").append(count).append(" 次\n")
+                            }
+                        }
+                        append("\n统计从启用防护统计数据库后开始累计；不包含启用前的历史数据。")
+                    }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        AlertDialog.Builder(this)
+                            .setTitle("全局防护统计")
+                            .setMessage(body)
+                            .setPositiveButton("完成", null)
+                            .show()
+                    }
+                }, { error -> showTrackingStatsError(error) })
+            }, { error -> showTrackingStatsError(error) })
+        }, { error -> showTrackingStatsError(error) })
+    }
+
+    private fun showTrackingStatsError(error: Throwable?) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                Toast.makeText(this, "读取全局防护统计失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun chooseTrackingPreset() {
