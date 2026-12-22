@@ -5969,6 +5969,7 @@ class BrowserActivity : Activity() {
                     } else {
                         val list = ListSync.applyHistory(outcome.merged, local, history.all(), envIdByName, History.MAX, applied)
                         history.replaceAll(list)
+                        invalidateSuggestionCache()
                         ListSync.finishHistory(state, outcome.merged, list, envNameById)
                     }
                     if (listMode == LIST_BOOKMARKS || listMode == LIST_HISTORY) {
@@ -6004,6 +6005,7 @@ class BrowserActivity : Activity() {
             ROW_HISTORY -> {
                 val e = row.ref as? History.Entry ?: return
                 history.remove(e)
+                invalidateSuggestionCache()
                 removeListRow(row)
             }
             ROW_BOOKMARK -> (row.ref as? Bookmark)?.let { showBookmarkMenu(anchor, it, row) }
