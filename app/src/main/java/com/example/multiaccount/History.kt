@@ -39,9 +39,13 @@ class History(context: Context) {
         for (e in list) index.getOrPut(keyOf(e.envId, e.url)) { e }
     }
 
+    private val pendingRecordsLock = Any()
+    private val pendingRecords = ArrayList<Entry>()
+
+    @Volatile
     private var loaded = false
 
-    /** 首次读取由创建时启动的低优先级预热线程执行；同步入口会等待该次读取完成。 */
+    /** 首次读取由创建时启动的低优先级预热线程执行；网页完成回调不等待这次读取。 */
     private fun ensureLoaded() {
         synchronized(this) {
             if (loaded) return
@@ -55,7 +59,12 @@ class History(context: Context) {
                 list.addAll(readDatabase(app))
                 reindex()
             }
-            loaded = true
+            // 加载期间到达的网页完成事件按发生顺序合并，避免丢失或覆盖新记录。
+            synchronized(pendingRecordsLock) {
+                for (entry in pendingRecords) applyRecord(entry)
+                pendingRecords.clear()
+                loaded = true
+            }
         }
     }
 
@@ -110,25 +119,37 @@ class History(context: Context) {
         return list
     }
 
-    /** 一次页面加载完成：放到最前面；已有同账号同网址的记录就挪到最前并刷新标题和时间。 */
+    /** 一次页面加载完成：首次读取尚未结束时只排队，不让网页完成回调等待磁盘操作。 */
     fun record(envId: String, url: String, title: String?) {
-        ensureLoaded()
-        val t = title?.takeIf { it.isNotBlank() }
-        val key = keyOf(envId, url)
-        var entry = index[key]
-        if (entry != null) {
-            if (t != null) entry.title = t
-            entry.time = System.currentTimeMillis()
-            if (list.firstOrNull() !== entry) {
-                list.remove(entry)
-                list.add(0, entry)
+        val entry = Entry(envId, url, title?.takeIf { it.isNotBlank() } ?: "", System.currentTimeMillis())
+        synchronized(pendingRecordsLock) {
+            if (!loaded) {
+                pendingRecords.add(entry)
+                return
+            }
+        }
+        synchronized(this) {
+            applyRecord(entry)
+        }
+    }
+
+    /** 调用方持有 this 锁；按记录发生时间更新内存列表和待写集合。 */
+    private fun applyRecord(entry: Entry) {
+        val key = keyOf(entry.envId, entry.url)
+        var current = index[key]
+        if (current != null) {
+            if (entry.title.isNotBlank()) current.title = entry.title
+            current.time = entry.time
+            if (list.firstOrNull() !== current) {
+                list.remove(current)
+                list.add(0, current)
             }
         } else {
-            entry = Entry(envId, url, t ?: "", System.currentTimeMillis())
-            list.add(0, entry)
-            index[key] = entry
+            current = entry
+            list.add(0, current)
+            index[key] = current
         }
-        markChanged(entry)
+        markChanged(current)
         while (list.size > MAX) forget(list.removeAt(list.size - 1))
     }
 
@@ -184,6 +205,10 @@ class History(context: Context) {
     }
 
     fun saveIfDirty() {
+        val hasPendingRecords = synchronized(pendingRecordsLock) { pendingRecords.isNotEmpty() }
+        if (!hasPendingRecords && changed.isEmpty() && removed.isEmpty()) return
+        // 退出前确保加载期间排队的记录也被合并并写盘；网页完成回调本身不走这里。 
+        ensureLoaded()
         if (changed.isEmpty() && removed.isEmpty()) return
         if (legacyMode) {
             prefs.edit().putString(KEY, toJson(list)).apply()
