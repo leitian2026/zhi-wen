@@ -226,3 +226,6 @@
 - **内置扩展定向注入**（0.12.19，`BuiltinInjector.kt`）：两个内置扩展的 manifest **不得**再加 `content_scripts`（另一个标签在用时，普通网页也不许加载翻译 / 聊天）。扩展只有一个后台脚本 `background.js`（启用时运行，停用即关闭，不监听任何标签 / 网页事件）。流程：用户点击 → 启用扩展，后台脚本连上 App → App 只给目标会话设置 `SessionTabDelegate` 和内容脚本 `MessageDelegate`，发 `inject` → 后台对现有标签逐个 `tabs.update(id, {})`，只有目标会话放行 → `tabs.executeScript(id, content.js)`。定位阶段同一扩展同时只能有一个请求。不要用 `setTabActive` + `tabs.query` 或扩展按钮 `click()` 定位（只能落到“当前活动标签”，快速切换会错）。依据是 `FIREFOX_162_0_1_RELEASE` 源码，升级 GeckoView 要重新核对 `ext-tabs.js` 的 `update` / `executeScript` 和 `WebExtensionController.updateTab`。改两个扩展的任何脚本都要提高它 manifest 的 `version`。没法编译验证，要实机测。
 - 内置翻译 / 聊天扩展的启停必须串行化：停用期间的新启用请求先暂存，停用回调完成后只启动一次启用流程；启用过程中合并请求；聊天命令发送后到收到页面回报前视为进行中，不得提前停用。
 - 没有启用的扩展时（`BrowserPrefs.userExtensionsMayBeEnabled` 为 false，且内置扩展已确认停用），启动不读扩展列表，也不调用 `setTabActive`、不刷新扩展按钮栏。**新增任何安装 / 启用扩展的入口时，必须先调 `setUserExtensionsMayBeEnabled(true)`**，否则下次启动扩展不显示、收不到回调。
+
+
+- 地址栏展示 HTTP(S) 网址时隐藏 `https://` / `http://` 协议头，内部标签 URL 保留完整协议；用户未修改当前地址直接确认时沿用原协议。

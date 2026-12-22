@@ -2326,7 +2326,8 @@ class BrowserActivity : Activity() {
         pageCover.visibility = if (!blank && !tab.painted) View.VISIBLE else View.GONE
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
-            val text = tab.url ?: ""
+            // 地址栏展示时隐藏 HTTP(S) 协议头，给网址和右侧页面耗时留出空间；Tab.url 始终保留完整地址。
+            val text = (tab.url ?: "").replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
         // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
@@ -3835,9 +3836,12 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         val text = urlInput.text.toString().trim()
         if (text.isEmpty()) return
-        maybePreconnect(text, force = true)
+        // 地址栏隐藏协议头；用户未改动当前地址时沿用原协议，避免把 HTTP 页面误改为 HTTPS。
+        val currentDisplayUrl = (tab.url ?: "").replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        val target = if (text == currentDisplayUrl) tab.url!! else normalize(text)
+        maybePreconnect(target, force = true)
         hideSuggestions()
-        load(tab, normalize(text))
+        load(tab, target)
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
         releaseUrlFocus()
