@@ -251,6 +251,8 @@ class BrowserActivity : Activity() {
     private var iconFetchCurrent: Pair<Shortcut, View>? = null
     /** 扩展列表只在网页加载空闲时枚举，避免与主页面争用启动资源。 */
     private var extensionsLoadPending = false
+    /** 仅调度浏览器自有的非必要后台任务；网页加载链路不经过此对象。 */
+    private val backgroundTaskScheduler = BackgroundTaskScheduler()
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
     private val translationInjector = BuiltinInjector(TRANSLATION_NATIVE_APP)
     private val youtubeChatInjector = BuiltinInjector(YOUTUBE_CHAT_NATIVE_APP)
@@ -513,7 +515,10 @@ class BrowserActivity : Activity() {
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
             // 只有当前标签的导航可以抢占非必要工作；后台标签不得打断当前标签的任务。
-            if (tab === current) pauseIconFetchForPageLoad()
+            if (tab === current) {
+                backgroundTaskScheduler.setForegroundLoading(true)
+                pauseIconFetchForPageLoad()
+            }
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
@@ -2895,20 +2900,30 @@ class BrowserActivity : Activity() {
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
     /** 起始页显示出来时，拉之前记下的图标；网页加载期间保留队列，不发起额外网络请求。 */
     private fun fetchWantedIcons() {
-        // 当前标签优先：后台标签加载不阻塞当前起始页的图标任务。
-        if (current?.loading == true || iconFetchInFlight || startPage.visibility != View.VISIBLE) return
-        while (iconsWanted.isNotEmpty()) {
-            val entry = iconsWanted.entries.first()
+        if (current?.loading == true || iconFetchInFlight || startPage.visibility != View.VISIBLE || iconsWanted.isEmpty()) return
+        backgroundTaskScheduler.enqueue(
+            "shortcut-icon",
+            BackgroundTaskScheduler.Priority.VISIBLE_PAGE_ICON
+        ) { done ->
+            val entry = iconsWanted.entries.firstOrNull()
+            if (entry == null) {
+                done()
+                return@enqueue
+            }
             iconsWanted.remove(entry.key)
             if (shortcuts.contains(entry.key) && entry.key.icon == null) {
-                ensureIcon(entry.key, entry.value)
-                return
+                ensureIcon(entry.key, entry.value, done)
+            } else {
+                done()
             }
         }
     }
 
-    private fun ensureIcon(sc: Shortcut, item: View) {
-        if (sc.icon != null || sc.fetching || current?.loading == true) return
+    private fun ensureIcon(sc: Shortcut, item: View, taskDone: () -> Unit) {
+        if (sc.icon != null || sc.fetching || current?.loading == true) {
+            taskDone()
+            return
+        }
         val url = sc.url
         sc.fetching = true
         iconFetchInFlight = true
@@ -2928,6 +2943,7 @@ class BrowserActivity : Activity() {
                 if (control.isCancelled() && shortcuts.contains(sc) && sc.url == url && sc.icon == null) {
                     iconsWanted[sc] = item
                 }
+                taskDone()
                 if (bmp != null && !isDestroyed && sc.url == url && shortcuts.contains(sc)) {
                     sc.icon = bmp
                     val h = item.tag as TileViews
@@ -3988,12 +4004,19 @@ class BrowserActivity : Activity() {
 
     /** 扩展枚举不是当前网页运行所必需；当前标签导航期间先延后，后台标签不抢占前台优先级。 */
     private fun requestInstalledExtensionsLoad() {
-        if (current?.loading == true) {
-            extensionsLoadPending = true
-            return
+        extensionsLoadPending = true
+        backgroundTaskScheduler.enqueue(
+            "extensions-refresh",
+            BackgroundTaskScheduler.Priority.EXTENSION_REFRESH
+        ) { done ->
+            if (isDestroyed) {
+                extensionsLoadPending = false
+                done()
+                return@enqueue
+            }
+            extensionsLoadPending = false
+            loadInstalledExtensions(done)
         }
-        extensionsLoadPending = false
-        loadInstalledExtensions()
     }
 
     /** 当前网页开始导航时中止正在进行的图标请求，并将它放回待处理队列。 */
@@ -4005,9 +4028,12 @@ class BrowserActivity : Activity() {
 
     /** 当前标签停止后再启动延后的非必要工作；后台标签加载不阻塞前台。完全由 Gecko 回调驱动。 */
     private fun runDeferredBackgroundWorkIfIdle() {
-        if (current?.loading == true) return
+        val loading = current?.loading == true
+        backgroundTaskScheduler.setForegroundLoading(loading)
+        if (loading) return
         if (extensionsLoadPending) requestInstalledExtensionsLoad()
         if (startPage.visibility == View.VISIBLE && iconsWanted.isNotEmpty()) fetchWantedIcons()
+        if (listMode != LIST_NONE && iconQueue.isNotEmpty()) pumpIcons()
     }
 
     private fun loadInstalledExtensions(onComplete: (() -> Unit)? = null) {
@@ -5940,19 +5966,29 @@ class BrowserActivity : Activity() {
 
     /** 一次只拉一个：按排队顺序取，已经滚出屏幕的丢掉（再滚回来会重新排队）。 */
     private fun pumpIcons() {
-        if (iconFetching != null || listMode == LIST_NONE) return
-        while (iconQueue.isNotEmpty()) {
-            val site = iconQueue.removeFirst()
-            iconQueued.remove(site)
-            if (!isSiteVisible(site) || iconCache.get(site) != null) continue
-            iconFetching = site
-            val app = applicationContext
-            Thread {
-                val ok = Favicons.fetch(app, site, Favicons.FetchControl())
-                val bmp = if (ok) Favicons.load(app, site) else null
-                runOnUiThread { onIconFetched(site, bmp) }
-            }.start()
-            return
+        if (iconFetching != null || listMode == LIST_NONE || iconQueue.isEmpty()) return
+        backgroundTaskScheduler.enqueue(
+            "list-icon",
+            BackgroundTaskScheduler.Priority.BACKGROUND_ICON
+        ) { done ->
+            while (iconQueue.isNotEmpty()) {
+                val site = iconQueue.removeFirst()
+                iconQueued.remove(site)
+                if (!isSiteVisible(site) || iconCache.get(site) != null) continue
+                iconFetching = site
+                val app = applicationContext
+                Thread {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                    val ok = Favicons.fetch(app, site, Favicons.FetchControl())
+                    val bmp = if (ok) Favicons.load(app, site) else null
+                    runOnUiThread {
+                        onIconFetched(site, bmp)
+                        done()
+                    }
+                }.start()
+                return@enqueue
+            }
+            done()
         }
     }
 
