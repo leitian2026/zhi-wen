@@ -3,6 +3,8 @@ package com.example.multiaccount
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
@@ -140,6 +142,22 @@ class TabStore(context: Context) {
         Thread(runnable, "tab-state-io").apply { priority = Thread.MIN_PRIORITY }
     }
     private val pendingStateVersions = ConcurrentHashMap<String, Long>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private data class SaveSnapshot(
+        val tab: Tab,
+        val id: String,
+        val envId: String,
+        val url: String?,
+        val title: String?,
+        val desktop: Boolean,
+        val pinned: Boolean,
+        val changed: Boolean,
+        val stateDirty: Boolean,
+        val state: GeckoSession.SessionState?,
+        val stateVersion: Long,
+        val cachedStateJson: String?
+    )
 
     /** Gecko SessionState 是不可变快照；JSON 转换放到低优先级线程，旧版本结果会被丢弃。 */
     fun serializeSessionStateAsync(tab: Tab, done: () -> Unit) {
@@ -229,51 +247,108 @@ class TabStore(context: Context) {
         }
     }
 
-    fun save(tabs: List<Tab>, current: Tab?) {
+    /**
+     * 在主线程只捕获轻量标签字段和不可变 SessionState 引用；
+     * JSON 组装、SessionState 序列化及 SharedPreferences commit 全部在低优先级单线程执行。
+     * 完成后回主线程按版本核对，只有未发生变化的字段才清除 dirty 标记。
+     */
+    fun saveAsync(tabs: List<Tab>, current: Tab?, done: () -> Unit = {}) {
         val currentId = current?.id ?: ""
-        // 标签没增删、没换当前标签、要保存的字段也没变：不生成 JSON
         val ids = savedIds
         if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
             tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
-        ) return
-        val nextSessionStates = HashMap<String, String>()
-        val arr = JSONArray()
-        for (t in tabs) {
-            val o = JSONObject()
-            o.put("id", t.id)
-            o.put("env", t.envId)
-            o.put("url", t.url?.takeUnless { it.startsWith("about:") } ?: "")
-            o.put("title", t.title ?: "")
-            o.put("desktop", t.desktop)
-            o.put("pinned", t.pinned)
-            val stateJson = synchronized(t) {
-                if (t.sessionStateDirty) {
-                    // 已经异步生成的 JSON 可直接复用；尚未完成时才走同步兜底，确保退后台保存不丢快照。
-                    t.sessionStateJson ?: t.sessionState?.toString() ?: ""
-                } else {
-                    t.sessionStateJson ?: savedSessionStates[t.id] ?: t.sessionState?.toString() ?: ""
+        ) {
+            done()
+            return
+        }
+
+        val snapshots = tabs.map { tab ->
+            synchronized(tab) {
+                SaveSnapshot(
+                    tab = tab,
+                    id = tab.id,
+                    envId = tab.envId,
+                    url = tab.url,
+                    title = tab.title,
+                    desktop = tab.desktop,
+                    pinned = tab.pinned,
+                    changed = tab.changed,
+                    stateDirty = tab.sessionStateDirty,
+                    state = tab.sessionState,
+                    stateVersion = tab.sessionStateVersion,
+                    cachedStateJson = tab.sessionStateJson
+                )
+            }
+        }
+
+        try {
+            stateIo.execute {
+                var committed = false
+                val nextSessionStates = HashMap<String, String>()
+                try {
+                    val arr = JSONArray()
+                    for (snapshot in snapshots) {
+                        val o = JSONObject()
+                        o.put("id", snapshot.id)
+                        o.put("env", snapshot.envId)
+                        o.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
+                        o.put("title", snapshot.title ?: "")
+                        o.put("desktop", snapshot.desktop)
+                        o.put("pinned", snapshot.pinned)
+
+                        val stateJson = snapshot.cachedStateJson
+                            ?: savedSessionStates[snapshot.id]
+                            ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
+                            ?: ""
+                        o.put("sessionState", stateJson)
+                        if (stateJson.isNotEmpty()) nextSessionStates[snapshot.id] = stateJson
+                        arr.put(o)
+                    }
+                    val root = JSONObject()
+                    root.put("tabs", arr)
+                    root.put("current", currentId)
+                    val json = root.toString()
+                    committed = if (prefs.getString(KEY, null) == json) true
+                        else prefs.edit().putString(KEY, json).commit()
+                } catch (_: Exception) {
+                    committed = false
+                }
+
+                mainHandler.post {
+                    if (committed) {
+                        savedIds = snapshots.map { it.id }
+                        savedCurrent = currentId
+                        savedSessionStates.clear()
+                        savedSessionStates.putAll(nextSessionStates)
+                        for (snapshot in snapshots) {
+                            val tab = snapshot.tab
+                            synchronized(tab) {
+                                if (tab.id == snapshot.id &&
+                                    tab.envId == snapshot.envId &&
+                                    tab.url == snapshot.url &&
+                                    tab.title == snapshot.title &&
+                                    tab.desktop == snapshot.desktop &&
+                                    tab.pinned == snapshot.pinned
+                                ) {
+                                    tab.changed = false
+                                }
+                                if (tab.sessionStateVersion == snapshot.stateVersion &&
+                                    tab.sessionState === snapshot.state
+                                ) {
+                                    tab.sessionStateDirty = false
+                                    if (tab.sessionStateJson == null) {
+                                        tab.sessionStateJson = nextSessionStates[snapshot.id]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    done()
                 }
             }
-            o.put("sessionState", stateJson)
-            if (stateJson.isNotEmpty()) nextSessionStates[t.id] = stateJson
-            arr.put(o)
+        } catch (_: Exception) {
+            done()
         }
-        val root = JSONObject()
-        root.put("tabs", arr)
-        root.put("current", currentId)
-        val json = root.toString()
-        // 即使 JSON 相同，也更新本地快照缓存和 dirty 标记；但不重复写 SharedPreferences。
-        savedIds = tabs.map { it.id }
-        savedCurrent = currentId
-        savedSessionStates.clear()
-        savedSessionStates.putAll(nextSessionStates)
-        for (t in tabs) {
-            t.changed = false
-            t.sessionStateDirty = false
-            if (t.sessionState == null) t.sessionStateJson = nextSessionStates[t.id]
-        }
-        if (prefs.getString(KEY, null) == json) return
-        prefs.edit().putString(KEY, json).apply()
     }
 
     companion object {
