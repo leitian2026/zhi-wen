@@ -531,6 +531,7 @@ class BrowserActivity : Activity() {
                 // 后台标签发生了新导航，旧页面快照不再对应当前网址。
                 tab.sessionState = null
                 tab.sessionStateJson = null
+                tab.sessionStateDirty = true
                 tab.restoringSessionState = false
                 tab.changed = true
                 // 拦住由网页 / 扩展在后台触发的新导航；保存目标网址，切回时再加载。
@@ -550,6 +551,7 @@ class BrowserActivity : Activity() {
                 if (!tab.restoringSessionState) {
                     tab.sessionState = null
                     tab.sessionStateJson = null
+                    tab.sessionStateDirty = true
                     tab.changed = true
                 }
                 return
@@ -560,6 +562,7 @@ class BrowserActivity : Activity() {
             } else {
                 tab.sessionState = null
                 tab.sessionStateJson = null
+                tab.sessionStateDirty = true
                 tab.changed = true
             }
             diagLoadEvent(tab, "Gecko onPageStart")
@@ -1057,6 +1060,7 @@ class BrowserActivity : Activity() {
                 // 旧快照可能仍指向上一次完成的页面，不能在切回时优先恢复它。
                 prev.sessionState = null
                 prev.sessionStateJson = null
+                prev.sessionStateDirty = true
                 prev.restoringSessionState = false
                 prev.changed = true
                 prev.pendingUri = null
@@ -1204,6 +1208,7 @@ class BrowserActivity : Activity() {
         if (wasLoading) {
             tab.sessionState = null
             tab.sessionStateJson = null
+            tab.sessionStateDirty = true
             tab.changed = true
         }
         tab.restoringSessionState = false
@@ -1596,6 +1601,7 @@ class BrowserActivity : Activity() {
             // 清网站数据也必须清掉磁盘和内存里的 Gecko 快照，避免恢复历史、表单内容。
             t.sessionState = null
             t.sessionStateJson = null
+            t.sessionStateDirty = true
             t.restoringSessionState = false
             t.changed = true
             t.pendingUri = null
@@ -3410,6 +3416,7 @@ class BrowserActivity : Activity() {
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null
         tab.sessionStateJson = null
+        tab.sessionStateDirty = true
         tab.restoringSessionState = false
         tab.changed = true
         // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
