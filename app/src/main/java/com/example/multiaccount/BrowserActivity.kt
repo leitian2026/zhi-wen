@@ -5948,7 +5948,7 @@ class BrowserActivity : Activity() {
             iconFetching = site
             val app = applicationContext
             Thread {
-                val ok = Favicons.fetch(app, site)
+                val ok = Favicons.fetch(app, site, Favicons.FetchControl())
                 val bmp = if (ok) Favicons.load(app, site) else null
                 runOnUiThread { onIconFetched(site, bmp) }
             }.start()
