@@ -241,6 +241,8 @@ class BrowserActivity : Activity() {
     private var youtubeChatExtension: WebExtension? = null
     private val youtubeChatPorts = HashMap<String, WebExtension.Port>()
     private val youtubeChatPending = HashMap<String, JSONObject>()
+    /** 同一标签只保留最新的聊天启用回调，避免重复点击造成多次发送 / 过早停用。 */
+    private val youtubeChatInFlightTabs = HashSet<String>()
     /** 点快捷方式后等网页加载完再拉图标（按标签 id）；换了别的加载或关掉会话就作废。 */
     private val iconAfterLoad = HashMap<String, () -> Unit>()
     private val translationActivationUrls = HashMap<String, String>()
@@ -251,8 +253,10 @@ class BrowserActivity : Activity() {
     /** 内置扩展正在停用（回调还没回来）。期间的启用请求先排队，停用完成后再启用。 */
     private var translationDisabling = false
     private var youtubeChatDisabling = false
-    private val translationAfterDisable = ArrayList<() -> Unit>()
-    private val youtubeChatAfterDisable = ArrayList<() -> Unit>()
+    private var translationEnsuring = false
+    private var youtubeChatEnsuring = false
+    private val translationActivationWaiters = ArrayList<BuiltinActivationWaiter>()
+    private val youtubeChatActivationWaiters = LinkedHashMap<String, BuiltinActivationWaiter>()
     /** 当前标签已展开直播下方实时聊天的标签 ID。 */
     private val youtubeChatExpandedTabs = HashSet<String>()
     /** 翻译栏：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
@@ -297,6 +301,10 @@ class BrowserActivity : Activity() {
     // 收进主菜单的扩展动作：打开菜单时由 collectExtensionMenuActions 收集
     private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
+    private class BuiltinActivationWaiter(
+        val onReady: () -> Unit,
+        val onFailure: (() -> Unit)?
+    )
     private class StripTab(val root: View, val label: TextView, val close: ImageView)
     private class TileViews(val badge: TextView, val label: TextView)
     private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
@@ -400,6 +408,8 @@ class BrowserActivity : Activity() {
                 }
                 youtubeChatExpandedTabs.remove(tab.id)
                 youtubeChatPending.remove(tab.id)
+                youtubeChatActivationWaiters.remove(tab.id)
+                youtubeChatInFlightTabs.remove(tab.id)
                 maybeDisableYoutubeChatExtension()
             }
             val oldTitle = tab.title
@@ -1156,9 +1166,12 @@ class BrowserActivity : Activity() {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         translationPendingCommands.remove(tab.id)
         youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
-        val hadChat = tab.id in youtubeChatExpandedTabs || youtubeChatPending.containsKey(tab.id)
+        val hadChat = tab.id in youtubeChatExpandedTabs || youtubeChatPending.containsKey(tab.id) ||
+            tab.id in youtubeChatInFlightTabs || youtubeChatActivationWaiters.containsKey(tab.id)
         val hadTranslate = tab.id in translateBarTabs || tab.id in translateState
         youtubeChatPending.remove(tab.id)
+        youtubeChatActivationWaiters.remove(tab.id)
+        youtubeChatInFlightTabs.remove(tab.id)
         youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
         iconAfterLoad.remove(tab.id)
@@ -1605,13 +1618,19 @@ class BrowserActivity : Activity() {
         if (diagOn) {
             diagEvent("直播聊天：点击 标签=${tab.id.take(8)} 记录已展开=${!expanded} 已连上页面=${youtubeChatPorts.containsKey(tab.id)} 扩展启用=${youtubeChatExtension?.metaData?.enabled}")
         }
-        ensureYoutubeChatExtension(onFailure = { youtubeChatPending.remove(tab.id) }) {
+        ensureYoutubeChatExtension(tab.id, onFailure = {
+            youtubeChatPending.remove(tab.id)
+        }) {
             val pending = youtubeChatPending.remove(tab.id) ?: return@ensureYoutubeChatExtension
             youtubeChatPorts[tab.id]?.let { port ->
                 try {
                     port.postMessage(pending)
+                    youtubeChatInFlightTabs.add(tab.id)
                     if (diagOn) diagEvent("直播聊天：命令已发送 标签=${tab.id.take(8)}")
-                } catch (_: Exception) { Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show() }
+                } catch (_: Exception) {
+                    youtubeChatPending[tab.id] = pending
+                    Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show()
+                }
             } ?: run {
                 youtubeChatPending[tab.id] = pending
                 if (diagOn) diagEvent("直播聊天：扩展就绪但页面还没连上，命令挂起等待连接 标签=${tab.id.take(8)}")
@@ -3240,13 +3259,17 @@ class BrowserActivity : Activity() {
 
     /** 仅用户点击翻译按钮时安装 / 启用翻译扩展。 */
     private fun ensureTranslationExtension(onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
-        if (translationDisabling) {
-            translationAfterDisable.add {
-                if (translationPendingCommands.isNotEmpty()) ensureTranslationExtension(onReady, onFailure)
-            }
-            return
-        }
         translationRequested = true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
+        translationActivationWaiters.add(BuiltinActivationWaiter(onReady, onFailure))
+        // 停用尚未完成或已有启用流程时，只登记请求；绝不并发调用 ensureBuiltIn / enable。
+        if (translationDisabling || translationEnsuring) return
+        startTranslationActivation()
+    }
+
+    private fun startTranslationActivation() {
+        if (isDestroyed || translationDisabling || translationEnsuring || translationActivationWaiters.isEmpty()) return
+        translationEnsuring = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         val old = translationExtension
         // 首次安装、旧版本更新或重新启用时，Firefox 会向已打开页面注入 content script。
@@ -3259,19 +3282,34 @@ class BrowserActivity : Activity() {
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                val readyExtension = extension
-                if (readyExtension == null) {
-                    onFailure?.invoke()
+                if (extension == null) {
+                    finishTranslationActivation(false)
                     return@Consumer
                 }
-                translationExtension = readyExtension
-                activateTranslationExtension(readyExtension, onReady, onFailure)
+                translationExtension = extension
+                activateTranslationExtension(
+                    extension,
+                    onReady = { finishTranslationActivation(true) },
+                    onFailure = { finishTranslationActivation(false) }
+                )
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 if (!isDestroyed) Toast.makeText(this, "翻译组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-                onFailure?.invoke()
+                finishTranslationActivation(false)
             }
         )
+    }
+
+    private fun finishTranslationActivation(success: Boolean) {
+        translationEnsuring = false
+        val waiters = translationActivationWaiters.toList()
+        translationActivationWaiters.clear()
+        if (!isDestroyed) {
+            for (waiter in waiters) {
+                if (success) waiter.onReady() else waiter.onFailure?.invoke()
+            }
+            if (translationActivationWaiters.isNotEmpty()) startTranslationActivation()
+        }
     }
 
     private fun activateTranslationExtension(extension: WebExtension, onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
@@ -3325,10 +3363,11 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 【排查记号 81】停用翻译扩展；调用时机见 releaseBuiltInsForNewPage。 */
+    /** 【排查记号 81】停用翻译扩展；停用完成前到达的新请求会合并等待，不与停用并发。 */
     private fun maybeDisableTranslationExtension() {
         val extension = translationExtension ?: return
-        if (translationDisabling || translateBarTabs.isNotEmpty() || translateState.isNotEmpty() || !extension.metaData.enabled) return
+        if (translationDisabling || translationEnsuring || translationActivationWaiters.isNotEmpty() ||
+            translateBarTabs.isNotEmpty() || translateState.isNotEmpty() || !extension.metaData.enabled) return
         translationDisabling = true
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
@@ -3337,52 +3376,72 @@ class BrowserActivity : Activity() {
                 translationPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts.clear()
                 translationActivationUrls.clear()
-                // 停用期间用户又点了翻译时，新命令要留着
-                if (translationAfterDisable.isEmpty()) translationPendingCommands.clear()
+                if (translationActivationWaiters.isEmpty()) translationPendingCommands.clear()
                 translationDisabling = false
-                runAfterDisable(translationAfterDisable)
+                // 停用完成后只启动一次合并后的启用流程，回调再逐个交付给原请求。
+                startTranslationActivation()
             },
             GeckoResult.Consumer<Throwable?> {
                 translationDisabling = false
-                // 没停掉：原来的连接还在，排队的命令直接发给它
+                // 停用失败时旧连接仍可用；先把已有端口的待发命令交付，再唤醒等待者。
                 for ((id, port) in translationPorts) {
                     val command = translationPendingCommands.remove(id) ?: continue
                     try { port.postMessage(command) } catch (_: Exception) { translateState.remove(id) }
                 }
-                runAfterDisable(translationAfterDisable)
+                if (extension.metaData.enabled) finishTranslationActivation(true)
+                else startTranslationActivation()
                 if (!isDestroyed) updateTranslateBar()
             }
         )
     }
 
-    private fun ensureYoutubeChatExtension(onFailure: () -> Unit, onReady: () -> Unit) {
-        if (youtubeChatDisabling) {
-            youtubeChatAfterDisable.add {
-                if (youtubeChatPending.isNotEmpty()) ensureYoutubeChatExtension(onFailure, onReady)
-            }
-            return
-        }
+    private fun ensureYoutubeChatExtension(tabId: String, onFailure: () -> Unit, onReady: () -> Unit) {
         youtubeChatRequested = true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
+        // 同一标签反复点击只更新该标签的回调；其他标签各自保留一份请求。
+        youtubeChatActivationWaiters[tabId] = BuiltinActivationWaiter(onReady, onFailure)
+        if (youtubeChatDisabling || youtubeChatEnsuring) return
+        startYoutubeChatActivation()
+    }
+
+    private fun startYoutubeChatActivation() {
+        if (isDestroyed || youtubeChatDisabling || youtubeChatEnsuring || youtubeChatActivationWaiters.isEmpty()) return
+        youtubeChatEnsuring = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         // 即使扩展对象已存在也调用 ensureBuiltIn，确保随 APK 更新内置扩展版本。
         extensionController.ensureBuiltIn(YOUTUBE_CHAT_EXTENSION_URI, YOUTUBE_CHAT_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                val readyExtension = extension
-                if (readyExtension == null) {
-                    onFailure()
+                if (extension == null) {
+                    finishYoutubeChatActivation(false)
                     return@Consumer
                 }
-                youtubeChatExtension = readyExtension
-                activateYoutubeChatExtension(readyExtension, onReady, onFailure)
+                youtubeChatExtension = extension
+                activateYoutubeChatExtension(
+                    extension,
+                    onReady = { finishYoutubeChatActivation(true) },
+                    onFailure = { finishYoutubeChatActivation(false) }
+                )
             },
             GeckoResult.Consumer<Throwable?> { error ->
-                if (!isDestroyed) {
-                    Toast.makeText(this, "直播聊天组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
-                    onFailure()
-                }
+                if (!isDestroyed) Toast.makeText(this, "直播聊天组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                finishYoutubeChatActivation(false)
             }
         )
+    }
+
+    private fun finishYoutubeChatActivation(success: Boolean) {
+        youtubeChatEnsuring = false
+        val waiters = youtubeChatActivationWaiters.values.toList()
+        youtubeChatActivationWaiters.clear()
+        if (!isDestroyed) {
+            for (waiter in waiters) {
+                if (success) waiter.onReady() else waiter.onFailure?.invoke()
+            }
+            if (youtubeChatActivationWaiters.isNotEmpty()) startYoutubeChatActivation()
+            else if (success && youtubeChatPending.isEmpty() && youtubeChatInFlightTabs.isEmpty() &&
+                youtubeChatExpandedTabs.isEmpty()) maybeDisableYoutubeChatExtension()
+        }
     }
 
     private fun activateYoutubeChatExtension(extension: WebExtension, onReady: () -> Unit, onFailure: () -> Unit) {
@@ -3406,23 +3465,12 @@ class BrowserActivity : Activity() {
         )
     }
 
-    private fun runAfterDisable(queue: ArrayList<() -> Unit>) {
-        val jobs = queue.toList()
-        queue.clear()
-        if (!isDestroyed) jobs.forEach { it() }
-    }
-
-    /** 两个内置扩展都已停用时记下来，下次冷启动就不用等扩展列表；只由启动读列表和停用成功的回调调用。 */
-    private fun syncBuiltinIdleFlag() {
-        val idle = translationExtension?.metaData?.enabled != true &&
-            youtubeChatExtension?.metaData?.enabled != true
-        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, !idle)
-    }
-
-    /** 【排查记号 82】停用直播聊天扩展；调用时机见 releaseBuiltInsForNewPage。 */
+    /** 【排查记号 82】停用直播聊天扩展；停用完成前到达的新请求会合并等待，不与停用并发。 */
     private fun maybeDisableYoutubeChatExtension() {
         val extension = youtubeChatExtension ?: return
-        if (youtubeChatDisabling || youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
+        if (youtubeChatDisabling || youtubeChatEnsuring || youtubeChatActivationWaiters.isNotEmpty() ||
+            youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() ||
+            youtubeChatInFlightTabs.isNotEmpty() || !extension.metaData.enabled) return
         youtubeChatDisabling = true
         if (diagOn) diagEvent("直播聊天：停用聊天扩展")
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
@@ -3432,13 +3480,21 @@ class BrowserActivity : Activity() {
                 youtubeChatPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 youtubeChatPorts.clear()
                 youtubeChatDisabling = false
-                runAfterDisable(youtubeChatAfterDisable)
+                startYoutubeChatActivation()
             },
             GeckoResult.Consumer<Throwable?> {
                 youtubeChatDisabling = false
-                runAfterDisable(youtubeChatAfterDisable)
+                if (extension.metaData.enabled) finishYoutubeChatActivation(true)
+                else startYoutubeChatActivation()
             }
         )
+    }
+
+    /** 两个内置扩展都已停用时记下来，下次冷启动就不用等扩展列表；只由启动读列表和停用成功的回调调用。 */
+    private fun syncBuiltinIdleFlag() {
+        val idle = translationExtension?.metaData?.enabled != true &&
+            youtubeChatExtension?.metaData?.enabled != true
+        BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, !idle)
     }
 
     private fun translationMessageDelegate(tab: Tab): WebExtension.MessageDelegate =
@@ -3559,6 +3615,7 @@ class BrowserActivity : Activity() {
                                 if (diagOn) diagEvent("直播聊天：回报来自旧连接，已忽略 标签=${tab.id.take(8)}")
                                 return@runOnUiThread
                             }
+                            youtubeChatInFlightTabs.remove(tab.id)
                             val expanded = data.optBoolean("expanded")
                             if (diagOn) {
                                 diagEvent("直播聊天：收到页面回报 标签=${tab.id.take(8)} success=${data.optBoolean("success")} expanded=$expanded error=${data.optString("error", "")}")
@@ -3579,11 +3636,20 @@ class BrowserActivity : Activity() {
                     override fun onDisconnect(port: WebExtension.Port) {
                         if (youtubeChatPorts[tab.id] === port) {
                             youtubeChatPorts.remove(tab.id)
+                            youtubeChatInFlightTabs.remove(tab.id)
                             if (diagOn) runOnUiThread { diagEvent("直播聊天：页面连接断开 标签=${tab.id.take(8)}") }
+                            maybeDisableYoutubeChatExtension()
                         }
                     }
                 })
-                youtubeChatPending.remove(tab.id)?.let { try { port.postMessage(it) } catch (_: Exception) { } }
+                youtubeChatPending.remove(tab.id)?.let { pending ->
+                    try {
+                        port.postMessage(pending)
+                        youtubeChatInFlightTabs.add(tab.id)
+                    } catch (_: Exception) {
+                        youtubeChatPending[tab.id] = pending
+                    }
+                }
             }
         }
 

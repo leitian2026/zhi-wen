@@ -209,4 +209,5 @@
 - 新功能和修改不能跟网页一起加载。
 - **【排查记号 81/82】翻译或直播聊天出问题，先查 `releaseBuiltInsForNewPage`**：标签开始加载新网页（`onPageStart`，含刷新）时立即清翻译 / 聊天状态，没有别的标签在用就停用扩展（`maybeDisableTranslationExtension` / `maybeDisableYoutubeChatExtension`）。停用是异步的，新网页偶尔仍可能被注入一次。
 - 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 第一次用到才读库（`ensureLoaded`，新增公开方法要先调用它）；快捷方式图标回到起始页时才拉（`iconsWanted`）。
+- 内置翻译 / 聊天扩展的启停必须串行化：停用期间的新启用请求先暂存，停用回调完成后只启动一次启用流程；启用过程中合并请求；聊天命令发送后到收到页面回报前视为进行中，不得提前停用。
 - 没有启用的扩展时（`BrowserPrefs.userExtensionsMayBeEnabled` 为 false，且内置扩展已确认停用），启动不读扩展列表，也不调用 `setTabActive`、不刷新扩展按钮栏。**新增任何安装 / 启用扩展的入口时，必须先调 `setUserExtensionsMayBeEnabled(true)`**，否则下次启动扩展不显示、收不到回调。
