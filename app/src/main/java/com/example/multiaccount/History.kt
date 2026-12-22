@@ -207,7 +207,7 @@ class History(context: Context) {
     fun saveIfDirty() {
         val hasPendingRecords = synchronized(pendingRecordsLock) { pendingRecords.isNotEmpty() }
         if (!hasPendingRecords && changed.isEmpty() && removed.isEmpty()) return
-        // 退出前确保加载期间排队的记录也被合并并写盘；网页完成回调本身不走这里。 
+        // 退出前确保加载期间排队的记录也被合并并写盘；网页完成回调本身不走这里。
         ensureLoaded()
         if (changed.isEmpty() && removed.isEmpty()) return
         if (legacyMode) {
