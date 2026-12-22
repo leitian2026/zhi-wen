@@ -1611,10 +1611,18 @@ class BrowserActivity : Activity() {
         val videoId = Uri.parse(chatUrl).getQueryParameter("v") ?: return
         // 展开还是收起由网页脚本按页面上有没有聊天面板决定（toggle=true）；
         // expanded 只是 App 的记录，给没有 toggle 标记的旧脚本用
-        val expanded = tab.id !in youtubeChatExpandedTabs
+        val alreadyPending = youtubeChatPending.containsKey(tab.id)
+        val effectiveExpanded = youtubeChatPending[tab.id]?.optBoolean("expanded")
+            ?: if (tab.id in youtubeChatInFlightTabs) tab.id !in youtubeChatExpandedTabs
+            else tab.id in youtubeChatExpandedTabs
+        val expanded = !effectiveExpanded
         val message = JSONObject().put("type", "youtubeChatToggle").put("toggle", true)
             .put("expanded", expanded).put("videoId", videoId)
         youtubeChatPending[tab.id] = message
+        // 已有命令正在执行 / 等待启用或页面连接时，只更新最新目标，等当前流程交付。
+        if (tab.id in youtubeChatInFlightTabs || tab.id in youtubeChatActivationWaiters ||
+            (alreadyPending && youtubeChatExtension?.metaData?.enabled == true &&
+                !youtubeChatPorts.containsKey(tab.id))) return
         if (diagOn) {
             diagEvent("直播聊天：点击 标签=${tab.id.take(8)} 记录已展开=${!expanded} 已连上页面=${youtubeChatPorts.containsKey(tab.id)} 扩展启用=${youtubeChatExtension?.metaData?.enabled}")
         }
@@ -3635,6 +3643,16 @@ class BrowserActivity : Activity() {
                                 if (tab === current) Toast.makeText(this@BrowserActivity,
                                     data.optString("error", "无法展开直播实时聊天"), Toast.LENGTH_LONG).show()
                                 maybeDisableYoutubeChatExtension()
+                            }
+                            // 用户在上一条命令执行期间又点了聊天：等上一条回报后再发送最新目标。
+                            val next = youtubeChatPending.remove(tab.id)
+                            if (next != null) {
+                                try {
+                                    port.postMessage(next)
+                                    youtubeChatInFlightTabs.add(tab.id)
+                                } catch (_: Exception) {
+                                    youtubeChatPending[tab.id] = next
+                                }
                             }
                         }
                     }
