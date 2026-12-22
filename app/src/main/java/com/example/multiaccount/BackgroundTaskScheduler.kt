@@ -31,7 +31,14 @@ internal class BackgroundTaskScheduler {
     private val queuedIds = HashSet<String>()
     private var sequence = 0L
     private var foregroundLoading = false
+    private var appInForeground = false
     private var runningId: String? = null
+
+    /** 后台时不启动新任务；回到前台后由生命周期事件恢复队列。 */
+    fun setAppInForeground(foreground: Boolean) {
+        appInForeground = foreground
+        if (foreground) dispatch()
+    }
 
     fun setForegroundLoading(loading: Boolean) {
         foregroundLoading = loading
@@ -91,7 +98,7 @@ internal class BackgroundTaskScheduler {
     }
 
     private fun dispatch() {
-        if (foregroundLoading || runningId != null) return
+        if (!appInForeground || foregroundLoading || runningId != null) return
         while (queued.isNotEmpty()) {
             val task = queued.poll()
             if (!queuedIds.remove(task.id)) continue
