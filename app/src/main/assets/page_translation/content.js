@@ -5,8 +5,16 @@
   let runtime = null;
   let loading = false;
   const pending = [];
+  let diagPromise = null;
   port.onMessage.addListener(message => {
     if (!message || typeof message !== "object") return;
+    if (message.type === "diagNetworkTiming" || message.type === "diagMedia") {
+      if (!diagPromise) {
+        diagPromise = import(browser.runtime.getURL("diag.js")).then(module => module.createDiagRuntime(port));
+      }
+      diagPromise.then(diag => diag.handleMessage(message)).catch(() => {});
+      return;
+    }
     if (message.type === "restore" || message.type === "query") {
       if (runtime) runtime.handleMessage(message);
       else if (message.type === "restore") {

@@ -228,6 +228,8 @@ class BrowserActivity : Activity() {
     private var youtubeChatExtension: WebExtension? = null
     private val youtubeChatPorts = HashMap<String, WebExtension.Port>()
     private val youtubeChatPending = HashMap<String, JSONObject>()
+    /** 点快捷方式后等网页加载完再拉图标（按标签 id）；换了别的加载或关掉会话就作废。 */
+    private val iconAfterLoad = HashMap<String, () -> Unit>()
     private val translationActivationUrls = HashMap<String, String>()
     /** 用户点击“翻译”后等待内容脚本连通的单次命令；打开翻译栏本身不启用扩展。 */
     private val translationPendingCommands = HashMap<String, JSONObject>()
@@ -518,6 +520,8 @@ class BrowserActivity : Activity() {
                 pageLoadDurations[tab.id] = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
             }
             if (success) recordHistory(tab)
+            val iconJob = iconAfterLoad.remove(tab.id)
+            if (success) iconJob?.invoke()
             if (tab === current) updatePageTime(tab)
             if (tab.started) markPainted(tab)
             if (tab === current) {
@@ -1120,9 +1124,15 @@ class BrowserActivity : Activity() {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         translationPendingCommands.remove(tab.id)
         youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        val hadChat = tab.id in youtubeChatExpandedTabs || youtubeChatPending.containsKey(tab.id)
+        val hadTranslate = tab.id in translateBarTabs || tab.id in translateState
         youtubeChatPending.remove(tab.id)
         youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
+        iconAfterLoad.remove(tab.id)
+        // 这个标签用过聊天 / 翻译：没有别的标签在用就马上停用扩展，不等下一个网页
+        if (hadChat) maybeDisableYoutubeChatExtension()
+        if (hadTranslate) maybeDisableTranslationExtension()
         tab.homeFrom = null
         tab.homeTitle = null
         tab.homeViaBack = false
@@ -2745,8 +2755,10 @@ class BrowserActivity : Activity() {
             current?.let { tab ->
                 diagLoadBegin(tab, "点击起始页快捷方式", sc.url)
                 load(tab, sc.url)
+                if (sc.icon == null) {
+                    iconAfterLoad[tab.id] = { if (shortcuts.contains(sc)) ensureIcon(sc, item) }
+                }
             }
-            ensureIcon(sc, item)
         }
         item.setOnLongClickListener {
             showShortcutMenu(sc, item)
@@ -2770,7 +2782,7 @@ class BrowserActivity : Activity() {
         label.text = sc.name
     }
 
-    /** 点击快捷方式时，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
+    /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
     private fun ensureIcon(sc: Shortcut, item: View) {
         if (sc.icon != null || sc.fetching) return
         val url = sc.url
@@ -2964,6 +2976,7 @@ class BrowserActivity : Activity() {
     private fun load(tab: Tab, uri: String) {
         // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
         diagLoadBegin(tab, "开始导航", uri)
+        iconAfterLoad.remove(tab.id)
         val old = tab.url
         // 从起始页打开网页：先显示白色遮罩，直到新页面首绘（见 updateLocation / markPainted）
         if (old == null) {
