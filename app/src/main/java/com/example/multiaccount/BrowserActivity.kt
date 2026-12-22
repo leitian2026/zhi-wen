@@ -74,6 +74,7 @@ import java.util.Collections
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 import java.lang.ref.WeakReference
 
 /**
@@ -246,6 +247,8 @@ class BrowserActivity : Activity() {
     private lateinit var extensionController: WebExtensionController
     private var translationExtension: WebExtension? = null
     private val translationPorts = HashMap<String, WebExtension.Port>()
+    /** 每个标签正在执行的翻译请求线程；页面关闭 / 恢复原文时主动断开其 HTTP 连接。 */
+    private val translationWorkers = ConcurrentHashMap<String, MutableSet<Thread>>()
     private var youtubeChatExtension: WebExtension? = null
     private val youtubeChatPorts = HashMap<String, WebExtension.Port>()
     private val youtubeChatPending = HashMap<String, JSONObject>()
@@ -994,6 +997,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        translationWorkers.keys.toList().forEach { cancelTranslationRequests(it) }
         prompts.cancelPendingFile()
         downloadsPage.hide()
         accountPickerPopup?.dismiss()
@@ -3976,7 +3980,7 @@ class BrowserActivity : Activity() {
                                 val requestId = data.optInt("id")
                                 val engine = data.optString("engine", "google")
                                 val target = data.optString("target", "zh-CN")
-                                Thread {
+                                val worker = Thread {
                                     val reply = JSONObject()
                                         .put("type", "batchResult")
                                         .put("id", requestId)
@@ -3985,13 +3989,22 @@ class BrowserActivity : Activity() {
                                         reply.put("translations", JSONArray(translated))
                                     } catch (e: Exception) {
                                         reply.put("error", e.message ?: "翻译请求失败")
+                                    } finally {
+                                        translationWorkers[tab.id]?.let { workers ->
+                                            workers.remove(Thread.currentThread())
+                                            if (workers.isEmpty()) translationWorkers.remove(tab.id, workers)
+                                        }
                                     }
                                     runOnUiThread {
                                         if (!isDestroyed && translationPorts[tab.id] === port) {
                                             try { port.postMessage(reply) } catch (_: Exception) { }
                                         }
                                     }
-                                }.start()
+                                }
+                                translationWorkers.computeIfAbsent(tab.id) {
+                                    Collections.newSetFromMap(ConcurrentHashMap<Thread, Boolean>())
+                                }.add(worker)
+                                worker.start()
                             }
                             "failed" -> {
                                 val reason = data.optString("message", "翻译失败")
@@ -4205,7 +4218,13 @@ class BrowserActivity : Activity() {
         if (hadPending || hadWaiter || wasInFlight || wasExpanded) maybeDisableYoutubeChatExtension()
     }
 
+    private fun cancelTranslationRequests(tabId: String) {
+        val workers = translationWorkers.remove(tabId) ?: return
+        workers.toList().forEach { TranslationService.cancel(it) }
+    }
+
     private fun resetTranslateState(tabId: String) {
+        cancelTranslationRequests(tabId)
         translateBarTabs.remove(tabId)
         translateState.remove(tabId)
         translateSourceLang.remove(tabId)
@@ -4225,6 +4244,7 @@ class BrowserActivity : Activity() {
 
     private fun closeTranslateBar() {
         val tab = current ?: return
+        cancelTranslationRequests(tab.id)
         translateBarTabs.remove(tab.id)
         val wasPending = translationPendingCommands.remove(tab.id) != null
         if (!wasPending && translateState[tab.id] != null) {
@@ -4242,6 +4262,7 @@ class BrowserActivity : Activity() {
         when (translateState[tab.id]) {
             1 -> Unit
             2 -> if (sendTranslationCommand("restore")) {
+                cancelTranslationRequests(tab.id)
                 translateState.remove(tab.id)
                 updateTranslateBar()
             }
