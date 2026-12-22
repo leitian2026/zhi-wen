@@ -245,7 +245,9 @@ class BrowserActivity : Activity() {
     private val youtubeChatInFlightTabs = HashSet<String>()
     /** 点快捷方式后等网页加载完再拉图标（按标签 id）；换了别的加载或关掉会话就作废。 */
     private val iconAfterLoad = HashMap<String, () -> Unit>()
-    private val translationActivationUrls = HashMap<String, String>()
+    /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
+    private val translationInjector = BuiltinInjector(TRANSLATION_NATIVE_APP)
+    private val youtubeChatInjector = BuiltinInjector(YOUTUBE_CHAT_NATIVE_APP)
     /** 用户点击“翻译”后等待内容脚本连通的单次命令；打开翻译栏本身不启用扩展。 */
     private val translationPendingCommands = HashMap<String, JSONObject>()
     private var translationRequested = false
@@ -410,6 +412,7 @@ class BrowserActivity : Activity() {
                 youtubeChatPending.remove(tab.id)
                 youtubeChatActivationWaiters.remove(tab.id)
                 youtubeChatInFlightTabs.remove(tab.id)
+                youtubeChatInjector.cancel(tab.id)
                 maybeDisableYoutubeChatExtension()
             }
             val oldTitle = tab.title
@@ -778,6 +781,8 @@ class BrowserActivity : Activity() {
         for (port in youtubeChatPorts.values) try { port.disconnect() } catch (_: Exception) { }
         youtubeChatPorts.clear()
         youtubeChatPending.clear()
+        translationInjector.release()
+        youtubeChatInjector.release()
         for (extension in installedExtensions.values) {
             extension.setActionDelegate(null)
             extension.setTabDelegate(null)
@@ -1015,12 +1020,6 @@ class BrowserActivity : Activity() {
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
         s.setPromptDelegate(prompts.delegate({ tab.url?.let { hostOf(it) } ?: "网页提示" }) { tab.envId })
-        translationExtension?.takeIf { it.metaData.enabled }?.let { extension ->
-            s.webExtensionController.setMessageDelegate(extension, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP)
-        }
-        youtubeChatExtension?.takeIf { it.metaData.enabled }?.let { extension ->
-            s.webExtensionController.setMessageDelegate(extension, youtubeChatMessageDelegate(tab), YOUTUBE_CHAT_NATIVE_APP)
-        }
         return s
     }
 
@@ -1163,6 +1162,8 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        translationInjector.cancel(tab.id)
+        youtubeChatInjector.cancel(tab.id)
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         translationPendingCommands.remove(tab.id)
         youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
@@ -1641,8 +1642,27 @@ class BrowserActivity : Activity() {
                 }
             } ?: run {
                 youtubeChatPending[tab.id] = pending
-                if (diagOn) diagEvent("直播聊天：扩展就绪但页面还没连上，命令挂起等待连接 标签=${tab.id.take(8)}")
+                if (diagOn) diagEvent("直播聊天：扩展就绪，注入当前标签 标签=${tab.id.take(8)}")
+                injectYoutubeChat(tab)
             }
+        }
+    }
+
+    /** 把聊天入口脚本注入这个标签；脚本连上后由 onConnect 发送挂起的命令。 */
+    private fun injectYoutubeChat(tab: Tab) {
+        val session = tab.session
+        if (session == null) {
+            youtubeChatPending.remove(tab.id)
+            return
+        }
+        youtubeChatExtension?.let {
+            session.webExtensionController.setMessageDelegate(it, youtubeChatMessageDelegate(tab), YOUTUBE_CHAT_NATIVE_APP)
+        }
+        youtubeChatInjector.inject(tab.id, session) { reason ->
+            youtubeChatPending.remove(tab.id)
+            if (diagOn) diagEvent("直播聊天：注入失败 标签=${tab.id.take(8)} $reason")
+            if (tab === current) Toast.makeText(this, "无法展开直播实时聊天：$reason", Toast.LENGTH_LONG).show()
+            maybeDisableYoutubeChatExtension()
         }
     }
 
@@ -3279,13 +3299,6 @@ class BrowserActivity : Activity() {
         if (isDestroyed || translationDisabling || translationEnsuring || translationActivationWaiters.isEmpty()) return
         translationEnsuring = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
-        val old = translationExtension
-        // 首次安装、旧版本更新或重新启用时，Firefox 会向已打开页面注入 content script。
-        if (old == null || !old.metaData.enabled) {
-            for (item in tabs) {
-                if (item.session != null) translationActivationUrls[item.id] = item.url ?: ""
-            }
-        }
         // 即使扩展对象已存在也要调用 ensureBuiltIn：它会按 manifest version 更新旧安装。
         extensionController.ensureBuiltIn(TRANSLATION_EXTENSION_URI, TRANSLATION_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
@@ -3321,11 +3334,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun activateTranslationExtension(extension: WebExtension, onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
-        for (item in tabs) {
-            val session = item.session ?: continue
-            if (!extension.metaData.enabled) translationActivationUrls[item.id] = item.url ?: ""
-            session.webExtensionController.setMessageDelegate(extension, translationMessageDelegate(item), TRANSLATION_NATIVE_APP)
-        }
+        // 启用前先接好后台脚本的连接；网页端的委托在注入某个标签时才设置
+        translationInjector.attach(extension)
         if (extension.metaData.enabled) { onReady(); return }
         enableBuiltInExtension(
             extension,
@@ -3383,7 +3393,7 @@ class BrowserActivity : Activity() {
                 syncBuiltinIdleFlag()
                 translationPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts.clear()
-                translationActivationUrls.clear()
+                translationInjector.reset()
                 if (translationActivationWaiters.isEmpty()) translationPendingCommands.clear()
                 translationDisabling = false
                 // 停用完成后只启动一次合并后的启用流程，回调再逐个交付给原请求。
@@ -3455,10 +3465,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun activateYoutubeChatExtension(extension: WebExtension, onReady: () -> Unit, onFailure: () -> Unit) {
-        for (item in tabs) {
-            val session = item.session ?: continue
-            session.webExtensionController.setMessageDelegate(extension, youtubeChatMessageDelegate(item), YOUTUBE_CHAT_NATIVE_APP)
-        }
+        youtubeChatInjector.attach(extension)
         if (extension.metaData.enabled) { onReady(); return }
         enableBuiltInExtension(
             extension,
@@ -3489,6 +3496,7 @@ class BrowserActivity : Activity() {
                 syncBuiltinIdleFlag()
                 youtubeChatPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 youtubeChatPorts.clear()
+                youtubeChatInjector.reset()
                 youtubeChatDisabling = false
                 startYoutubeChatActivation()
             },
@@ -3510,14 +3518,13 @@ class BrowserActivity : Activity() {
     private fun translationMessageDelegate(tab: Tab): WebExtension.MessageDelegate =
         object : WebExtension.MessageDelegate {
             override fun onConnect(port: WebExtension.Port) {
+                // 只收这个标签当前会话、且用户还在等结果的连接；请求已取消的注入直接断开
+                if (port.sender.session !== tab.session || tab.id !in translationPendingCommands) {
+                    try { port.disconnect() } catch (_: Exception) { }
+                    return
+                }
                 translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts[tab.id] = port
-                // 按需启用时当前页面没有导航；无激活标记的连接才视为新页面。
-                val activationUrl = translationActivationUrls.remove(tab.id)
-                if ((activationUrl == null || activationUrl != (tab.url ?: "")) && tab.id !in translationPendingCommands) {
-                    resetTranslateState(tab.id)
-                    maybeDisableTranslationExtension()
-                }
                 if (tab === current) updateTranslateBar()
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
@@ -3612,6 +3619,10 @@ class BrowserActivity : Activity() {
     private fun youtubeChatMessageDelegate(tab: Tab): WebExtension.MessageDelegate =
         object : WebExtension.MessageDelegate {
             override fun onConnect(port: WebExtension.Port) {
+                if (port.sender.session !== tab.session || !youtubeChatPending.containsKey(tab.id)) {
+                    try { port.disconnect() } catch (_: Exception) { }
+                    return
+                }
                 youtubeChatPorts.remove(tab.id)?.let {
                     youtubeChatInFlightTabs.remove(tab.id)
                     try { it.disconnect() } catch (_: Exception) { }
@@ -3753,18 +3764,24 @@ class BrowserActivity : Activity() {
     /**
      * 【排查记号 81/82：翻译或直播聊天出问题，先查这里】
      * 这个标签开始加载一个新网页（含刷新、点链接）时，旧网页上的翻译 / 聊天已经不存在：
-     * 马上清状态，没有别的标签在用就停用扩展，让新网页尽量不被注入。
-     * 用户刚点了“翻译”/“展开聊天”、命令还没发出去时（pending）不动。
+     * 马上清状态、取消未完成的注入和待发命令，没有别的标签在用就停用扩展。
      */
     private fun releaseBuiltInsForNewPage(tab: Tab) {
-        if (tab.id !in translationPendingCommands && (tab.id in translateBarTabs || tab.id in translateState)) {
+        // 旧页面的入口脚本和未完成的注入都作废；新页面要用户再点一次才会注入
+        translationInjector.cancel(tab.id)
+        youtubeChatInjector.cancel(tab.id)
+        translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
+        if (tab.id in translateBarTabs || tab.id in translateState) {
             resetTranslateState(tab.id)
             if (tab === current) updateTranslateBar()
             maybeDisableTranslationExtension()
         }
-        if (tab.id !in youtubeChatPending && youtubeChatExpandedTabs.remove(tab.id)) {
-            maybeDisableYoutubeChatExtension()
-        }
+        val hadPending = youtubeChatPending.remove(tab.id) != null
+        val hadWaiter = youtubeChatActivationWaiters.remove(tab.id) != null
+        val wasInFlight = youtubeChatInFlightTabs.remove(tab.id)
+        val wasExpanded = youtubeChatExpandedTabs.remove(tab.id)
+        if (hadPending || hadWaiter || wasInFlight || wasExpanded) maybeDisableYoutubeChatExtension()
     }
 
     private fun resetTranslateState(tabId: String) {
@@ -3838,6 +3855,8 @@ class BrowserActivity : Activity() {
                     translationPendingCommands.remove(tab.id)
                     translateState.remove(tab.id)
                     maybeDisableTranslationExtension()
+                } else {
+                    deliverTranslation(tab)
                 }
             },
             onFailure = {
@@ -3873,6 +3892,36 @@ class BrowserActivity : Activity() {
         if (tag.isBlank()) return "自动检测"
         val name = Locale.forLanguageTag(tag.replace('_', '-')).getDisplayLanguage(Locale.SIMPLIFIED_CHINESE)
         return if (name.isBlank()) "自动检测" else name
+    }
+
+    /** 扩展已启用：页面连着就直接发挂起的命令，否则只往这个标签注入入口脚本，连上后由 onConnect 发送。 */
+    private fun deliverTranslation(tab: Tab) {
+        if (tab.id !in translationPendingCommands) return
+        val port = translationPorts[tab.id]
+        if (port != null) {
+            val command = translationPendingCommands.remove(tab.id) ?: return
+            try { port.postMessage(command) } catch (_: Exception) { translationFailed(tab, "翻译通道已断开") }
+            return
+        }
+        val session = tab.session
+        if (session == null) {
+            translationFailed(tab, "当前没有打开的网页")
+            return
+        }
+        // 这个标签的翻译入口脚本只认这一次设置的委托
+        translationExtension?.let {
+            session.webExtensionController.setMessageDelegate(it, translationMessageDelegate(tab), TRANSLATION_NATIVE_APP)
+        }
+        translationInjector.inject(tab.id, session) { reason -> translationFailed(tab, reason) }
+    }
+
+    private fun translationFailed(tab: Tab, reason: String) {
+        translationPendingCommands.remove(tab.id)
+        translateState.remove(tab.id)
+        if (tab === current) {
+            updateTranslateBar()
+            Toast.makeText(this, "无法翻译这个页面：$reason", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** 给当前标签的翻译脚本发命令（translate / restore / query）。脚本没连上（页面不支持）返回 false。 */
