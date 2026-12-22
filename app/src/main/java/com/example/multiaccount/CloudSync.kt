@@ -105,7 +105,6 @@ object CloudSync {
     // ---------- WebDAV（只用 MKCOL / PUT / GET，在后台线程里调用） ----------
 
     private fun dirUrl(c: Config) = c.url.trim().trimEnd('/') + "/" + DIR
-    private fun fileUrl(c: Config) = dirUrl(c) + "/" + FILE
 
     private fun request(c: Config, url: String): Request.Builder = try {
         Request.Builder().url(url).header("Authorization", Credentials.basic(c.user, c.pass, Charsets.UTF_8))
