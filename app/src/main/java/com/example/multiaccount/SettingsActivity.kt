@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -44,7 +45,7 @@ class SettingsActivity : Activity() {
     private data class SettingCategory(val title: String, val description: String, val keywords: String)
     private val settingCategories = listOf(
         SettingCategory("账号管理", "管理独立账号和网站数据", "账号 新建 重命名 删除 清除 网站数据"),
-        SettingCategory("浏览器设置", "搜索、起始页、下载和网页翻译", "搜索引擎 起始页 下载 翻译"),
+        SettingCategory("浏览器设置", "搜索、起始页、下载和网页翻译", "搜索引擎 起始页 下载 翻译 Bing Google DuckDuckGo 微软 谷歌"),
         SettingCategory("运行与安全", "后台媒体、通行密钥和诊断", "后台标签 媒体 播放 通行密钥 安全密钥 诊断"),
         SettingCategory("数据与系统", "收藏夹导入、备份和默认浏览器", "Edge 收藏夹 书签 备份 恢复 默认浏览器"),
         SettingCategory("隐私与隔离", "了解账号数据隔离和清理范围", "Cookie 存储 缓存 隔离 隐私"),
