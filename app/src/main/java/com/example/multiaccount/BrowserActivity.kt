@@ -624,34 +624,40 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 网页导航空闲后才解析书签 JSON、预热历史数据库；两个任务均不进入网页加载同步路径。 */
+    /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
     private fun requestIdleDataPreloads() {
-        backgroundTaskScheduler.enqueue(
+        var loadedBookmarkData: BookmarkStore.Data? = null
+        backgroundTaskScheduler.enqueueSteps(
             "bookmark-preload",
-            BackgroundTaskScheduler.Priority.MAINTENANCE
-        ) { done ->
-            Thread {
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                try {
-                    val data = bookmarkStore.load()
-                    runOnUiThread {
-                        if (!isDestroyed && !bookmarkDataLoaded) {
-                            bookmarks.clear()
-                            bookmarks.addAll(data.items)
-                            bookmarkFolders.clear()
-                            bookmarkFolders.addAll(data.folders)
-                            bookmarkUrlCache = null
-                            bookmarkDataLoaded = true
-                            updateStar()
-                            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+            BackgroundTaskScheduler.Priority.MAINTENANCE,
+            listOf(
+                { next ->
+                    Thread {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        try {
+                            loadedBookmarkData = bookmarkStore.load()
+                        } catch (_: Exception) {
+                            loadedBookmarkData = null
                         }
-                        done()
+                        runOnUiThread { next() }
+                    }.start()
+                },
+                { done ->
+                    val data = loadedBookmarkData
+                    if (!isDestroyed && !bookmarkDataLoaded && data != null) {
+                        bookmarks.clear()
+                        bookmarks.addAll(data.items)
+                        bookmarkFolders.clear()
+                        bookmarkFolders.addAll(data.folders)
+                        bookmarkUrlCache = null
+                        bookmarkDataLoaded = true
+                        updateStar()
+                        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
                     }
-                } catch (_: Exception) {
-                    runOnUiThread { done() }
+                    done()
                 }
-            }.start()
-        }
+            )
+        )
         backgroundTaskScheduler.enqueue(
             "history-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
