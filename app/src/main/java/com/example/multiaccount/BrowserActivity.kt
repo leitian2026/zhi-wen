@@ -2479,9 +2479,14 @@ class BrowserActivity : Activity() {
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
         // 书签/历史面板和下载页体积较大，留到首屏已经绘制后再创建。
         // 用户若在此之前主动打开对应页面，showList / showDownloads 会按需立即创建。
-        root.post {
-            if (!isDestroyed) ensureSecondaryPages()
-        }
+        root.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                root.viewTreeObserver.removeOnDrawListener(this)
+                root.post {
+                    if (!isDestroyed) ensureSecondaryPages()
+                }
+            }
+        })
         return root
     }
 
