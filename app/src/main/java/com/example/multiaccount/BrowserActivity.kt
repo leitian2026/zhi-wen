@@ -626,7 +626,7 @@ class BrowserActivity : Activity() {
 
     /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
     private fun requestIdleDataPreloads() {
-        var loadedBookmarkData: BookmarkStore.Data? = null
+        var loadedBookmarkData: BookmarkData? = null
         backgroundTaskScheduler.enqueueSteps(
             "bookmark-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE,
