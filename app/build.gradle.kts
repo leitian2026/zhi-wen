@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.multiaccount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 93
-        versionName = "0.14.2"
+        versionCode = 94
+        versionName = "0.14.3"
         buildConfigField("String", "GECKO_VERSION", "\"$geckoVersion\"")
 
         // GeckoView 的 AAR 含多个 CPU 架构，只打 arm64，APK 小很多

@@ -425,9 +425,6 @@ class BrowserActivity : Activity() {
             hasUserGesture: Boolean
         ) {
             if (tab.session !== session) return
-            tab.trackingPermission = perms.firstOrNull {
-                it.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING
-            }
             sessionOpened(tab, session)
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
@@ -450,6 +447,11 @@ class BrowserActivity : Activity() {
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
             val oldHost = if (old != next) tab.host else null
             tab.url = next
+            tab.trackingPermission = perms.firstOrNull {
+                it.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING
+            }
+            tab.trackingProtectionExcluded = tab.trackingPermission?.value ==
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
             if (old == null || next == null || (old != next && oldHost != tab.host)) tab.title = null
             // 标签文字只由标题和网址决定，两者都没变就不重算
             if (old != next || oldTitle != tab.title) updateStripLabel(tab)
@@ -5068,8 +5070,7 @@ class BrowserActivity : Activity() {
             val currentUrl = tab.url
             if (tab.session != null && currentUrl?.startsWith("http") == true) {
                 cells.add(MenuCell(MENU_TRACKING_REPORT, "网站防护报告", Icon.Kind.FILE, INK))
-                val excluded = tab.trackingPermission?.value ==
-                    GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                val excluded = tab.trackingProtectionExcluded
                 cells.add(MenuCell(
                     MENU_TRACKING_TOGGLE,
                     if (excluded) "恢复此站防护" else "暂停此站防护",
@@ -5177,6 +5178,7 @@ class BrowserActivity : Activity() {
                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
             }
         )
+        tab.trackingProtectionExcluded = !wasExcluded
         Toast.makeText(
             this,
             if (wasExcluded) "已恢复此站跟踪防护，刷新页面后生效" else "已暂停此站跟踪防护，刷新页面后生效",
@@ -5219,7 +5221,7 @@ class BrowserActivity : Activity() {
         }, { error ->
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this, "读取防护报告失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "读取防护报告失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
                 }
             }
         })

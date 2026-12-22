@@ -402,81 +402,78 @@ class SettingsActivity : Activity() {
 
     private fun refreshTrackingSettings() {
         trackingBox.removeAllViews()
-        val presetLabel = when (BrowserPrefs.trackingPreset(this)) {
+        val preset = BrowserPrefs.trackingPreset(this)
+        val presetLabel = when (preset) {
             "standard" -> "标准"
             "custom" -> "自定义"
             else -> "严格"
         }
-        addSettingGroup(trackingBox, listOf(
-            switchRow("跟踪防护总开关", "关闭后暂停跟踪器拦截、Cookie 限制和跟踪 Cookie 清理。", BrowserPrefs.trackingEnabled(this)) { on ->
-                BrowserPrefs.setTrackingEnabled(this, on)
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            settingRow("防护级别", "标准兼容性更好；严格拦截更多内容，可能影响部分网站。", itemText(presetLabel, 13f, Color.rgb(35, 105, 190))) {
-                chooseTrackingPreset()
-            },
-            switchRow("广告跟踪器", "拦截广告网络用于跨网站追踪的请求。", BrowserPrefs.trackingAds(this)) { on ->
-                BrowserPrefs.setTrackingAds(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("分析跟踪器", "拦截用于用户画像和行为分析的跟踪器。", BrowserPrefs.trackingAnalytics(this)) { on ->
-                BrowserPrefs.setTrackingAnalytics(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("社交媒体跟踪", "拦截社交平台跟踪器及其社交跟踪名单。", BrowserPrefs.trackingSocial(this)) { on ->
-                BrowserPrefs.setTrackingSocial(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("严格社交跟踪拦截", "启用后不仅限制社交跟踪 Cookie，也会拦截社交跟踪内容。", BrowserPrefs.trackingStrictSocial(this)) { on ->
-                BrowserPrefs.setTrackingStrictSocial(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("跟踪内容", "拦截已知的跟踪内容资源；可能影响部分网站功能。", BrowserPrefs.trackingContent(this)) { on ->
-                BrowserPrefs.setTrackingContent(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("邮件跟踪器", "拦截已知邮件打开跟踪资源。", BrowserPrefs.trackingEmail(this)) { on ->
-                BrowserPrefs.setTrackingEmail(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("指纹识别防护", "阻止已知用于设备指纹识别的跟踪器。", BrowserPrefs.trackingFingerprinting(this)) { on ->
-                BrowserPrefs.setTrackingFingerprinting(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("加密货币挖矿防护", "阻止已知的网页加密货币挖矿脚本。", BrowserPrefs.trackingCryptomining(this)) { on ->
-                BrowserPrefs.setTrackingCryptomining(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            switchRow("跟踪 Cookie 清理", "清理长期未交互的跟踪 Cookie。", BrowserPrefs.trackingCookiePurging(this)) { on ->
-                BrowserPrefs.setTrackingCookiePurging(this, on)
-                BrowserPrefs.setTrackingPreset(this, "custom")
-                Gecko.applyTrackingProtection(this)
-                refreshTrackingSettings()
-            },
-            settingRow("Cookie 策略", "自定义 Cookie 接受、限制与隔离方式。", itemText(trackingCookieBehaviorLabel(), 13f, Color.rgb(35, 105, 190))) {
-                chooseTrackingCookieBehavior()
-            },
-            settingRow("网站例外名单", "按账号环境隔离例外；移除例外后刷新网站恢复防护。", itemText("管理", 13f, Color.rgb(35, 105, 190))) {
-                showTrackingExceptions()
-            }
-        ))
+        val rows = ArrayList<View>()
+        rows.add(switchRow("跟踪防护总开关", "关闭后暂停跟踪器拦截、Cookie 限制和跟踪 Cookie 清理。", BrowserPrefs.trackingEnabled(this)) { on ->
+            BrowserPrefs.setTrackingEnabled(this, on)
+            Gecko.applyTrackingProtection(this)
+            refreshTrackingSettings()
+        })
+        rows.add(settingRow("防护级别", "标准兼容性更好；严格拦截更多内容；自定义可逐项配置。", itemText(presetLabel, 13f, Color.rgb(35, 105, 190))) {
+            chooseTrackingPreset()
+        })
+        if (preset == "custom") {
+            rows.addAll(listOf(
+                switchRow("广告跟踪器", "拦截广告网络用于跨网站追踪的请求。", BrowserPrefs.trackingAds(this)) { on ->
+                    BrowserPrefs.setTrackingAds(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("分析跟踪器", "拦截用于用户画像和行为分析的跟踪器。", BrowserPrefs.trackingAnalytics(this)) { on ->
+                    BrowserPrefs.setTrackingAnalytics(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("社交媒体跟踪", "拦截社交平台跟踪器及其社交跟踪名单。", BrowserPrefs.trackingSocial(this)) { on ->
+                    BrowserPrefs.setTrackingSocial(this, on)
+                    if (!on) BrowserPrefs.setTrackingStrictSocial(this, false)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("严格社交跟踪拦截", "需要同时开启社交媒体跟踪；启用后会拦截社交跟踪内容。", BrowserPrefs.trackingStrictSocial(this)) { on ->
+                    BrowserPrefs.setTrackingStrictSocial(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("跟踪内容", "拦截已知的跟踪内容资源；可能影响部分网站功能。", BrowserPrefs.trackingContent(this)) { on ->
+                    BrowserPrefs.setTrackingContent(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("邮件跟踪器", "拦截已知邮件打开跟踪资源。", BrowserPrefs.trackingEmail(this)) { on ->
+                    BrowserPrefs.setTrackingEmail(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("指纹识别防护", "阻止已知用于设备指纹识别的跟踪器。", BrowserPrefs.trackingFingerprinting(this)) { on ->
+                    BrowserPrefs.setTrackingFingerprinting(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                },
+                switchRow("加密货币挖矿防护", "阻止已知的网页加密货币挖矿脚本。", BrowserPrefs.trackingCryptomining(this)) { on ->
+                    BrowserPrefs.setTrackingCryptomining(this, on)
+                    Gecko.applyTrackingProtection(this)
+                    refreshTrackingSettings()
+                }
+            ))
+        }
+        rows.add(switchRow("跟踪 Cookie 清理", "清理长期未交互的跟踪 Cookie；仅在兼容的 Cookie 策略下生效。", BrowserPrefs.trackingCookiePurging(this)) { on ->
+            BrowserPrefs.setTrackingCookiePurging(this, on)
+            Gecko.applyTrackingProtection(this)
+            refreshTrackingSettings()
+        })
+        rows.add(settingRow("Cookie 策略", "应用到所有账号环境；当前浏览器没有独立的隐私浏览会话。", itemText(trackingCookieBehaviorLabel(), 13f, Color.rgb(35, 105, 190))) {
+            chooseTrackingCookieBehavior()
+        })
+        rows.add(settingRow("网站例外名单", "按账号环境隔离例外；移除例外后刷新网站恢复防护。", itemText("管理", 13f, Color.rgb(35, 105, 190))) {
+            showTrackingExceptions()
+        })
+        addSettingGroup(trackingBox, rows)
     }
 
     private fun trackingCookieBehaviorLabel(): String =
@@ -503,7 +500,6 @@ class SettingsActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Cookie 策略")
             .setSingleChoiceItems(labels, selected) { dialog, which ->
                 BrowserPrefs.setTrackingCookieBehavior(this, values[which])
-                BrowserPrefs.setTrackingPreset(this, "custom")
                 Gecko.applyTrackingProtection(this)
                 dialog.dismiss()
                 refreshTrackingSettings()
@@ -549,7 +545,6 @@ class SettingsActivity : Activity() {
                                     org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
                                 )
                                 Toast.makeText(this, "已恢复该网站防护；刷新页面后生效", Toast.LENGTH_LONG).show()
-                                showTrackingExceptions()
                             }
                             .setNegativeButton("取消", null)
                             .show()
@@ -560,7 +555,7 @@ class SettingsActivity : Activity() {
         }, { error ->
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this, "读取网站例外失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "读取网站例外失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
                 }
             }
         })
