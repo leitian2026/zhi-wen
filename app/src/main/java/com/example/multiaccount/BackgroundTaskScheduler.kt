@@ -81,17 +81,17 @@ internal class BackgroundTaskScheduler {
                 return
             }
             try {
-                steps[index](control) {
+                steps[index](control, {
                     if (control.isCancelled()) {
                         done()
                     } else if (index + 1 < steps.size) {
-                        yieldToQueue(id, priority, control) { nextDone ->
+                        yieldToQueue(id, priority, control) { _, nextDone ->
                             runStage(index + 1, nextDone)
                         }
                     } else {
                         done()
                     }
-                }
+                })
             } catch (_: Exception) {
                 done()
             }
