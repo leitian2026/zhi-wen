@@ -107,6 +107,9 @@ class BrowserActivity : Activity() {
     private var urlActionsPopup: PopupWindow? = null
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
+    /** 地址栏左侧的跟踪防护入口；弹层只在用户点击时创建。 */
+    private lateinit var trackingShieldButton: ImageView
+    private var trackingPopup: PopupWindow? = null
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
     private lateinit var pageTimeText: TextView
     private var pageTimeShown: String? = null
@@ -472,6 +475,7 @@ class BrowserActivity : Activity() {
             }
             tab.trackingProtectionExcluded = tab.trackingPermission?.value ==
                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+            if (tab === current) updateTrackingShield()
             if (old == null || next == null || (old != next && oldHost != tab.host)) tab.title = null
             // 标签文字只由标题和网址决定，两者都没变就不重算
             if (old != next || oldTitle != tab.title) updateStripLabel(tab)
@@ -2176,6 +2180,7 @@ class BrowserActivity : Activity() {
             urlInput.hint = "先新建标签"
             urlInput.setText("")
             updateStar()
+            updateTrackingShield()
             startPage.visibility = View.GONE
             emptyPage.visibility = View.VISIBLE
             setBackEnabled(false)
@@ -2194,6 +2199,7 @@ class BrowserActivity : Activity() {
         emptyPage.visibility = View.GONE
         if (urlInput.hasFocus()) releaseUrlFocus()
         updateLocation(tab)
+        updateTrackingShield()
         updateRefreshButton(tab)
         renderExtensionActions()
         setBackEnabled(navBackEnabled(tab))
@@ -2240,7 +2246,9 @@ class BrowserActivity : Activity() {
     /** 地址框右侧留白：平时给星星和耗时留位置；输入网址时耗时不显示，只给星星留。只在焦点变化时改。 */
     private fun updateUrlPadding(focused: Boolean) {
         val right = if (focused) dp(44) else dp(44) + pageTimeWidth + dp(6)
-        if (urlInput.paddingRight != right) urlInput.setPadding(dp(16), 0, right, 0)
+        if (urlInput.paddingLeft != dp(44) || urlInput.paddingRight != right) {
+            urlInput.setPadding(dp(44), 0, right, 0)
+        }
     }
 
     /** 3.325秒：秒 + 三位小数，手机平板一样；100 秒以上只显示整秒，保证放得进固定宽度。 */
@@ -2320,6 +2328,7 @@ class BrowserActivity : Activity() {
         // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
         if (urlChanged) updateStar()
         updatePageTime(tab)
+        updateTrackingShield()
         if (blank && iconsWanted.isNotEmpty()) fetchWantedIcons()
     }
 
@@ -2750,7 +2759,15 @@ class BrowserActivity : Activity() {
         pageTimeWidth = (pageTimeText.paint.measureText("88.888秒") + 0.5f).toInt() + 1
         updateUrlPadding(false)
         val urlBox = FrameLayout(this)
+        urlInput.setPadding(dp(44), 0, dp(44), 0)
         urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
+        trackingShieldButton = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "网站跟踪防护"
+            background = ripple(22)
+            setOnClickListener { showCurrentTrackingPopup(this) }
+        }
+        urlBox.addView(trackingShieldButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START or Gravity.CENTER_VERTICAL))
         urlBox.addView(pageTimeText, FrameLayout.LayoutParams(pageTimeWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
             marginEnd = dp(44)
         })
@@ -5178,6 +5195,131 @@ class BrowserActivity : Activity() {
         popup = p
         // 手机上菜单按钮在底栏最左边，弹窗左边对齐按钮；平板在最右边，右边对齐
         p.showAsDropDown(anchor, 0, 0, if (tablet) Gravity.END else Gravity.START)
+    }
+
+    /** 地址栏盾牌弹层：不在网页加载期间读取报告或启动额外任务。 */
+    private fun updateTrackingShield() {
+        if (!::trackingShieldButton.isInitialized) return
+        val tab = current
+        val enabled = BrowserPrefs.trackingEnabled(this)
+        val hasSite = tab?.url?.startsWith("http") == true
+        val color = when {
+            !hasSite || !enabled -> MUTED
+            tab?.trackingProtectionExcluded == true -> Color.rgb(210, 125, 35)
+            else -> Color.rgb(35, 145, 92)
+        }
+        trackingShieldButton.setImageDrawable(Icon(Icon.Kind.SHIELD, color, dp(22)))
+        trackingShieldButton.contentDescription = when {
+            !hasSite -> "网站跟踪防护"
+            !enabled -> "跟踪防护已关闭"
+            tab?.trackingProtectionExcluded == true -> "此网站已暂停跟踪防护"
+            else -> "跟踪防护已启用"
+        }
+    }
+
+    private fun showCurrentTrackingPopup(anchor: View) {
+        trackingPopup?.dismiss()
+        val tab = current
+        val url = tab?.url
+        val hasSite = tab?.session != null && url?.startsWith("http") == true
+        val enabled = BrowserPrefs.trackingEnabled(this)
+        val host = url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
+        val excluded = tab?.trackingProtectionExcluded == true
+        val permissionAvailable = hasSite && tab?.trackingPermission?.permission ==
+            GeckoSession.PermissionDelegate.PERMISSION_TRACKING
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(12))
+        }
+        box.addView(TextView(this).apply {
+            text = "网站防护"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(TextView(this).apply {
+            text = when {
+                !hasSite -> "当前不是普通网站页面"
+                !enabled -> "$host\n跟踪防护已关闭"
+                excluded -> "$host\n此网站已暂停跟踪防护"
+                else -> "$host\n跟踪防护正在运行"
+            }
+            textSize = 13f
+            setTextColor(if (enabled && hasSite && !excluded) Color.rgb(35, 130, 85) else MUTED)
+            setPadding(0, dp(6), 0, dp(10))
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        fun addAction(title: String, detail: String, active: Boolean = true, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), dp(10), dp(2), dp(10))
+                alpha = if (active) 1f else 0.45f
+                if (active) {
+                    background = ripple(22)
+                    setOnClickListener { action() }
+                }
+            }
+            row.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(INK)
+            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(TextView(this).apply {
+                text = detail
+                textSize = 12f
+                setTextColor(MUTED)
+                setPadding(0, dp(2), 0, 0)
+            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            box.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        addAction(
+            if (enabled) "关闭跟踪防护" else "开启跟踪防护",
+            "应用到整个浏览器，包含所有账号环境"
+        ) {
+            BrowserPrefs.setTrackingEnabled(this, !enabled)
+            Gecko.applyTrackingProtection(this)
+            updateTrackingShield()
+            trackingPopup?.dismiss()
+            trackingPopup = null
+            showCurrentTrackingPopup(anchor)
+        }
+        addAction(
+            if (excluded) "恢复此网站防护" else "暂停此网站防护",
+            if (!hasSite) "打开网站后可管理此网站例外"
+            else if (!permissionAvailable) "当前页面没有可修改的防护权限记录"
+            else "只对当前账号环境中的此网站生效；刷新后应用",
+            permissionAvailable
+        ) {
+            trackingPopup?.dismiss()
+            trackingPopup = null
+            toggleCurrentSiteTrackingProtection()
+            updateTrackingShield()
+        }
+        addAction("查看本页防护报告", "按需读取当前页面已记录的拦截事件", hasSite) {
+            trackingPopup?.dismiss()
+            trackingPopup = null
+            showCurrentSiteTrackingReport()
+        }
+        addAction("跟踪防护详细设置", "预设、拦截类别和 Cookie 策略") {
+            trackingPopup?.dismiss()
+            trackingPopup = null
+            needEnvRefresh = true
+            needExtensionRefresh = true
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        val p = PopupWindow(box, minOf(dp(320), resources.displayMetrics.widthPixels - dp(24)),
+            ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        p.setBackgroundDrawable(rounded(Color.WHITE, 18))
+        p.elevation = dp(12).toFloat()
+        p.isOutsideTouchable = true
+        trackingPopup = p
+        p.setOnDismissListener { if (trackingPopup === p) trackingPopup = null }
+        p.showAsDropDown(anchor, 0, dp(4), Gravity.START)
     }
 
     private fun toggleCurrentSiteTrackingProtection() {
