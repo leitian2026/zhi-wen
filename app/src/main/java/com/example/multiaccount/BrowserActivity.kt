@@ -685,6 +685,7 @@ class BrowserActivity : Activity() {
                     history.preload()
                 } catch (_: Exception) { }
                 runOnUiThread {
+                    invalidateSuggestionCache()
                     if (!isDestroyed && ::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
                     done()
                 }
@@ -1529,6 +1530,7 @@ class BrowserActivity : Activity() {
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
         historySort = BrowserPrefs.historySort(this)
         history = History(this)
+        invalidateSuggestionCache()
         translateTargetCode = null
 
         val first = restoreTabs()
