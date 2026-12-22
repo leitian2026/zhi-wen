@@ -653,6 +653,7 @@ class BrowserActivity : Activity() {
                         bookmarkUrlCache = null
                         bookmarkDataLoaded = true
                         updateStar()
+                        if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
                         if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
                     }
                     done()
@@ -2885,6 +2886,8 @@ class BrowserActivity : Activity() {
         if (wasCurrent) current = null
         if (keepSession) {
             // 只把会话从界面上摘下来，不 close（正在下载的数据流还连着它）；close 由下载线程结束后做
+            tab.pendingUri = null
+            tab.loading = false
             val s = tab.session
             tab.session = null
             if (s != null && geckoView.session === s) {
