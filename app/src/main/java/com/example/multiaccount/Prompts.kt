@@ -51,6 +51,7 @@ class Prompts(private val activity: Activity) {
     }
 
     private class PendingFile(
+        val session: GeckoSession,
         val prompt: GeckoSession.PromptDelegate.FilePrompt,
         val reply: Reply
     ) {
@@ -63,8 +64,9 @@ class Prompts(private val activity: Activity) {
     private var pendingFile: PendingFile? = null
 
     /** Activity 销毁或上传流程失效时，尽快停止临时文件复制并回收已生成文件。 */
-    fun cancelPendingFile() {
+    fun cancelPendingFile(session: GeckoSession? = null) {
         val pending = pendingFile ?: return
+        if (session != null && pending.session !== session) return
         pending.cancelled.set(true)
         pending.outputFiles.forEach { file ->
             try { file.delete() } catch (_: Exception) { }
@@ -484,7 +486,7 @@ class Prompts(private val activity: Activity) {
                 } catch (e: Exception) {
                     return null
                 }
-                pendingFile = PendingFile(prompt, Reply(result))
+                pendingFile = PendingFile(session, prompt, Reply(result))
                 return result
             }
         }
