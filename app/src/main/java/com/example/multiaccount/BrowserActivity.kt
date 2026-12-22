@@ -2473,9 +2473,13 @@ class BrowserActivity : Activity() {
         // 书签/历史面板和下载页体积较大，留到首屏已经绘制后再创建。
         // 用户若在此之前主动打开对应页面，showList / showDownloads 会按需立即创建。
         root.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
+            private var initializationPosted = false
+
             override fun onDraw() {
-                root.viewTreeObserver.removeOnDrawListener(this)
+                if (initializationPosted) return
+                initializationPosted = true
                 root.post {
+                    root.viewTreeObserver.removeOnDrawListener(this)
                     if (!isDestroyed) {
                         ensureDeferredChrome()
                         ensureSecondaryPages()
