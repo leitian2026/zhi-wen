@@ -209,7 +209,9 @@
 
 - 新功能和修改不能跟网页一起加载。
 - **【排查记号 81/82】翻译或直播聊天出问题，先查 `releaseBuiltInsForNewPage`**：标签开始加载新网页（`onPageStart`，含刷新）时立即清翻译 / 聊天状态，没有别的标签在用就停用扩展（`maybeDisableTranslationExtension` / `maybeDisableYoutubeChatExtension`）。同时取消该标签未完成的注入和待发命令，断开旧端口。扩展没有静态 `content_scripts`，新网页不会被注入。
-- 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 在创建时启动一次低优先级后台预热（`ensureLoaded`），避免首次历史数据库读取阻塞网页加载结束回调；快捷方式图标回到起始页时才拉（`iconsWanted`）。页面进度回调只在进度值实际变化时写入标签状态，不逐帧刷新界面。
+- 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 不在构造时读取数据库，而是在导航空闲时由低优先级调度任务预热。地址栏联想只在 `History.isLoaded` 为 true 时读取历史，未加载期间只显示书签，避免输入事件同步触发数据库 I/O；历史预热完成后若地址栏仍聚焦则刷新联想。
+- 起始页快捷方式数据和网格延迟到起始页首次显示时才读取 / 创建，图标解码也只发生在创建对应卡片时；恢复到普通网页标签的启动过程不构建快捷方式卡片。书签数据在首次网页内容绘制（FCP）后由低优先级后台线程读取，收藏 / 书签页等主动操作仍先确保数据完整。
+- 书签同步应用前建立 URL 与完整文件夹路径索引，避免每条记录反复遍历列表；应用后统一排序。同步前保存书签时若序列化内容与磁盘一致，不写 SharedPreferences。页面进度回调只在进度值实际变化时写入标签状态，不逐帧刷新界面。
 - **内置扩展定向注入**（0.12.19，`BuiltinInjector.kt`）：两个内置扩展的 manifest **不得**再加 `content_scripts`（另一个标签在用时，普通网页也不许加载翻译 / 聊天）。扩展只有一个后台脚本 `background.js`（启用时运行，停用即关闭，不监听任何标签 / 网页事件）。流程：用户点击 → 启用扩展，后台脚本连上 App → App 只给目标会话设置 `SessionTabDelegate` 和内容脚本 `MessageDelegate`，发 `inject` → 后台对现有标签逐个 `tabs.update(id, {})`，只有目标会话放行 → `tabs.executeScript(id, content.js)`。定位阶段同一扩展同时只能有一个请求。不要用 `setTabActive` + `tabs.query` 或扩展按钮 `click()` 定位（只能落到“当前活动标签”，快速切换会错）。依据是 `FIREFOX_162_0_1_RELEASE` 源码，升级 GeckoView 要重新核对 `ext-tabs.js` 的 `update` / `executeScript` 和 `WebExtensionController.updateTab`。改两个扩展的任何脚本都要提高它 manifest 的 `version`。没法编译验证，要实机测。
 - 内置翻译 / 聊天扩展的启停必须串行化：停用期间的新启用请求先暂存，停用回调完成后只启动一次启用流程；启用过程中合并请求；聊天命令发送后到收到页面回报前视为进行中，不得提前停用。
 - 没有启用的扩展时（`BrowserPrefs.userExtensionsMayBeEnabled` 为 false，且内置扩展已确认停用），启动不读扩展列表，也不调用 `setTabActive`、不刷新扩展按钮栏。**新增任何安装 / 启用扩展的入口时，必须先调 `setUserExtensionsMayBeEnabled(true)`**，否则下次启动扩展不显示、收不到回调。
