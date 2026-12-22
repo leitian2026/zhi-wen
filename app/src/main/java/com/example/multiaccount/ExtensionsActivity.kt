@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.text.Html
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -18,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -38,6 +40,8 @@ class ExtensionsActivity : Activity() {
     private lateinit var listBox: LinearLayout
     private lateinit var statusText: TextView
     private var activePrompt: AlertDialog? = null
+    /** 安装进行中的弹窗；只在安装期间存在。 */
+    private var installDialog: AlertDialog? = null
     private var cancelPendingPrompt: (() -> Unit)? = null
     // 扩展 id → 已安装列表里的卡片；启用 / 停用 / 更新 / 卸载只换这一张
     private val cardViews = HashMap<String, View>()
@@ -623,23 +627,61 @@ class ExtensionsActivity : Activity() {
 
     private fun installXpi(uri: String, method: String, temporaryFile: File? = null) {
         statusText.text = "正在安装扩展…"
+        storeStatus.text = "正在安装扩展…"
         val app = applicationContext
         BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
-        controller.install(uri, method).accept(
+        val operation = controller.install(uri, method)
+        showInstallProgress {
+            operation.cancel().accept(
+                GeckoResult.Consumer<Boolean> { canceled ->
+                    if (canceled != true && !isFinishing && !isDestroyed) toast("现在无法取消，请等待安装结果")
+                },
+                GeckoResult.Consumer<Throwable?> { error -> showError("取消失败", error) }
+            )
+        }
+        operation.accept(
             GeckoResult.Consumer<WebExtension> {
                 BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
                 temporaryFile?.delete()
                 if (isFinishing || isDestroyed) return@Consumer
+                dismissInstallProgress()
+                storeStatus.text = "扩展安装成功"
                 toast("扩展安装成功")
                 refreshExtensions()
             },
             GeckoResult.Consumer<Throwable?> { error ->
                 temporaryFile?.delete()
                 if (isFinishing || isDestroyed) return@Consumer
+                dismissInstallProgress()
+                storeStatus.text = "扩展没有安装"
                 showError("安装失败", error)
                 refreshExtensions()
             }
         )
+    }
+
+    private fun showInstallProgress(onCancel: () -> Unit) {
+        dismissInstallProgress()
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(context, 24), Ui.dp(context, 20), Ui.dp(context, 24), Ui.dp(context, 8))
+            addView(ProgressBar(context))
+            addView(text("正在下载并验证扩展，请稍候…", 14f, INK).apply {
+                setPadding(Ui.dp(context, 16), 0, 0, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        installDialog = AlertDialog.Builder(this)
+            .setTitle("正在安装")
+            .setView(body)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> onCancel() }
+            .show()
+    }
+
+    private fun dismissInstallProgress() {
+        installDialog?.dismiss()
+        installDialog = null
     }
 
     private fun buildStorePanel() = LinearLayout(this).apply {
@@ -804,12 +846,18 @@ class ExtensionsActivity : Activity() {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { detail ->
                     val message = buildString {
-                        if (detail.version.isNotBlank()) append("版本：").append(detail.version).append('\n')
-                        if (detail.rating > 0) append("评分：").append(String.format(java.util.Locale.US, "%.1f / 5", detail.rating)).append('\n')
-                        if (detail.users > 0) append("日活用户：").append(detail.users).append('\n')
-                        append('\n')
-                        append(detail.description.ifBlank { detail.summary }.take(1800))
-                        append("\n\n安装时会显示扩展申请的权限，请仔细核对后再决定是否允许。")
+                        val info = ArrayList<String>(3)
+                        if (detail.version.isNotBlank()) info.add("版本 ${detail.version}")
+                        if (detail.rating > 0) info.add("评分 ${String.format(java.util.Locale.US, "%.1f", detail.rating)}")
+                        if (detail.users > 0) info.add(if (detail.users >= 10_000) "${detail.users / 10_000} 万用户" else "${detail.users} 用户")
+                        append(info.joinToString(" · "))
+                        // 只放一段短简介，去掉里面的网页代码；完整介绍看 AMO 页面
+                        val intro = Html.fromHtml(detail.summary, Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                        if (intro.isNotEmpty()) {
+                            append("\n\n")
+                            append(if (intro.length > 200) intro.take(200) + "…" else intro)
+                        }
+                        if (detail.downloadUrl == null) append("\n\n商店没有返回可直接安装的文件。")
                     }
                     val builder = AlertDialog.Builder(this)
                         .setTitle(detail.name)
@@ -856,6 +904,7 @@ class ExtensionsActivity : Activity() {
 
     override fun onDestroy() {
         cancelPendingPrompt?.invoke()
+        dismissInstallProgress()
         controller.setPromptDelegate(null)
         iconExecutor.shutdownNow()
         super.onDestroy()
@@ -864,12 +913,18 @@ class ExtensionsActivity : Activity() {
     private fun showError(title: String, error: Throwable?) {
         if (isFinishing || isDestroyed) return
         val install = error as? WebExtension.InstallException
-        if (install != null && install.code == ErrorCodes.ERROR_USER_CANCELED) {
+        if (error is java.util.concurrent.CancellationException ||
+            (install != null && install.code == ErrorCodes.ERROR_USER_CANCELED)
+        ) {
             toast("已取消")
             return
         }
-        val message = install?.let { installErrorText(it.code) }
-            ?: error?.message ?: error?.javaClass?.simpleName ?: "未知错误"
+        val message = if (install != null) {
+            val reason = installErrorText(install.code) ?: install.message ?: "内核没有给出具体说明。"
+            "$reason\n\n错误码：${install.code}"
+        } else {
+            error?.message ?: error?.javaClass?.simpleName ?: "未知错误"
+        }
         AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)
