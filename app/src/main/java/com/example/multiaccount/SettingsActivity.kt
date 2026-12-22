@@ -54,7 +54,7 @@ class SettingsActivity : Activity() {
         SettingSearchItem("通行密钥", "运行与安全", "Passkey 安全密钥 登录"),
         SettingSearchItem("诊断模式", "运行与安全", "日志 网页加载耗时 诊断"),
         SettingSearchItem("导入 Edge 收藏夹", "数据与系统", "书签 收藏夹 HTML 导入"),
-        SettingSearchItem("本地备份与恢复", "数据与系统", "备份 恢复 加密 密码 历史"),
+        SettingSearchItem("本地备份与恢复", "数据与系统", "备份 恢复 加密 历史"),
         SettingSearchItem("设为默认浏览器", "数据与系统", "默认应用 链接")
     )
     private val settingCategories = listOf(
@@ -313,7 +313,13 @@ class SettingsActivity : Activity() {
         if (targetSetting != null) {
             scroll.post {
                 val target = findSettingRow(content, targetSetting)
-                if (target != null) scroll.smoothScrollTo(0, target.top)
+                if (target != null) {
+                    val targetPosition = IntArray(2)
+                    val scrollPosition = IntArray(2)
+                    target.getLocationInWindow(targetPosition)
+                    scroll.getLocationInWindow(scrollPosition)
+                    scroll.smoothScrollTo(0, targetPosition[1] - scrollPosition[1] + scroll.scrollY)
+                }
             }
         }
     }
