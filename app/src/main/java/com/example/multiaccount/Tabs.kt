@@ -191,7 +191,7 @@ class TabStore(context: Context) {
     }
 
     /** 只预解析一个最可能被切回的后台标签；由浏览器低优先级调度器调用。 */
-    fun preloadSessionState(tab: Tab, done: () -> Unit) {
+    fun preloadSessionState(tab: Tab, isCancelled: () -> Boolean = { false }, done: () -> Unit) {
         val savedJson = synchronized(tab) {
             if (tab.session != null || tab.sessionState != null) null else tab.sessionStateJson
         }
@@ -202,7 +202,7 @@ class TabStore(context: Context) {
         stateIo.execute {
             val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
             synchronized(tab) {
-                if (restored != null && tab.session == null &&
+                if (!isCancelled() && restored != null && tab.session == null &&
                     tab.sessionState == null && tab.sessionStateJson == savedJson
                 ) {
                     tab.sessionState = restored
@@ -333,7 +333,8 @@ class TabStore(context: Context) {
                                     tab.changed = false
                                 }
                                 if (tab.sessionStateVersion == snapshot.stateVersion &&
-                                    tab.sessionState === snapshot.state
+                                    tab.sessionState === snapshot.state &&
+                                    (!snapshot.stateDirty || nextSessionStates.containsKey(snapshot.id))
                                 ) {
                                     tab.sessionStateDirty = false
                                     if (tab.sessionStateJson == null) {
