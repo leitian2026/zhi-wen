@@ -345,7 +345,7 @@ class BackupActivity : Activity() {
         root.addView(info("自动加密", "浏览器自动生成高强度随机密钥，不需要设置或记忆密码。创建备份时会分别保存 .zwbackup 备份文件和 .zwkey 恢复密钥文件；两份文件都必须保留，换设备恢复时需要同时选择。"))
         root.addView(info("重要安全提示", "不要把恢复密钥文件与备份文件放在同一个不受保护的位置。任何人同时取得这两个文件，都可以解密备份。恢复密钥丢失后无法恢复。"))
         root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。恢复后可能需要重新登录网站。"))
-        root.addView(info("坚果云同步", "只在你点下面的按钮时联网：上传只传加密的 .zwbackup，云端同一个文件会被新备份覆盖。每次上传都会生成新的恢复密钥，要先保存 .zwkey，云端备份只能用最近一次上传对应的 .zwkey 恢复，请保留好。"))
+        root.addView(info("坚果云同步", "只在你点下面的按钮时联网：上传加密的 .zwbackup 和对应的 .zwkey 到坚果云，恢复时两份数据会直接从云端读入内存，不保存到手机文件。注意：恢复密钥也存放在同一坚果云账号中，云端账号同时泄露时，备份可被解密。"))
         root.addView(action("创建加密备份") { startAutomaticExport() })
         root.addView(action("从备份恢复") {
             legacyRestore = false
@@ -415,7 +415,8 @@ class BackupActivity : Activity() {
                     pendingRecoveryKey = key
                     pendingBackup = backup
                     cloudUpload = toCloud
-                    openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
+                    if (toCloud) uploadToCloud()
+                    else openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
                         java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
                 }.onFailure { error ->
                     generatedPassword?.fill('\u0000')
@@ -663,24 +664,25 @@ class BackupActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    /** 恢复密钥已保存后调用：把 pendingBackup 上传到坚果云。 */
+    /** 将加密备份与对应恢复密钥作为同一版本上传；云端清单最后更新，避免新旧密钥错配。 */
     private fun uploadToCloud() {
         val bytes = pendingBackup
+        val key = pendingRecoveryKey
         val config = CloudSync.load(this)
-        if (bytes == null || config == null) {
+        if (bytes == null || key == null || config == null) {
             clearPending()
-            Toast.makeText(this, "无法上传：备份数据或坚果云设置不存在", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "无法上传：备份数据、恢复密钥或坚果云设置不存在", Toast.LENGTH_LONG).show()
             return
         }
         showProcessing("正在上传加密备份到坚果云…")
         Thread {
-            val result = runCatching { CloudSync.upload(config, bytes) }
+            val result = runCatching { CloudSync.upload(config, bytes, key) }
             runOnUiThread {
                 dismissProcessing()
                 clearPending()
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess {
-                    Toast.makeText(this, "已上传到坚果云。请保留刚才保存的 .zwkey，恢复时需要它", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "坚果云备份已上传，可直接从坚果云恢复", Toast.LENGTH_LONG).show()
                 }.onFailure { error ->
                     Toast.makeText(this, error.message ?: "上传失败", Toast.LENGTH_LONG).show()
                 }
@@ -688,22 +690,30 @@ class BackupActivity : Activity() {
         }.start()
     }
 
-    /** 下载云端备份放进 pendingBackup，再走原来的“选择恢复密钥 → 确认恢复”流程。 */
+    /** 备份与对应恢复密钥均从坚果云直接读入内存，不写入本地文件、不打开系统选择器。 */
     private fun startCloudRestore() {
         if (processingDialog != null) return
         val config = CloudSync.load(this) ?: run { showCloudSettings(); return }
         legacyRestore = false
-        showProcessing("正在从坚果云下载备份…")
+        showProcessing("正在从坚果云读取备份…")
         Thread {
-            val result = runCatching { CloudSync.download(config, LocalBackup.MAX_BACKUP_BYTES) }
+            val result = runCatching { CloudSync.download(config, LocalBackup.MAX_BACKUP_BYTES, LocalBackup.MAX_RECOVERY_KEY_BYTES) }
             runOnUiThread {
                 dismissProcessing()
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 result.onSuccess { downloaded ->
-                    pendingBackup = downloaded.bytes
-                    cloudNote = downloaded.modified
-                    Toast.makeText(this, "已下载云端备份，请选择对应的 .zwkey 恢复密钥文件", Toast.LENGTH_LONG).show()
-                    openDocumentPicker(REQUEST_OPEN_KEY)
+                    try {
+                        val password = LocalBackup.readRecoveryKey(downloaded.recoveryKey)
+                        pendingBackup = downloaded.bytes
+                        cloudNote = downloaded.modified
+                        confirmRestore(downloaded.bytes, password)
+                    } catch (error: Exception) {
+                        downloaded.bytes.fill(0)
+                        downloaded.recoveryKey.fill(0)
+                        Toast.makeText(this, "云端恢复密钥无效：" + (error.message ?: "文件格式错误"), Toast.LENGTH_LONG).show()
+                    } finally {
+                        downloaded.recoveryKey.fill(0)
+                    }
                 }.onFailure { error ->
                     Toast.makeText(this, error.message ?: "下载失败", Toast.LENGTH_LONG).show()
                 }
