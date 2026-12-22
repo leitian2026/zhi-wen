@@ -562,6 +562,8 @@ class BrowserActivity : Activity() {
                 }
                 return
             }
+            // 当前会话开始新的真实导航时，取消尚未完成的文件选择复制。
+            prompts.cancelPendingFile(session)
             // 快照恢复触发的首次真实导航保留状态；之后的新导航清除旧快照。
             if (tab.restoringSessionState) {
                 tab.restoringSessionState = false
