@@ -55,6 +55,7 @@ import android.widget.Toast
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -1440,6 +1441,9 @@ class BrowserActivity : Activity() {
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
+        // 启用 GeckoView 的 ContentBlocking 模块；否则 getLog(session) 对应的 RequestLog 消息处理器不会注册。
+        // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
+        s.setContentBlockingDelegate(object : ContentBlocking.Delegate {})
         s.setContentDelegate(ContentDel(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
