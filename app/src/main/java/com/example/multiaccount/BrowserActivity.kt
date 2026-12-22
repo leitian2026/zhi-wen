@@ -701,6 +701,7 @@ class BrowserActivity : Activity() {
                         if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
                     }
                     done()
+                    if (control.isCancelled() && isStarted) requestIdleDataPreloads()
                 }
             }.start()
         }
@@ -723,19 +724,35 @@ class BrowserActivity : Activity() {
                     Thread {
                         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                         snapshot = if (control.isCancelled()) null else try { bookmarkStore.readSnapshot() } catch (_: Exception) { null }
-                        runOnUiThread { done() }
+                        runOnUiThread {
+                            done()
+                            if (control.isCancelled() && isStarted && !bookmarkDataLoaded) {
+                                bookmarkPreloadStarted = false
+                                requestBookmarkPreloadAfterFirstPaint()
+                            }
+                        }
                     }.start()
                 },
                 { control, done ->
                     Thread {
                         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                         data = if (control.isCancelled()) null else try { snapshot?.let { bookmarkStore.parse(it) } } catch (_: Exception) { null }
-                        runOnUiThread { done() }
+                        runOnUiThread {
+                            done()
+                            if (control.isCancelled() && isStarted && !bookmarkDataLoaded) {
+                                bookmarkPreloadStarted = false
+                                requestBookmarkPreloadAfterFirstPaint()
+                            }
+                        }
                     }.start()
                 },
                 { control, done ->
                     if (control.isCancelled() || isDestroyed || bookmarkDataLoaded) {
                         done()
+                        if (control.isCancelled() && isStarted && !bookmarkDataLoaded) {
+                            bookmarkPreloadStarted = false
+                            requestBookmarkPreloadAfterFirstPaint()
+                        }
                     } else {
                         val loaded = data
                         if (loaded == null) {
@@ -776,6 +793,7 @@ class BrowserActivity : Activity() {
                 runOnUiThread {
                     if (control.isCancelled()) sessionStatePreloadRequested = false
                     done()
+                    if (control.isCancelled() && isStarted) requestSessionStatePreload()
                 }
             }
         }
