@@ -531,6 +531,7 @@ class BrowserActivity : Activity() {
                 tab.sessionState = null
                 tab.sessionStateJson = null
                 tab.restoringSessionState = false
+                tab.changed = true
                 // 拦住由网页 / 扩展在后台触发的新导航；保存目标网址，切回时再加载。
                 if (url.isNotBlank() && url != BLANK) {
                     tab.url = url
@@ -548,6 +549,7 @@ class BrowserActivity : Activity() {
                 if (!tab.restoringSessionState) {
                     tab.sessionState = null
                     tab.sessionStateJson = null
+                    tab.changed = true
                 }
                 return
             }
@@ -557,6 +559,7 @@ class BrowserActivity : Activity() {
             } else {
                 tab.sessionState = null
                 tab.sessionStateJson = null
+                tab.changed = true
             }
             diagLoadEvent(tab, "Gecko onPageStart")
             // 任一标签正在导航时都暂停非必要后台任务；当前标签的网页请求始终由 Gecko 自己处理。
@@ -1052,6 +1055,7 @@ class BrowserActivity : Activity() {
                 prev.sessionState = null
                 prev.sessionStateJson = null
                 prev.restoringSessionState = false
+                prev.changed = true
                 prev.pendingUri = null
                 prev.reloadOnSelect = true
                 // 这次导航尚未完成，直接关闭旧会话，避免 stop 回调与切回重载发生竞态。
@@ -1198,6 +1202,7 @@ class BrowserActivity : Activity() {
         if (wasLoading) {
             tab.sessionState = null
             tab.sessionStateJson = null
+            tab.changed = true
         }
         tab.restoringSessionState = false
         tab.pendingUri = null
@@ -1588,6 +1593,7 @@ class BrowserActivity : Activity() {
             t.sessionState = null
             t.sessionStateJson = null
             t.restoringSessionState = false
+            t.changed = true
             t.pendingUri = null
             if (t.session != null || t.loading) discardSession(t)
             t.reloadOnSelect = t.url != null
@@ -3403,6 +3409,7 @@ class BrowserActivity : Activity() {
         tab.sessionState = null
         tab.sessionStateJson = null
         tab.restoringSessionState = false
+        tab.changed = true
         // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
         maybePreconnect(uri, force = true)
         // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
