@@ -47,12 +47,14 @@ class Tab(val id: String, val envId: String, url: String?) {
     @Volatile
     var sessionState: GeckoSession.SessionState? = null
         set(value) {
-            if (field !== value) {
-                field = value
-                sessionStateVersion++
-                sessionStateDirty = true
-                changed = true
-                sessionStateJson = null
+            synchronized(this) {
+                if (field !== value) {
+                    field = value
+                    sessionStateVersion++
+                    sessionStateDirty = true
+                    changed = true
+                    sessionStateJson = null
+                }
             }
         }
     /** 磁盘中的序列化快照延迟到标签真正打开时才解析，避免冷启动解析所有后台标签。 */
