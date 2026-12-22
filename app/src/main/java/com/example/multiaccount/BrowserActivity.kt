@@ -1086,7 +1086,6 @@ class BrowserActivity : Activity() {
     /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
     private fun selectTab(tab: Tab) {
         PasswordVault.activeAccountId = tab.envId
-        closeFind()
         val prev = current
         if (prev != null && prev !== tab) {
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
@@ -1158,7 +1157,6 @@ class BrowserActivity : Activity() {
             if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
         }
         if (diagOn) diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
-        renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
         styleStripTab(tab)
         scrollStripTo(tab)
