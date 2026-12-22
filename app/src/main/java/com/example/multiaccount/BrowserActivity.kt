@@ -4488,7 +4488,6 @@ class BrowserActivity : Activity() {
                 runOnUiThread {
                     sessionStateSerializationQueued = false
                     done()
-                    requestSessionStateSerialization()
                 }
             }
         }
