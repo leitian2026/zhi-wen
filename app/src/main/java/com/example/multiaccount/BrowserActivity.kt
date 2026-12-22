@@ -1561,7 +1561,7 @@ class BrowserActivity : Activity() {
         if (diagOn) {
             diagEvent("直播聊天：点击 标签=${tab.id.take(8)} 记录已展开=${!expanded} 已连上页面=${youtubeChatPorts.containsKey(tab.id)} 扩展启用=${youtubeChatExtension?.metaData?.enabled}")
         }
-        ensureYoutubeChatExtension {
+        ensureYoutubeChatExtension(onFailure = { youtubeChatPending.remove(tab.id) }) {
             val pending = youtubeChatPending.remove(tab.id) ?: return@ensureYoutubeChatExtension
             youtubeChatPorts[tab.id]?.let { port ->
                 try {
@@ -3199,17 +3199,48 @@ class BrowserActivity : Activity() {
             session.webExtensionController.setMessageDelegate(extension, translationMessageDelegate(item), TRANSLATION_NATIVE_APP)
         }
         if (extension.metaData.enabled) { onReady(); return }
-        extensionController.enable(extension, WebExtensionController.EnableSource.USER).accept(
-            GeckoResult.Consumer<WebExtension> { enabled ->
-                if (isDestroyed) return@Consumer
+        enableBuiltInExtension(
+            extension,
+            onEnabled = { enabled ->
                 translationExtension = enabled
                 onReady()
             },
-            GeckoResult.Consumer<Throwable?> { error ->
-                if (!isDestroyed) Toast.makeText(this, "无法启用翻译组件：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            onFailed = { reason ->
+                Toast.makeText(this, "无法启用翻译组件：$reason", Toast.LENGTH_LONG).show()
                 onFailure?.invoke()
             }
         )
+    }
+
+    /**
+     * 启用内置扩展（翻译 / 直播聊天共用）。App 停用它们用的是 APP 来源，所以先用 APP 启用；
+     * 返回结果仍是停用（比如还被用户停用过）再用 USER 补一次。最多两次调用，不重试。
+     */
+    private fun enableBuiltInExtension(
+        extension: WebExtension,
+        onEnabled: (WebExtension) -> Unit,
+        onFailed: (String) -> Unit
+    ) {
+        fun attempt(target: WebExtension, source: Int, onStillDisabled: (WebExtension) -> Unit) {
+            extensionController.enable(target, source).accept(
+                GeckoResult.Consumer<WebExtension?> { result ->
+                    if (isDestroyed) return@Consumer
+                    when {
+                        result == null -> onFailed("未返回扩展信息")
+                        result.metaData.enabled -> onEnabled(result)
+                        else -> onStillDisabled(result)
+                    }
+                },
+                GeckoResult.Consumer<Throwable?> { error ->
+                    if (!isDestroyed) onFailed(error?.message ?: "未知错误")
+                }
+            )
+        }
+        attempt(extension, WebExtensionController.EnableSource.APP) { afterApp ->
+            attempt(afterApp, WebExtensionController.EnableSource.USER) {
+                onFailed("组件仍处于停用状态")
+            }
+        }
     }
 
     private fun maybeDisableTranslationExtension() {
@@ -3228,37 +3259,47 @@ class BrowserActivity : Activity() {
         )
     }
 
-    private fun ensureYoutubeChatExtension(onReady: () -> Unit) {
+    private fun ensureYoutubeChatExtension(onFailure: () -> Unit, onReady: () -> Unit) {
         youtubeChatRequested = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         // 即使扩展对象已存在也调用 ensureBuiltIn，确保随 APK 更新内置扩展版本。
         extensionController.ensureBuiltIn(YOUTUBE_CHAT_EXTENSION_URI, YOUTUBE_CHAT_EXTENSION_ID).accept(
             GeckoResult.Consumer<WebExtension?> { extension ->
                 if (isDestroyed) return@Consumer
-                val readyExtension = extension ?: return@Consumer
+                val readyExtension = extension
+                if (readyExtension == null) {
+                    onFailure()
+                    return@Consumer
+                }
                 youtubeChatExtension = readyExtension
-                activateYoutubeChatExtension(readyExtension, onReady)
+                activateYoutubeChatExtension(readyExtension, onReady, onFailure)
             },
             GeckoResult.Consumer<Throwable?> { error ->
-                if (!isDestroyed) Toast.makeText(this, "直播聊天组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                if (!isDestroyed) {
+                    Toast.makeText(this, "直播聊天组件加载失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                    onFailure()
+                }
             }
         )
     }
 
-    private fun activateYoutubeChatExtension(extension: WebExtension, onReady: () -> Unit) {
+    private fun activateYoutubeChatExtension(extension: WebExtension, onReady: () -> Unit, onFailure: () -> Unit) {
         for (item in tabs) {
             val session = item.session ?: continue
             session.webExtensionController.setMessageDelegate(extension, youtubeChatMessageDelegate(item), YOUTUBE_CHAT_NATIVE_APP)
         }
         if (extension.metaData.enabled) { onReady(); return }
-        extensionController.enable(extension, WebExtensionController.EnableSource.USER).accept(
-            GeckoResult.Consumer<WebExtension> { enabled ->
-                if (isDestroyed) return@Consumer
+        enableBuiltInExtension(
+            extension,
+            onEnabled = { enabled ->
                 youtubeChatExtension = enabled
+                if (diagOn) diagEvent("直播聊天：启用成功")
                 onReady()
             },
-            GeckoResult.Consumer<Throwable?> { error ->
-                if (!isDestroyed) Toast.makeText(this, "无法启用直播聊天组件：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            onFailed = { reason ->
+                if (diagOn) diagEvent("直播聊天：启用失败 $reason")
+                Toast.makeText(this, "无法启用直播聊天组件：$reason", Toast.LENGTH_LONG).show()
+                onFailure()
             }
         )
     }
