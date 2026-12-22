@@ -512,7 +512,8 @@ class BrowserActivity : Activity() {
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
-            pauseIconFetchForPageLoad()
+            // 只有当前标签的导航可以抢占非必要工作；后台标签不得打断当前标签的任务。
+            if (tab === current) pauseIconFetchForPageLoad()
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
@@ -2894,7 +2895,8 @@ class BrowserActivity : Activity() {
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
     /** 起始页显示出来时，拉之前记下的图标；网页加载期间保留队列，不发起额外网络请求。 */
     private fun fetchWantedIcons() {
-        if (tabs.any { it.loading } || iconFetchInFlight || startPage.visibility != View.VISIBLE) return
+        // 当前标签优先：后台标签加载不阻塞当前起始页的图标任务。
+        if (current?.loading == true || iconFetchInFlight || startPage.visibility != View.VISIBLE) return
         while (iconsWanted.isNotEmpty()) {
             val entry = iconsWanted.entries.first()
             iconsWanted.remove(entry.key)
@@ -2906,7 +2908,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun ensureIcon(sc: Shortcut, item: View) {
-        if (sc.icon != null || sc.fetching || tabs.any { it.loading }) return
+        if (sc.icon != null || sc.fetching || current?.loading == true) return
         val url = sc.url
         sc.fetching = true
         iconFetchInFlight = true
@@ -3984,9 +3986,9 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 扩展枚举不是当前网页运行所必需；有任何标签正在导航时先延后。 */
+    /** 扩展枚举不是当前网页运行所必需；当前标签导航期间先延后，后台标签不抢占前台优先级。 */
     private fun requestInstalledExtensionsLoad() {
-        if (tabs.any { it.loading }) {
+        if (current?.loading == true) {
             extensionsLoadPending = true
             return
         }
@@ -4001,9 +4003,9 @@ class BrowserActivity : Activity() {
         iconFetchControl?.cancel()
     }
 
-    /** 页面全部停止后再启动延后的非必要工作，完全由 Gecko 加载回调驱动。 */
+    /** 当前标签停止后再启动延后的非必要工作；后台标签加载不阻塞前台。完全由 Gecko 回调驱动。 */
     private fun runDeferredBackgroundWorkIfIdle() {
-        if (tabs.any { it.loading }) return
+        if (current?.loading == true) return
         if (extensionsLoadPending) requestInstalledExtensionsLoad()
         if (startPage.visibility == View.VISIBLE && iconsWanted.isNotEmpty()) fetchWantedIcons()
     }
