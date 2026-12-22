@@ -5114,16 +5114,6 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
-            val currentUrl = tab.url
-            if (tab.session != null && currentUrl?.startsWith("http") == true) {
-                cells.add(MenuCell(MENU_TRACKING_REPORT, "网站防护报告", Icon.Kind.FILE, INK))
-                val excluded = tab.trackingProtectionExcluded
-                cells.add(MenuCell(
-                    MENU_TRACKING_TOGGLE,
-                    if (excluded) "恢复此站防护" else "暂停此站防护",
-                    Icon.Kind.KEY, INK
-                ))
-            }
             if (!tab.desktop && currentUrl != null && youtubeLiveChatUrl(currentUrl) != null) {
                 cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
                 cells.add(
@@ -5421,8 +5411,6 @@ class BrowserActivity : Activity() {
                 needExtensionRefresh = true
                 startActivity(Intent(this, ExtensionsActivity::class.java))
             }
-            MENU_TRACKING_REPORT -> showCurrentSiteTrackingReport()
-            MENU_TRACKING_TOGGLE -> toggleCurrentSiteTrackingProtection()
             MENU_DIAG -> exportDiagnosticLog()
             MENU_SETTINGS -> {
                 needEnvRefresh = true
@@ -7046,8 +7034,6 @@ class BrowserActivity : Activity() {
         private const val MENU_RECENT_CLOSED = 13
         private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
-        private const val MENU_TRACKING_REPORT = 16
-        private const val MENU_TRACKING_TOGGLE = 17
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
