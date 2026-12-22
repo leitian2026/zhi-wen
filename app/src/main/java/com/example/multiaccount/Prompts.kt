@@ -657,6 +657,7 @@ class Prompts(private val activity: Activity) {
         val buffer = ByteArray(64 * 1024)
         for ((i, uri) in uris.withIndex()) {
             if (pending.cancelled.get()) break
+            var partial: File? = null
             try {
                 var name: String? = null
                 app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -668,6 +669,7 @@ class Prompts(private val activity: Activity) {
                 val dir = File(File(app.cacheDir, UPLOAD_DIR), i.toString())
                 dir.mkdirs()
                 val out = File(dir, safe)
+                partial = out
                 app.contentResolver.openInputStream(uri)?.use { input ->
                     out.outputStream().use { output ->
                         while (true) {
@@ -684,7 +686,8 @@ class Prompts(private val activity: Activity) {
                 }
                 files.add(out)
             } catch (e: Exception) {
-                // 这个文件读不了就跳过
+                try { partial?.delete() } catch (_: Exception) { }
+                // 这个文件读不了就跳过；取消时也删除尚未完成的部分文件。
             }
         }
         return files
