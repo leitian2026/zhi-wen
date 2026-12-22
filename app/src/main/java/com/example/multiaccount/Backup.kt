@@ -334,7 +334,6 @@ class BackupActivity : Activity() {
             setPadding(Ui.dp(context, 20), Ui.dp(context, 16), Ui.dp(context, 20), Ui.dp(context, 24))
             setBackgroundColor(android.graphics.Color.rgb(245, 247, 250))
         }
-        Ui.applyInsets(root)
         root.addView(TextView(this).apply {
             text = "‹    本地备份与恢复"; textSize = 20f
             setTextColor(android.graphics.Color.rgb(35, 45, 58))
@@ -359,15 +358,13 @@ class BackupActivity : Activity() {
             legacyRestore = true
             askLegacyPassword()
         })
-        // 手机保持可用宽度；平板将内容限制在 560dp 并居中。
-        val scroll = android.widget.ScrollView(this).apply { isFillViewport = true }
-        val frame = FrameLayout(this)
-        val contentWidthDp = minOf(560, resources.configuration.screenWidthDp.coerceAtLeast(1))
-        frame.addView(root, FrameLayout.LayoutParams(
-            Ui.dp(this, contentWidthDp), ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ))
-        scroll.addView(frame, ViewGroup.LayoutParams(
+        // 内容铺满整个屏幕宽度。系统栏边距加在外层，root 自己的左右留白才不会被覆盖。
+        val scroll = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(android.graphics.Color.rgb(245, 247, 250))
+        }
+        Ui.applyInsets(scroll)
+        scroll.addView(root, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
         setContentView(scroll)

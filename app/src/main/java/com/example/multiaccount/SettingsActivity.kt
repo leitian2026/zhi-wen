@@ -20,6 +20,10 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 /** 浏览器设置页：所有设置在一页里，按小标题分组。 */
 class SettingsActivity : Activity() {
@@ -55,12 +59,9 @@ class SettingsActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 16), Ui.dp(context, 24))
         }
-        // 宽屏（平板、横屏）限制内容宽度并居中。
-        val contentWidth = if (resources.configuration.screenWidthDp > MAX_CONTENT_DP)
-            Ui.dp(this, MAX_CONTENT_DP) else ViewGroup.LayoutParams.MATCH_PARENT
         val scroll = ScrollView(this).apply {
             addView(content, FrameLayout.LayoutParams(
-                contentWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
@@ -137,6 +138,83 @@ class SettingsActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(0, Ui.dp(context, 16), 0, 0)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        content.addView(itemText("检查内核更新", 14f, Color.rgb(35, 105, 190), true).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(context, 14), 0, Ui.dp(context, 14))
+            background = rowRipple()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { checkKernelUpdate(this) }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    /** 只在点击时联网一次：读 Mozilla 仓库的版本清单，和打包进来的内核版本比较；失败不重试。 */
+    private fun checkKernelUpdate(button: TextView) {
+        button.isEnabled = false
+        button.text = "正在检查…"
+        Thread {
+            val result = runCatching { fetchLatestKernel() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                button.isEnabled = true
+                button.text = "检查内核更新"
+                val current = BuildConfig.GECKO_VERSION
+                val message = result.fold(
+                    { latest ->
+                        if (compareVersions(latest, current) > 0)
+                            "发现新版内核。\n\n当前：$current\n最新：$latest\n\n内核打包在应用里，需要改版本号重新构建才能升级。"
+                        else "当前已是最新正式版。\n\n版本：$current"
+                    },
+                    { error -> "检查失败：${error.message ?: error.javaClass.simpleName}" }
+                )
+                AlertDialog.Builder(this)
+                    .setTitle("内核更新")
+                    .setMessage(message)
+                    .setPositiveButton("确定", null)
+                    .show()
+            }
+        }.start()
+    }
+
+    /** 只能在后台线程调用。 */
+    private fun fetchLatestKernel(): String {
+        val connection = URL(GECKO_METADATA).openConnection() as HttpURLConnection
+        connection.connectTimeout = 8_000
+        connection.readTimeout = 10_000
+        try {
+            val code = connection.responseCode
+            if (code != 200) throw IOException("服务器返回 $code")
+            val bytes = connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > MAX_METADATA_BYTES) throw IOException("版本清单过大")
+                }
+                out.toByteArray()
+            }
+            return Regex("<version>([0-9.]+)</version>")
+                .findAll(String(bytes, Charsets.UTF_8))
+                .map { it.groupValues[1] }
+                .maxWithOrNull { a, b -> compareVersions(a, b) }
+                ?: throw IOException("版本清单里没有版本号")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** 按点分段逐段比较数字，例如 162.0.20261214154921。 */
+    private fun compareVersions(a: String, b: String): Int {
+        val x = a.split('.')
+        val y = b.split('.')
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val c = (x.getOrNull(i)?.toLongOrNull() ?: 0L).compareTo(y.getOrNull(i)?.toLongOrNull() ?: 0L)
+            if (c != 0) return c
+        }
+        return 0
     }
 
     private fun addSettingGroup(parent: LinearLayout, rows: List<View>) {
@@ -355,7 +433,9 @@ class SettingsActivity : Activity() {
     private companion object {
         const val REQ_EDGE_BOOKMARKS = 4713
         const val REQ_BACKUP = 4714
-        const val MAX_CONTENT_DP = 600
+        const val GECKO_METADATA =
+            "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-omni/maven-metadata.xml"
+        const val MAX_METADATA_BYTES = 2 * 1024 * 1024
     }
 
     private fun openDefaultAppsSettings() {

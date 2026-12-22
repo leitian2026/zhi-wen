@@ -2,17 +2,25 @@ plugins {
     id("com.android.application")
 }
 
+// 内核版本，升级时只改这一行（见 AGENTS.md）；设置页“检查内核更新”也读它
+val geckoVersion = "162.0.20261214154921"
+
 android {
     namespace = "com.example.multiaccount"
     compileSdk = 37
     compileSdkMinor = 2
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.example.multiaccount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 88
-        versionName = "0.12.42"
+        versionCode = 89
+        versionName = "0.13.0"
+        buildConfigField("String", "GECKO_VERSION", "\"$geckoVersion\"")
 
         // GeckoView 的 AAR 含多个 CPU 架构，只打 arm64，APK 小很多
         ndk {
@@ -53,8 +61,7 @@ android {
 }
 
 dependencies {
-    // 版本固定，升级时只改这一行（见 AGENTS.md）
-    implementation("org.mozilla.geckoview:geckoview-omni:162.0.20261214154921")
+    implementation("org.mozilla.geckoview:geckoview-omni:$geckoVersion")
     // 坚果云（WebDAV）同步用；版本和互传项目一致
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
