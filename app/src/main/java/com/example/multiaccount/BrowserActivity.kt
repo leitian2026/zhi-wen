@@ -237,6 +237,9 @@ class BrowserActivity : Activity() {
     private val shortcuts = ArrayList<Shortcut>()
     private var shortcutsLoaded = false
     private var bookmarkPreloadStarted = false
+    /** 冷启动时先恢复标签元数据；等 GeckoView 与必要委托创建好，就在剩余界面构建前启动首个网页。 */
+    private var startupTabsPrepared = false
+    private var startupTabToLoad: Tab? = null
 
     // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
     private lateinit var extensionController: WebExtensionController
@@ -506,6 +509,7 @@ class BrowserActivity : Activity() {
         override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
             if (tab.session !== session) return
             tab.sessionState = sessionState
+            tab.sessionStateJson = null
             tab.restoringSessionState = false
             // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
             tab.changed = true
@@ -527,7 +531,10 @@ class BrowserActivity : Activity() {
                 return
             }
             // 快照恢复触发的首次导航保留已恢复状态；之后的新导航清除旧快照。
-            if (!tab.restoringSessionState) tab.sessionState = null
+            if (!tab.restoringSessionState) {
+                tab.sessionState = null
+                tab.sessionStateJson = null
+            }
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
@@ -619,14 +626,17 @@ class BrowserActivity : Activity() {
         historySort = BrowserPrefs.historySort(this)
         history = History(this)
 
+        // 标签和账号数据先准备好；首个 GeckoSession 会在 buildUi 创建 GeckoView 后立即启动，
+        // 不再等底部栏、标签切换页、书签/历史面板和下载面板全部构建完。
+        envs = envStore.load().associateBy { it.id }
+        diagOn = BrowserPrefs.diagnostics(this)
+        prepareStartupTabs(savedInstanceState == null, intent)
         setContentView(buildUi())
         Ui.darkSystemBarIcons(window)
 
-        envs = envStore.load().associateBy { it.id }
         extensionController = BrowserExtensions.controller(this)
         geckoActivityResultDelegate = GeckoActivityResultDelegate(this)
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
-        diagOn = BrowserPrefs.diagnostics(this)
         updateDiagnosticStatus()
         // 扩展在 GeckoRuntime 启动时已经由内核加载；list() 只用于取得对象并绑定应用委托。
         // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
@@ -693,11 +703,64 @@ class BrowserActivity : Activity() {
         updateStar()
     }
 
-    /** 恢复标签并立即创建当前会话；扩展列表与内置扩展状态在后台回调中补齐。 */
-    private fun initializeTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
+    /** 冷启动先恢复标签元数据，不触碰尚未创建的界面控件。 */
+    private fun prepareStartupTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
         val requestedEnvId = launchIntent?.getStringExtra(EXTRA_ID)
         if (isFreshLaunch) pendingExternalUrl = externalUrlOf(launchIntent)
         val first = restoreTabs()
+        clearDeletedData()
+        val requestedTab = requestedEnvId?.let { id -> tabs.firstOrNull { it.envId == id } }
+        val selected = when {
+            requestedTab != null -> requestedTab
+            requestedEnvId != null && envs.containsKey(requestedEnvId) -> {
+                val env = envs.getValue(requestedEnvId)
+                Tab(TabStore.newId(), env.id, env.lastUrl ?: startUrl()).also {
+                    tabs.add(it)
+                    it.lastUsed = ++seq
+                }
+            }
+            else -> first
+        }
+        current = selected
+        startupTabToLoad = selected?.takeIf { it.url != null && it.session == null }
+        startupTabsPrepared = true
+    }
+
+    /** GeckoView 和 SelectionBar 已就绪；在继续构建其余界面前先启动恢复网页。 */
+    private fun startPreparedStartupTab() {
+        val tab = startupTabToLoad ?: return
+        startupTabToLoad = null
+        if (tab !== current) return
+        val targetUrl = tab.url ?: return
+        val hasSessionState = prepareSavedSessionState(tab)
+        tab.loading = true
+        tab.started = false
+        tab.progress = PROGRESS_MIN
+        backgroundTaskScheduler.setForegroundLoading(true)
+        pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
+        val session = createSession(tab)
+        attach(session)
+        if (!hasSessionState) {
+            maybePreconnect(targetUrl, force = true)
+            session.loadUri(targetUrl)
+        }
+    }
+
+    /** 延迟解析当前标签的快照；后台标签的快照字符串不在冷启动时逐个反序列化。 */
+    private fun prepareSavedSessionState(tab: Tab): Boolean {
+        if (tab.sessionState == null) {
+            tab.sessionState = tab.sessionStateJson?.let { GeckoSession.SessionState.fromString(it) }
+        }
+        tab.sessionStateJson = null
+        return tab.sessionState != null
+    }
+
+    /** 恢复标签并立即创建当前会话；扩展列表与内置扩展状态在后台回调中补齐。 */
+    private fun initializeTabs(isFreshLaunch: Boolean, launchIntent: Intent?) {
+        val requestedEnvId = launchIntent?.getStringExtra(EXTRA_ID)
+        if (isFreshLaunch && !startupTabsPrepared) pendingExternalUrl = externalUrlOf(launchIntent)
+        val first = if (startupTabsPrepared) current else restoreTabs()
+        startupTabsPrepared = false
         clearDeletedData()
         applyLayoutMode()
         val requestedTab = requestedEnvId?.let { id -> tabs.firstOrNull { it.envId == id } }
@@ -998,7 +1061,7 @@ class BrowserActivity : Activity() {
             tab.pendingUri = null
             val targetUrl = if (tab.reloadOnSelect) url else pending ?: url
             tab.reloadOnSelect = false
-            val hasSessionState = tab.sessionState != null
+            val hasSessionState = prepareSavedSessionState(tab)
             s = createSession(tab)
             attach(s)
             if (!hasSessionState) {
@@ -2133,6 +2196,8 @@ class BrowserActivity : Activity() {
             onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
         )
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        // 页面容器与必要委托已就绪，先让恢复中的网页开始请求；其余界面随后补齐。
+        startPreparedStartupTab()
 
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -3249,6 +3314,7 @@ class BrowserActivity : Activity() {
     private fun load(tab: Tab, uri: String) {
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null
+        tab.sessionStateJson = null
         tab.restoringSessionState = false
         // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
         maybePreconnect(uri, force = true)
