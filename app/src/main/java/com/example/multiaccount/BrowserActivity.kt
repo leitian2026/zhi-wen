@@ -5666,7 +5666,7 @@ class BrowserActivity : Activity() {
         }
         if (isBookmarks) saveBookmarks() // 顺便让每条书签的 ot 和列表顺序对齐，下面按它算本机记录
         val local = if (isBookmarks) {
-            ListSync.bookmarkRecords(bookmarks, bookmarkFolders, state.meta(false), now)
+            ListSync.bookmarkRecords(bookmarks, bookmarkFolders, state.meta(false), now, bookmarkSort)
         } else {
             ListSync.historyRecords(history.all(), envNameById, state.meta(true), now, History.MAX)
         }
@@ -5685,6 +5685,12 @@ class BrowserActivity : Activity() {
                     if (isBookmarks) {
                         val a = ListSync.applyBookmarks(outcome.merged, local, bookmarks, bookmarkFolders, now)
                         applied.added = a.added; applied.updated = a.updated; applied.removed = a.removed
+                        outcome.merged["s:bookmark-sort"]?.takeIf { !it.dead }?.title?.toIntOrNull()?.let { mode ->
+                            if (mode in SORT_MANUAL..SORT_ZA) {
+                                bookmarkSort = mode
+                                BrowserPrefs.setBookmarkSort(this, mode)
+                            }
+                        }
                         saveBookmarks()
                         ListSync.finishBookmarks(state, outcome.merged, bookmarks, bookmarkFolders)
                         if (listFolder != null && bookmarkFolders.none { it.id == listFolder }) listFolder = null
