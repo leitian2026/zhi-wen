@@ -3,7 +3,7 @@ plugins {
 }
 
 // 内核版本，升级时只改这一行（见 AGENTS.md）；设置页“检查内核更新”也读它
-val geckoVersion = "162.0.20261214154921"
+val geckoVersion = "162.0.20261218144139"
 
 android {
     namespace = "com.example.multiaccount"
@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.multiaccount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 89
-        versionName = "0.13.0"
+        versionCode = 90
+        versionName = "0.13.1"
         buildConfigField("String", "GECKO_VERSION", "\"$geckoVersion\"")
 
         // GeckoView 的 AAR 含多个 CPU 架构，只打 arm64，APK 小很多
