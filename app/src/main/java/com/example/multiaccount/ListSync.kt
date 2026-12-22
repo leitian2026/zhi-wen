@@ -173,11 +173,19 @@ object ListSync {
         for ((key, m) in meta) {
             if (key in seen || key.length < 3) continue
             if (m.dead) {
-                if (now - m.mt <= DEAD_KEEP_MS) out.add(Rec(key, kindOf(key), m.mt, true))
+                if (now - m.mt <= DEAD_KEEP_MS) out.add(deletedRec(key, m.mt))
             } else if (!skip(m)) {
-                out.add(Rec(key, kindOf(key), maxOf(now, m.mt + 1), true))
+                out.add(deletedRec(key, maxOf(now, m.mt + 1)))
             }
         }
+    }
+
+    private fun deletedRec(key: String, mt: Long): Rec {
+        val kind = kindOf(key)
+        val parent = if (kind == K_FOLDER) {
+            key.substring(2).substringBeforeLast('\n', "").ifEmpty { null }
+        } else null
+        return Rec(key, kind, mt, true, if (kind == K_FOLDER) nameOf(key) else "", parent)
     }
 
     fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long, sort: Int, sortChangedAt: Long): List<Rec> {
@@ -197,7 +205,9 @@ object ListSync {
             val key = "b:" + b.url
             if (!seen.add(key)) continue
             val owner = b.folder?.let { pathById[it] }
-            val fp = fpOf(b.title, owner) + "\u0001" + b.ot + "\u0001" + b.opened
+            // 最近打开时间是独立的活动字段，不应把它伪装成内容编辑时间；
+            // 否则设备 B 只打开书签就可能用旧标题覆盖设备 A 的改名。
+            val fp = fpOf(b.title, owner) + "\u0001" + b.ot
             val mt = stamp(meta[key], fp, if (b.added > 0) b.added else now, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
@@ -237,8 +247,23 @@ object ListSync {
         fun put(r: Rec) {
             if (r.dead && now - r.mt > DEAD_KEEP_MS) return
             val c = out[r.key]
-            if (c == null || r.mt > c.mt || (r.mt == c.mt && r.dead && !c.dead) ||
-                (r.mt == c.mt && r.kind == K_SORT && !r.dead && !c.dead && r.title > c.title)) out[r.key] = r
+            if (c == null) {
+                out[r.key] = r
+                return
+            }
+            val winner = when {
+                r.mt > c.mt -> r
+                r.mt < c.mt -> c
+                r.dead && !c.dead -> r
+                c.dead && !r.dead -> c
+                r.kind == K_SORT && !r.dead && !c.dead && r.title > c.title -> r
+                else -> c
+            }
+            // opened 是独立的单调活动时间：保留最新值，但不让“仅打开”覆盖标题/归属字段。
+            out[r.key] = if (!winner.dead && winner.kind == K_BM) {
+                Rec(winner.key, winner.kind, winner.mt, false, winner.title, winner.owner,
+                    winner.added, winner.ot, maxOf(c.opened, r.opened))
+            } else winner
         }
         for (r in local) put(r)
         for (list in remotes) for (r in list) put(r)
@@ -391,25 +416,35 @@ object ListSync {
         val localByKey = HashMap<String, Rec>()
         for (r in local) localByKey[r.key] = r
 
-        for (r in merged.values.filter { it.kind == K_FOLDER }.sortedWith(byOtDesc)) {
-            if (localByKey[r.key] === r) continue // 本机的记录赢了，没有要改的
+        val folderRecords = merged.values.filter { it.kind == K_FOLDER }
+        // 先按路径深度删除，删除目标由完整父路径 + 名称唯一确定，不能误删根目录同名项。
+        for (r in folderRecords.filter { it.dead }.sortedByDescending { (it.owner?.count { ch -> ch == '\n' } ?: -1) }) {
+            if (localByKey[r.key] === r) continue
+            val f = folders.firstOrNull { it.name == r.title.ifBlank { nameOf(r.key) } &&
+                folderPath(it.parentId, folders) == r.owner }
+            if (f != null) {
+                folders.remove(f)
+                a.removed++
+            }
+        }
+        // 新建 / 更新父文件夹优先；子文件夹只有在父级确实存在时才应用，绝不降级到根目录。
+        for (r in folderRecords.filter { !it.dead }.sortedWith(
+            compareBy<Rec> { (it.owner?.count { ch -> ch == '\n' } ?: -1) + 1 }.thenByDescending { it.ot }.thenBy { it.key }
+        )) {
+            if (localByKey[r.key] === r) continue
             val name = r.title.ifBlank { nameOf(r.key) }
             val parent = r.owner
-            val f = folders.firstOrNull { it.name == name && folderPath(it.parentId, folders) == parent }
-            if (r.dead) {
-                if (f != null) {
-                    folders.remove(f)
-                    a.removed++
-                }
-            } else if (f == null) {
-                val parentId = parent?.let { path -> folders.firstOrNull { folderPath(it.id, folders) == path }?.id }
+            val parentId = if (parent == null) null else
+                folders.firstOrNull { folderPath(it.id, folders) == parent }?.id ?: continue
+            val f = folders.firstOrNull { it.name == name && it.parentId == parentId }
+            if (f == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = folders.indexOfFirst { it.parentId == parentId && it.ot < ot }.let { if (it < 0) folders.size else it }
                 folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, r.opened, ot, parentId))
                 a.added++
             } else {
                 f.ot = r.ot.coerceAtLeast(1L)
-                f.opened = r.opened
+                f.opened = maxOf(f.opened, r.opened)
             }
         }
 
@@ -477,7 +512,7 @@ object ListSync {
                 }
             } else {
                 val b = itemByUrl[nameOf(r.key)] ?: continue
-                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }) + "\u0001" + b.ot + "\u0001" + b.opened, false)
+                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }) + "\u0001" + b.ot, false)
             }
         }
         state.saveMeta(false, meta)
