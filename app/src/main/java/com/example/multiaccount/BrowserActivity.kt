@@ -503,6 +503,14 @@ class BrowserActivity : Activity() {
     }
 
     private inner class ProgDelegate(private val tab: Tab) : GeckoSession.ProgressDelegate {
+        override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
+            if (tab.session !== session) return
+            tab.sessionState = sessionState
+            tab.restoringSessionState = false
+            // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
+            tab.changed = true
+        }
+
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
@@ -518,6 +526,8 @@ class BrowserActivity : Activity() {
                 discardSession(tab)
                 return
             }
+            // 快照恢复触发的首次导航保留已恢复状态；之后的新导航清除旧快照。
+            if (!tab.restoringSessionState) tab.sessionState = null
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
@@ -808,6 +818,8 @@ class BrowserActivity : Activity() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        // UI_HIDDEN 只是界面被遮住/切到后台，不代表系统正在回收内存。
+        if (level == TRIM_MEMORY_UI_HIDDEN) return
         if (level < TRIM_MEMORY_RUNNING_LOW) return
         for (tab in tabs) releaseTabThumb(tab)
         if (!BrowserPrefs.keepBackgroundMedia(this)) {
@@ -984,11 +996,14 @@ class BrowserActivity : Activity() {
             tab.pendingUri = null
             val targetUrl = if (tab.reloadOnSelect) url else pending ?: url
             tab.reloadOnSelect = false
+            val hasSessionState = tab.sessionState != null
             s = createSession(tab)
             attach(s)
-            // 被回收的后台标签首次切回时直接 loadUri()，同样提前连接目标站点。
-            maybePreconnect(targetUrl, force = true)
-            s.loadUri(targetUrl)
+            if (!hasSessionState) {
+                // 没有可恢复快照时，沿用原来的按网址重新加载路径。
+                maybePreconnect(targetUrl, force = true)
+                s.loadUri(targetUrl)
+            }
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
             if (tab.reloadOnSelect && url != null) {
@@ -1110,6 +1125,14 @@ class BrowserActivity : Activity() {
         val runtime = Gecko.runtime(this)
         diagLoadEvent(tab, "GeckoRuntime 已就绪，开始 session.open")
         s.open(runtime)
+        // 必须在 open 后恢复；Gecko 快照包含后退历史、滚动位置、缩放和表单数据。
+        val savedState = tab.sessionState
+        if (savedState != null) {
+            tab.restoringSessionState = true
+            s.restoreState(savedState)
+        } else {
+            tab.restoringSessionState = false
+        }
         diagLoadEvent(tab, "session.open 已返回")
         return s
     }
@@ -3222,6 +3245,9 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
+        tab.sessionState = null
+        tab.restoringSessionState = false
         // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
         maybePreconnect(uri, force = true)
         // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
@@ -6207,7 +6233,7 @@ class BrowserActivity : Activity() {
         const val EXTRA_NAME = "com.example.multiaccount.extra.ENV_NAME"
 
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
-        private const val MAX_BACKGROUND = 6
+        private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
