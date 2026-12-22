@@ -54,6 +54,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // 普通 APK 压缩原生库，减小分发体积；安装时由系统提取。
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // GeckoView 的 omni.ja 保持不压缩，避免启动时额外解压。
+    androidResources {
+        noCompress += "ja"
+    }
+
     lint {
         checkReleaseBuilds = false
         abortOnError = false

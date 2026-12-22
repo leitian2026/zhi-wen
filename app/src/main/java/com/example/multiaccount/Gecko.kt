@@ -2,6 +2,7 @@ package com.example.multiaccount
 
 import android.content.Context
 import android.util.Log
+import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtensionController
@@ -19,6 +20,21 @@ object Gecko {
         synchronized(this) {
             runtime?.let { return it }
             val created = GeckoRuntime.create(context.applicationContext)
+            // 对齐 Firefox 推荐跟踪保护：拦截广告、分析、社交、指纹识别和加密货币挖矿跟踪器。
+            // 保留非跟踪第三方 Cookie，并清理长期未交互的跟踪 Cookie。
+            created.settings.contentBlocking.apply {
+                setAntiTracking(
+                    ContentBlocking.AntiTracking.DEFAULT or
+                        ContentBlocking.AntiTracking.STP or
+                        ContentBlocking.AntiTracking.CRYPTOMINING or
+                        ContentBlocking.AntiTracking.FINGERPRINTING
+                )
+                setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+                setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
+                setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
+                setStrictSocialTrackingProtection(false)
+                setCookiePurging(true)
+            }
             PasswordVault.initialize(context.applicationContext)
             created.settings.setLoginAutofillEnabled(true)
             // 忽略网站 viewport 中的 user-scalable=no，允许用户在所有网站双指缩放。
