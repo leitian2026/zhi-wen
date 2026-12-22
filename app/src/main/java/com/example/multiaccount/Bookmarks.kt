@@ -143,7 +143,11 @@ class BookmarkStore(context: Context) {
         val root = JSONObject()
         root.put("items", ia)
         root.put("folders", fa)
-        prefs.edit().putString(KEY_DATA, root.toString()).apply()
+        val encoded = root.toString()
+        // 同步前会调用 save 来对齐 ot；若规范化后的内容与磁盘完全一致，不做无效写入。
+        if (prefs.getString(KEY_DATA, null) != encoded) {
+            prefs.edit().putString(KEY_DATA, encoded).apply()
+        }
     }
 
     /**
