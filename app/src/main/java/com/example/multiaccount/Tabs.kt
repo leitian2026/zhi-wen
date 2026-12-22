@@ -63,6 +63,8 @@ class Tab(val id: String, val envId: String, url: String?) {
     var pendingUri: String? = null
     /** 后台加载被停止后，切回标签时重新导航到保存的网址。不持久化。 */
     var reloadOnSelect = false
+    /** 内容进程退出后已经自动重载过一次；用户再次操作前不再自动重载。不持久化。 */
+    var autoReloaded = false
     var started = false
     var progress = 0
     /** 网页标题（GeckoView 回调给的），没有时界面显示域名。 */

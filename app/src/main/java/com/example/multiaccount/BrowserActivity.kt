@@ -633,7 +633,6 @@ class BrowserActivity : Activity() {
                 trimPending = false
                 trimBackground()
             }
-            syncBackgroundTaskScheduler()
             runDeferredBackgroundWorkIfIdle()
         }
     }
@@ -783,13 +782,14 @@ class BrowserActivity : Activity() {
     private fun prepareSavedSessionState(tab: Tab): Boolean {
         if (tab.sessionState == null) {
             val savedJson = tab.sessionStateJson
-            val restored = savedJson?.let {
-                runCatching { GeckoSession.SessionState.fromString(it) }.getOrNull()
+            // 没有可读的快照时不动“待保存”标记，否则刚清掉的旧快照会从保存缓存里写回去。
+            if (savedJson != null) {
+                val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
+                tab.sessionState = restored
+                // 解析成功只是延迟恢复，不必重写；损坏的快照标记为待清除。
+                tab.sessionStateDirty = restored == null
+                if (restored == null) tab.changed = true
             }
-            tab.sessionState = restored
-            // 解析已有快照只是延迟恢复；损坏的快照则标记为待清除，避免下次继续恢复它。
-            tab.sessionStateDirty = savedJson != null && restored == null
-            if (tab.sessionStateDirty) tab.changed = true
         }
         tab.sessionStateJson = null
         return tab.sessionState != null
@@ -884,6 +884,7 @@ class BrowserActivity : Activity() {
             val latestBookmarks = bookmarkStore.load()
             bookmarks.clear()
             bookmarks.addAll(latestBookmarks.items)
+            invalidateSuggestionCache()
             bookmarkUrlCache = null
             bookmarkFolders.clear()
             bookmarkFolders.addAll(latestBookmarks.folders)
@@ -895,7 +896,10 @@ class BrowserActivity : Activity() {
             needExtensionRefresh = false
             requestInstalledExtensionsLoad()
         }
-        current?.takeIf { it.session == null && it.url != null }?.let { selectTab(it) }
+        current?.takeIf { it.session == null && it.url != null }?.let {
+            it.autoReloaded = false
+            selectTab(it)
+        }
         syncSessionActivity()
         trimBackground()
         if (pendingExternalUrl != null) handleExternalUrl()
@@ -1246,7 +1250,16 @@ class BrowserActivity : Activity() {
         if (tab === current) {
             updateRefreshButton(tab)
             hideProgress()
-            if (isStarted && tab.url != null) selectTab(tab) else updateChrome()
+            // 前台只自动重载一次，避免必崩网页无限重载；之后等用户点刷新或重新导航。
+            if (isStarted && tab.url != null && !tab.autoReloaded) {
+                tab.autoReloaded = true
+                selectTab(tab)
+            } else {
+                updateChrome()
+                if (isStarted && tab.url != null) {
+                    Toast.makeText(this, "网页进程再次退出，点刷新重试", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -2141,7 +2154,13 @@ class BrowserActivity : Activity() {
         if (!tab.loading) {
             // 显示起始页时下面的会话是停着的网页：刷新不动它
             if (tab.url == null) return
-            val session = tab.session ?: return
+            val session = tab.session
+            if (session == null) {
+                // 进程退出后没有会话：用户点刷新时重建
+                tab.autoReloaded = false
+                selectTab(tab)
+                return
+            }
             refreshingTabs.add(tab.id)
             session.reload()
             return
@@ -3418,6 +3437,7 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        tab.autoReloaded = false
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null
         tab.sessionStateJson = null
