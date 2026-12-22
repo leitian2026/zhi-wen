@@ -44,6 +44,43 @@ internal class BackgroundTaskScheduler {
         dispatch()
     }
 
+    /**
+     * 将一个长任务按自然阶段执行。每阶段完成后释放运行槽并重新入队下一阶段，
+     * 因此前台导航事件可在阶段边界暂停它；不创建监控线程，也不轮询网页状态。
+     */
+    fun enqueueSteps(
+        id: String,
+        priority: Priority,
+        steps: List<((() -> Unit) -> Unit)>
+    ) {
+        if (steps.isEmpty()) return
+        fun enqueueStage(index: Int) {
+            enqueue(id, priority) { done ->
+                try {
+                    steps[index] {
+                        if (index + 1 < steps.size) {
+                            yieldToQueue(id, priority) { nextDone -> enqueueStage(index + 1) }
+                        } else {
+                            done()
+                        }
+                    }
+                } catch (_: Exception) {
+                    done()
+                }
+            }
+        }
+        enqueueStage(0)
+    }
+
+
+    private fun yieldToQueue(id: String, priority: Priority, start: ((() -> Unit) -> Unit)) {
+        if (runningId != id) return
+        runningId = null
+        queuedIds.add(id)
+        queued.add(Task(id, priority, sequence++, start))
+        dispatch()
+    }
+
     fun complete(id: String) {
         if (runningId != id) return
         runningId = null
