@@ -608,8 +608,8 @@ class Prompts(private val activity: Activity) {
     /** Activity.onActivityResult 转进来：文件选择器返回。 */
     fun onFileResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQ_FILE) return false
+        // 复制结束前 pendingFile 要保留：换页面时靠它取消，复制完靠它确认这次上传还有效
         val pending = pendingFile ?: return true
-        pendingFile = null
 
         val uris = ArrayList<Uri>()
         if (resultCode == Activity.RESULT_OK && data != null) {
@@ -621,6 +621,7 @@ class Prompts(private val activity: Activity) {
             }
         }
         if (uris.isEmpty()) {
+            pendingFile = null
             pending.reply.send { pending.prompt.dismiss() }
             return true
         }
@@ -632,7 +633,9 @@ class Prompts(private val activity: Activity) {
             val files = copyToCache(app, uris, pending)
             pending.outputFiles = files
             Handler(Looper.getMainLooper()).post {
-                if (pending.cancelled.get() || pendingFile !== pending || !usable() || files.isEmpty()) {
+                val current = !pending.cancelled.get() && pendingFile === pending
+                if (current) pendingFile = null
+                if (!current || !usable() || files.isEmpty()) {
                     files.forEach { try { it.delete() } catch (_: Exception) { } }
                     pending.reply.send { pending.prompt.dismiss() }
                 } else {
@@ -643,7 +646,6 @@ class Prompts(private val activity: Activity) {
                             pending.prompt.confirm(app, Array(files.size) { Uri.fromFile(files[it]) })
                         }
                     }
-                    pendingFile = null
                 }
             }
         }.start()
