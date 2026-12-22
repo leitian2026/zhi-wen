@@ -18,6 +18,14 @@ class History(context: Context) {
         context.applicationContext.getSharedPreferences("history", Context.MODE_PRIVATE)
     private val list = ArrayList<Entry>()
     private var dirty = false
+    private val index = HashMap<String, Entry>()
+
+    private fun keyOf(envId: String, url: String) = envId + "\u0000" + url
+
+    private fun reindex() {
+        index.clear()
+        for (e in list) index.getOrPut(keyOf(e.envId, e.url)) { e }
+    }
 
     init {
         val text = prefs.getString(KEY, null)
@@ -32,6 +40,7 @@ class History(context: Context) {
                 list.clear()
             }
         }
+        reindex()
     }
 
     /** 全部记录（最新在前），只读。 */
@@ -40,41 +49,57 @@ class History(context: Context) {
     /** 一次页面加载完成：放到最前面；已有同账号同网址的记录就挪到最前并刷新标题和时间。 */
     fun record(envId: String, url: String, title: String?) {
         val t = title?.takeIf { it.isNotBlank() }
-        val i = list.indexOfFirst { it.envId == envId && it.url == url }
-        val entry: Entry
-        if (i >= 0) {
-            entry = list[i]
-            if (t != null) entry.title = t
-            entry.time = System.currentTimeMillis()
-            if (i > 0) {
-                list.removeAt(i)
-                list.add(0, entry)
+        val key = keyOf(envId, url)
+        val old = index[key]
+        if (old != null) {
+            if (t != null) old.title = t
+            old.time = System.currentTimeMillis()
+            if (list.firstOrNull() !== old) {
+                list.remove(old)
+                list.add(0, old)
             }
         } else {
-            list.add(0, Entry(envId, url, t ?: "", System.currentTimeMillis()))
-            while (list.size > MAX) list.removeAt(list.size - 1)
+            val entry = Entry(envId, url, t ?: "", System.currentTimeMillis())
+            list.add(0, entry)
+            index[key] = entry
+            while (list.size > MAX) forget(list.removeAt(list.size - 1))
         }
         dirty = true
     }
 
     fun remove(entry: Entry) {
-        if (list.remove(entry)) dirty = true
+        if (list.remove(entry)) {
+            forget(entry)
+            dirty = true
+        }
+    }
+
+    private fun forget(entry: Entry) {
+        val key = keyOf(entry.envId, entry.url)
+        if (index[key] === entry) index.remove(key)
     }
 
     /** 清空一个账号的历史。 */
     fun clear(envId: String) {
-        if (list.removeAll { it.envId == envId }) dirty = true
+        if (list.removeAll { it.envId == envId }) {
+            reindex()
+            dirty = true
+        }
     }
 
     /** 账号被删除时，连带删掉它的历史。 */
     fun removeEnvs(ids: Collection<String>) {
-        if (list.removeAll { it.envId in ids }) dirty = true
+        if (list.removeAll { it.envId in ids }) {
+            reindex()
+            dirty = true
+        }
     }
 
     /** 同步合并后整份换掉（调用方保证已按时间从新到旧排好、不超过 MAX）；立刻写盘一次。 */
     fun replaceAll(entries: List<Entry>) {
         list.clear()
         list.addAll(entries)
+        reindex()
         dirty = true
         saveIfDirty()
     }

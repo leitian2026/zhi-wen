@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.Handler
+import android.os.Looper
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -241,6 +243,17 @@ object PasswordVault {
     }
 
     private fun toGecko(x:SavedLogin)=Autocomplete.LoginEntry.Builder().guid(x.guid).origin(x.origin).formActionOrigin(x.formActionOrigin).httpRealm(x.httpRealm).username(x.username).password(x.password).build()
+    /** 读库和解密放在一次性后台线程；回到主线程时账号已经换了 / 应用已离开前台，就什么都不给。须在主线程调用。 */
+    private fun fetchInBackground(accountId:String,load:()->List<SavedLogin>):GeckoResult<Array<Autocomplete.LoginEntry>>{
+        val result=GeckoResult<Array<Autocomplete.LoginEntry>>()
+        val main=Handler(Looper.getMainLooper())
+        Thread {
+            val entries:Array<Autocomplete.LoginEntry> =
+                try { load().map{toGecko(it)}.toTypedArray() } catch(_:Exception) { emptyArray() }
+            main.post { result.complete(if(activeAccountId==accountId) entries else emptyArray()) }
+        }.start()
+        return result
+    }
     val storageDelegate=object:Autocomplete.StorageDelegate{
         override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
@@ -248,12 +261,12 @@ object PasswordVault {
             val hostName=domainHost(domain) ?: return GeckoResult.fromValue(emptyArray())
             // 同一网站可保存多组账号；全部返回给 GeckoView，由 onLoginSelect 让用户选择。
             // 只匹配完全相同的主机名，不向相邻子域名泄露凭据。
-            return GeckoResult.fromValue(listForDomain(ctx,id,domain).map{toGecko(it)}.toTypedArray())
+            return fetchInBackground(id) { listForDomain(ctx,id,domain) }
         }
         override fun onLoginFetch():GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
             if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
-            return GeckoResult.fromValue(list(ctx,id).map{toGecko(it)}.toTypedArray())
+            return fetchInBackground(id) { list(ctx,id) }
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
             val guid=login.guid?:UUID.randomUUID().toString()

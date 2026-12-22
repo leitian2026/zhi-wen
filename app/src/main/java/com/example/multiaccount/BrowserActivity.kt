@@ -173,6 +173,7 @@ class BrowserActivity : Activity() {
     private var listEnvId: String? = null
     private lateinit var bookmarkStore: BookmarkStore
     private val bookmarks = ArrayList<Bookmark>()
+    private var bookmarkUrlCache: HashSet<String>? = null
     private val bookmarkFolders = ArrayList<BookmarkFolder>()
     /** 书签页当前打开的文件夹 id；null = 最外层。 */
     private var listFolder: String? = null
@@ -235,6 +236,11 @@ class BrowserActivity : Activity() {
     private val translationPendingCommands = HashMap<String, JSONObject>()
     private var translationRequested = false
     private var youtubeChatRequested = false
+    /** 内置扩展正在停用（回调还没回来）。期间的启用请求先排队，停用完成后再启用。 */
+    private var translationDisabling = false
+    private var youtubeChatDisabling = false
+    private val translationAfterDisable = ArrayList<() -> Unit>()
+    private val youtubeChatAfterDisable = ArrayList<() -> Unit>()
     /** 当前标签已展开直播下方实时聊天的标签 ID。 */
     private val youtubeChatExpandedTabs = HashSet<String>()
     /** 翻译栏：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
@@ -544,6 +550,7 @@ class BrowserActivity : Activity() {
         bookmarkStore = BookmarkStore(this)
         val bookmarkData = bookmarkStore.load()
         bookmarks.addAll(bookmarkData.items)
+        bookmarkUrlCache = null
         bookmarkFolders.addAll(bookmarkData.folders)
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
         historySort = BrowserPrefs.historySort(this)
@@ -658,6 +665,7 @@ class BrowserActivity : Activity() {
             val latestBookmarks = bookmarkStore.load()
             bookmarks.clear()
             bookmarks.addAll(latestBookmarks.items)
+            bookmarkUrlCache = null
             bookmarkFolders.clear()
             bookmarkFolders.addAll(latestBookmarks.folders)
             if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
@@ -1220,6 +1228,7 @@ class BrowserActivity : Activity() {
         bookmarkFolders.clear()
         val data = bookmarkStore.load()
         bookmarks.addAll(data.items)
+        bookmarkUrlCache = null
         bookmarkFolders.addAll(data.folders)
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
         historySort = BrowserPrefs.historySort(this)
@@ -1790,12 +1799,17 @@ class BrowserActivity : Activity() {
     }
 
     /** 按当前标签的网址决定星星的样子：没有网页灰色，未收藏空心，已收藏黄色实心。状态没变就不重画。 */
+    /** 书签网址索引：书签变化时作废，下次用到时建一次。 */
+    private fun isBookmarked(url: String): Boolean =
+        (bookmarkUrlCache ?: bookmarks.mapTo(HashSet<String>()) { it.url }.also { bookmarkUrlCache = it })
+            .contains(url)
+
     private fun updateStar() {
         val url = current?.url
         setStarState(
             when {
                 url == null -> 0
-                bookmarks.any { it.url == url } -> 2
+                isBookmarked(url) -> 2
                 else -> 1
             }
         )
@@ -3177,6 +3191,12 @@ class BrowserActivity : Activity() {
 
     /** 仅用户点击翻译按钮时安装 / 启用翻译扩展。 */
     private fun ensureTranslationExtension(onReady: () -> Unit, onFailure: (() -> Unit)? = null) {
+        if (translationDisabling) {
+            translationAfterDisable.add {
+                if (translationPendingCommands.isNotEmpty()) ensureTranslationExtension(onReady, onFailure)
+            }
+            return
+        }
         translationRequested = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         val old = translationExtension
@@ -3258,7 +3278,8 @@ class BrowserActivity : Activity() {
 
     private fun maybeDisableTranslationExtension() {
         val extension = translationExtension ?: return
-        if (translateBarTabs.isNotEmpty() || translateState.isNotEmpty() || !extension.metaData.enabled) return
+        if (translationDisabling || translateBarTabs.isNotEmpty() || translateState.isNotEmpty() || !extension.metaData.enabled) return
+        translationDisabling = true
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
                 translationExtension = disabled
@@ -3266,13 +3287,31 @@ class BrowserActivity : Activity() {
                 translationPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 translationPorts.clear()
                 translationActivationUrls.clear()
-                translationPendingCommands.clear()
+                // 停用期间用户又点了翻译时，新命令要留着
+                if (translationAfterDisable.isEmpty()) translationPendingCommands.clear()
+                translationDisabling = false
+                runAfterDisable(translationAfterDisable)
             },
-            GeckoResult.Consumer<Throwable?> { }
+            GeckoResult.Consumer<Throwable?> {
+                translationDisabling = false
+                // 没停掉：原来的连接还在，排队的命令直接发给它
+                for ((id, port) in translationPorts) {
+                    val command = translationPendingCommands.remove(id) ?: continue
+                    try { port.postMessage(command) } catch (_: Exception) { translateState.remove(id) }
+                }
+                runAfterDisable(translationAfterDisable)
+                if (!isDestroyed) updateTranslateBar()
+            }
         )
     }
 
     private fun ensureYoutubeChatExtension(onFailure: () -> Unit, onReady: () -> Unit) {
+        if (youtubeChatDisabling) {
+            youtubeChatAfterDisable.add {
+                if (youtubeChatPending.isNotEmpty()) ensureYoutubeChatExtension(onFailure, onReady)
+            }
+            return
+        }
         youtubeChatRequested = true
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, true)
         // 即使扩展对象已存在也调用 ensureBuiltIn，确保随 APK 更新内置扩展版本。
@@ -3317,6 +3356,12 @@ class BrowserActivity : Activity() {
         )
     }
 
+    private fun runAfterDisable(queue: ArrayList<() -> Unit>) {
+        val jobs = queue.toList()
+        queue.clear()
+        if (!isDestroyed) jobs.forEach { it() }
+    }
+
     /** 两个内置扩展都已停用时记下来，下次冷启动就不用等扩展列表；只由启动读列表和停用成功的回调调用。 */
     private fun syncBuiltinIdleFlag() {
         val idle = translationExtension?.metaData?.enabled != true &&
@@ -3326,7 +3371,8 @@ class BrowserActivity : Activity() {
 
     private fun maybeDisableYoutubeChatExtension() {
         val extension = youtubeChatExtension ?: return
-        if (youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
+        if (youtubeChatDisabling || youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
+        youtubeChatDisabling = true
         if (diagOn) diagEvent("直播聊天：停用聊天扩展")
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
@@ -3334,8 +3380,13 @@ class BrowserActivity : Activity() {
                 syncBuiltinIdleFlag()
                 youtubeChatPorts.values.toList().forEach { try { it.disconnect() } catch (_: Exception) { } }
                 youtubeChatPorts.clear()
+                youtubeChatDisabling = false
+                runAfterDisable(youtubeChatAfterDisable)
             },
-            GeckoResult.Consumer<Throwable?> { }
+            GeckoResult.Consumer<Throwable?> {
+                youtubeChatDisabling = false
+                runAfterDisable(youtubeChatAfterDisable)
+            }
         )
     }
 
@@ -3604,7 +3655,7 @@ class BrowserActivity : Activity() {
             .put("engine", BrowserPrefs.translateEngine(this))
             .put("target", BrowserPrefs.translateTarget(this))
         val port = translationPorts[tab.id]
-        if (port != null) {
+        if (port != null && !translationDisabling) {
             try {
                 port.postMessage(command)
                 translateState[tab.id] = 1
@@ -5142,6 +5193,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun saveBookmarks() {
+        bookmarkUrlCache = null
         bookmarkStore.save(bookmarks, bookmarkFolders)
     }
 

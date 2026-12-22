@@ -100,6 +100,7 @@
 - **直播聊天展开 / 收起**（0.12.12）：点“下方展开聊天”时 App 发给页面脚本的消息带 `toggle=true`，脚本按页面上有没有 `#__browser_youtube_live_chat` 面板决定展开还是收起（页面自己重绘掉面板时，点一下就是展开）；App 的 `youtubeChatExpandedTabs` 只跟着脚本回报走。`onLocationChange` 里空白页（`about:blank`）不算换页，不清聊天状态、不停用聊天扩展。诊断模式开着时，聊天的点击、连接、回报、断开、状态清除和扩展停用都会进“关键事件记录”，诊断头部有一行聊天状态摘要。
 - **内置扩展启用**（0.12.13）：App 停用内置翻译 / 直播聊天扩展用的是 `EnableSource.APP`，重新启用统一走 `enableBuiltInExtension`：先用 `APP` 启用，返回的 `metaData.enabled` 仍为 false 时再用 `USER` 补一次，还不行就提示失败并清掉挂起命令，不重试。只由点击“展开聊天”/“翻译”触发。没法编译验证，要实机反复测展开 / 收起和翻译 / 换页后再翻译。
 - **加载期开销收紧**（0.12.14）：① 诊断请求（`diagNetworkTiming` / `diagMedia`）由 `page_translation/diag.js` 处理，不再导入 `translation.js`；改内置扩展脚本时要同时提高它 manifest 里的 `version`。② `discardSession` 发现该标签用过聊天 / 翻译时立即尝试停用扩展。③ 快捷方式图标改为网页加载成功后再拉，不和网页同时请求。没法编译验证，要实机测。
+- **0.12.15**：① 内置扩展停用回调回来前（`translationDisabling` / `youtubeChatDisabling`），启用请求排队，停用完成后再启用。② 书签星星查 `bookmarkUrlCache`（任何改 `bookmarks` 的地方都要经 `saveBookmarks` 或置空）；`History` 用“账号 + 网址”索引。③ 自动填充的读库和解密在一次性后台线程，完成时活动账号已变则返回空。没法编译验证，要实机测。
 
 ## 通行密钥开关
 
