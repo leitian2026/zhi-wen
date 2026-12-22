@@ -900,6 +900,7 @@ class BrowserActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isStarted = true
+        backgroundTaskScheduler.setAppInForeground(true)
         // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
         PasswordVault.activeAccountId = current?.envId
         // 从设置页回来：诊断开关变了就同步网页控制台输出（立即生效，不用重启）
@@ -941,6 +942,10 @@ class BrowserActivity : Activity() {
 
     override fun onStop() {
         isStarted = false
+        backgroundTaskScheduler.setAppInForeground(false)
+        // 退后台后取消非必要图标请求；队列任务暂停，回前台后再继续。
+        pauseIconFetchForPageLoad()
+        pauseListIconFetchForPageLoad()
         extensionPopup?.dismiss()
         syncSessionActivity()
         // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
@@ -959,8 +964,11 @@ class BrowserActivity : Activity() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // UI_HIDDEN 和 BACKGROUND 都是应用进入后台的状态通知，不应因此中断后台标签。
-        if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) return
+        // 进入后台即可释放纯显示用途的缩略图；保留会话与快照，避免回来重建当前网页。
+        if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) {
+            for (tab in tabs) releaseTabThumb(tab)
+            return
+        }
         if (level < TRIM_MEMORY_RUNNING_LOW) return
         for (tab in tabs) releaseTabThumb(tab)
         if (!BrowserPrefs.keepBackgroundMedia(this)) {
@@ -1521,11 +1529,12 @@ class BrowserActivity : Activity() {
     }
 
     private fun syncSessionActivity() {
-        val keepBackground = isStarted && BrowserPrefs.keepBackgroundMedia(this)
+        val keepBackground = BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
             val session = tab.session ?: continue
-            if (tab !== current) holdActive(session, keepBackground)
-            session.setActive(tab === current || keepBackground)
+            if (tab !== current) holdActive(session, isStarted && keepBackground)
+            // 退后台时默认所有网页 inactive；开启后台媒体时才允许后台会话继续活动。
+            session.setActive(isStarted && (tab === current || keepBackground))
         }
     }
 
