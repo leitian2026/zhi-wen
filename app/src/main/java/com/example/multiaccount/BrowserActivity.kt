@@ -3190,9 +3190,10 @@ class BrowserActivity : Activity() {
 
         val origin = "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}"
         if (origin == lastPreconnectOrigin) return
-        lastPreconnectOrigin = origin
         try {
             GeckoWebExecutor(Gecko.runtime(this)).speculativeConnect(origin)
+            // 只有预连接调用成功提交后才记录；同步失败时允许后续导航再次尝试。
+            lastPreconnectOrigin = origin
         } catch (_: Exception) {
             // 预连接失败不影响正常导航；页面加载仍由 GeckoSession 处理。
         }
