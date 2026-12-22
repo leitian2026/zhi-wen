@@ -2521,7 +2521,7 @@ class BrowserActivity : Activity() {
             isClickable = true
             setOnClickListener {
                 hideDownloadBar()
-                downloadsPage.show()
+                showDownloads()
             }
         }
         downloadBarText = TextView(this).apply {
