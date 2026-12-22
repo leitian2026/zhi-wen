@@ -62,9 +62,15 @@ object BrowserPrefs {
     fun bookmarkSort(context: Context): Int =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_BOOKMARK_SORT, 3)
 
-    fun setBookmarkSort(context: Context, value: Int) {
+    fun bookmarkSortChangedAt(context: Context): Long =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_BOOKMARK_SORT, value).apply()
+            .getLong("bookmark_sort_changed_at", 0L)
+
+    fun setBookmarkSort(context: Context, value: Int, changedAt: Long? = null) {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val stamp = changedAt ?: maxOf(System.currentTimeMillis(), prefs.getLong("bookmark_sort_changed_at", 0L) + 1L)
+        prefs.edit().putInt(KEY_BOOKMARK_SORT, value)
+            .putLong("bookmark_sort_changed_at", stamp).apply()
     }
 
     /** 历史页的排列方式（0 从新到旧 1 从旧到新 2 按网站分组 3 A 到 Z 4 Z 到 A），默认 0。 */
