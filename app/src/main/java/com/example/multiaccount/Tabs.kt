@@ -36,7 +36,17 @@ class Tab(val id: String, val envId: String, url: String?) {
         }
     var session: GeckoSession? = null
     /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换，序列化延后到保存标签时。 */
+    /** 只有快照本身变化时才重新序列化；普通标签字段变化不触碰大快照。 */
+    var sessionStateDirty = false
     var sessionState: GeckoSession.SessionState? = null
+        set(value) {
+            if (field !== value) {
+                field = value
+                sessionStateDirty = true
+                changed = true
+                sessionStateJson = null
+            }
+        }
     /** 磁盘中的序列化快照延迟到标签真正打开时才解析，避免冷启动解析所有后台标签。 */
     var sessionStateJson: String? = null
     /** 正在恢复快照；避免恢复动作本身触发的首次导航清掉快照。 */
@@ -111,6 +121,8 @@ class TabStore(context: Context) {
     /** 上次读出 / 写入时的标签顺序和当前标签；null = 还没有。 */
     private var savedIds: List<String>? = null
     private var savedCurrent = ""
+    /** 上次落盘的快照 JSON；普通 onStop 不再对未变化的 Gecko SessionState 调用 toString()。 */
+    private val savedSessionStates = HashMap<String, String>()
 
     /** 从没保存过（第一次升级到多标签版本）返回 null。 */
     fun load(): Saved? {
@@ -119,6 +131,7 @@ class TabStore(context: Context) {
             val root = JSONObject(text)
             val arr = root.getJSONArray("tabs")
             val list = ArrayList<Tab>()
+            val loadedSessionStates = HashMap<String, String>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val url = o.optString("url", "")
@@ -127,12 +140,16 @@ class TabStore(context: Context) {
                 tab.desktop = o.optBoolean("desktop", false)
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
+                tab.sessionStateJson?.let { loadedSessionStates[tab.id] = it }
+                tab.sessionStateDirty = false
                 tab.changed = false
                 list.add(tab)
             }
             val currentId = root.optString("current", "")
             savedIds = list.map { it.id }
             savedCurrent = currentId
+            savedSessionStates.clear()
+            savedSessionStates.putAll(loadedSessionStates)
             Saved(list, currentId.ifEmpty { null })
         } catch (e: Exception) {
             null
@@ -144,11 +161,9 @@ class TabStore(context: Context) {
         // 标签没增删、没换当前标签、要保存的字段也没变：不生成 JSON
         val ids = savedIds
         if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
-            tabs.indices.all { !tabs[it].changed && tabs[it].id == ids[it] }
+            tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
         ) return
-        savedIds = tabs.map { it.id }
-        savedCurrent = currentId
-        for (t in tabs) t.changed = false
+        val nextSessionStates = HashMap<String, String>()
         val arr = JSONArray()
         for (t in tabs) {
             val o = JSONObject()
@@ -158,14 +173,29 @@ class TabStore(context: Context) {
             o.put("title", t.title ?: "")
             o.put("desktop", t.desktop)
             o.put("pinned", t.pinned)
-            o.put("sessionState", t.sessionState?.toString() ?: t.sessionStateJson ?: "")
+            val stateJson = if (t.sessionStateDirty) {
+                t.sessionState?.toString() ?: ""
+            } else {
+                t.sessionStateJson ?: savedSessionStates[t.id] ?: t.sessionState?.toString() ?: ""
+            }
+            o.put("sessionState", stateJson)
+            if (stateJson.isNotEmpty()) nextSessionStates[t.id] = stateJson
             arr.put(o)
         }
         val root = JSONObject()
         root.put("tabs", arr)
         root.put("current", currentId)
         val json = root.toString()
-        // 和已存的完全一样就不写盘（读的是 SharedPreferences 内存里的值；备份恢复改了文件也不会读到旧值）
+        // 即使 JSON 相同，也更新本地快照缓存和 dirty 标记；但不重复写 SharedPreferences。
+        savedIds = tabs.map { it.id }
+        savedCurrent = currentId
+        savedSessionStates.clear()
+        savedSessionStates.putAll(nextSessionStates)
+        for (t in tabs) {
+            t.changed = false
+            t.sessionStateDirty = false
+            if (t.sessionState == null) t.sessionStateJson = nextSessionStates[t.id]
+        }
         if (prefs.getString(KEY, null) == json) return
         prefs.edit().putString(KEY, json).apply()
     }
