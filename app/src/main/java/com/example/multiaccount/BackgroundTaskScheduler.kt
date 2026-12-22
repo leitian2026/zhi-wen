@@ -109,7 +109,7 @@ internal class BackgroundTaskScheduler {
         steps: List<((() -> Unit) -> Unit)>
     ) {
         enqueueCancellableSteps(id, priority, steps.map { stage ->
-            { _, done -> stage(done) }
+            { _: TaskControl, done: () -> Unit -> stage(done) }
         })
     }
 
