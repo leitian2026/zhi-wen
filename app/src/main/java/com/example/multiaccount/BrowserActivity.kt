@@ -695,31 +695,57 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 首次网页内容绘制后再读取书签；低优先级后台线程不阻塞 Gecko 绘制或主线程。 */
+    /**
+     * 首次网页内容绘制后再读取书签。读取、解析、应用拆成独立阶段；
+     * 网页导航若在阶段之间开始，后续阶段留在调度队列中，导航空闲后再继续。
+     */
     private fun requestBookmarkPreloadAfterFirstPaint() {
         if (bookmarkPreloadStarted || bookmarkDataLoaded || isDestroyed) return
         bookmarkPreloadStarted = true
-        Thread {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            val data = try { bookmarkStore.load() } catch (_: Exception) { null }
-            runOnUiThread {
-                if (isDestroyed || bookmarkDataLoaded) return@runOnUiThread
-                if (data == null) {
-                    bookmarkPreloadStarted = false
-                    return@runOnUiThread
+        var snapshot: BookmarkStore.Snapshot? = null
+        var data: BookmarkData? = null
+        backgroundTaskScheduler.enqueueSteps(
+            "bookmark-preload",
+            BackgroundTaskScheduler.Priority.MAINTENANCE,
+            listOf(
+                { done ->
+                    Thread {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        snapshot = try { bookmarkStore.readSnapshot() } catch (_: Exception) { null }
+                        runOnUiThread { done() }
+                    }.start()
+                },
+                { done ->
+                    Thread {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                        data = try { snapshot?.let { bookmarkStore.parse(it) } } catch (_: Exception) { null }
+                        runOnUiThread { done() }
+                    }.start()
+                },
+                { done ->
+                    if (isDestroyed || bookmarkDataLoaded) {
+                        done()
+                    } else {
+                        val loaded = data
+                        if (loaded == null) {
+                            bookmarkPreloadStarted = false
+                        } else {
+                            bookmarks.clear()
+                            bookmarks.addAll(loaded.items)
+                            invalidateSuggestionCache()
+                            bookmarkFolders.clear()
+                            bookmarkFolders.addAll(loaded.folders)
+                            bookmarkUrlCache = null
+                            bookmarkDataLoaded = true
+                            updateStar()
+                            if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
+                            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+                        }
+                        done()
+                    }
                 }
-                bookmarks.clear()
-                bookmarks.addAll(data.items)
-                invalidateSuggestionCache()
-                bookmarkFolders.clear()
-                bookmarkFolders.addAll(data.folders)
-                bookmarkUrlCache = null
-                bookmarkDataLoaded = true
-                updateStar()
-                if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
-                if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
-            }
-        }.start()
+            )
+        )
     }
 
     /** 书签操作由用户主动触发时确保数据完整；正常网页加载期间不会调用。 */

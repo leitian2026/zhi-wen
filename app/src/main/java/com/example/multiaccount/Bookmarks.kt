@@ -47,10 +47,20 @@ class BookmarkStore(context: Context) {
     private val prefs =
         context.applicationContext.getSharedPreferences("bookmarks", Context.MODE_PRIVATE)
 
-    fun load(): BookmarkData {
+    data class Snapshot(val currentText: String?, val legacyText: String?)
+
+    /** 分离偏好读取与 JSON 解析，允许浏览器调度器在两阶段之间让出执行权。 */
+    fun readSnapshot(): Snapshot = Snapshot(
+        prefs.getString(KEY_DATA, null),
+        prefs.getString(KEY_OLD, null)
+    )
+
+    fun load(): BookmarkData = parse(readSnapshot())
+
+    fun parse(snapshot: Snapshot): BookmarkData {
         val items = ArrayList<Bookmark>()
         val folders = ArrayList<BookmarkFolder>()
-        val text = prefs.getString(KEY_DATA, null)
+        val text = snapshot.currentText
         var done = false
         if (text != null) {
             try {
@@ -88,7 +98,7 @@ class BookmarkStore(context: Context) {
             }
         }
         if (!done) {
-            val old = prefs.getString(KEY_OLD, null)
+            val old = snapshot.legacyText
             if (old != null) {
                 try {
                     val arr = JSONArray(old)
