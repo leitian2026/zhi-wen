@@ -38,6 +38,7 @@ object ListSync {
     const val K_BM = 0
     const val K_FOLDER = 1
     const val K_HIST = 2
+    const val K_SORT = 3
 
     private const val DEAD_KEEP_MS = 30L * 24 * 3600 * 1000
     private const val MAGIC = "ZWS1"
@@ -57,7 +58,8 @@ object ListSync {
         val title: String = "",
         val owner: String? = null,
         val added: Long = 0L,
-        val ot: Long = 0L
+        val ot: Long = 0L,
+        val opened: Long = 0L
     )
 
     class Meta(val mt: Long, val fp: String, val dead: Boolean)
@@ -125,11 +127,12 @@ object ListSync {
     private fun kindOf(key: String): Int = when (key[0]) {
         'b' -> K_BM
         'f' -> K_FOLDER
+        's' -> K_SORT
         else -> K_HIST
     }
 
     private fun validKey(key: String): Boolean =
-        key.length > 2 && key[1] == ':' && (key[0] == 'b' || key[0] == 'f' || (key[0] == 'h' && key.indexOf('\n') > 2))
+        key.length > 2 && key[1] == ':' && (key[0] == 'b' || key[0] == 'f' || key[0] == 's' || (key[0] == 'h' && key.indexOf('\n') > 2))
 
     /** 书签的网址 / 历史的网址 / 文件夹的名称。 */
     fun nameOf(key: String): String = when (key[0]) {
@@ -176,7 +179,7 @@ object ListSync {
         }
     }
 
-    fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long): List<Rec> {
+    fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long, sort: Int): List<Rec> {
         val out = ArrayList<Rec>()
         val seen = HashSet<String>()
         val pathById = HashMap<String, String>()
@@ -186,16 +189,21 @@ object ListSync {
             if (!seen.add(key)) continue
             pathById[f.id] = if (parentPath == null) f.name else "$parentPath\n${f.name}"
             val mt = stamp(meta[key], parentPath ?: "", if (f.added > 0) f.added else now, now)
-            out.add(Rec(key, K_FOLDER, mt, false, f.name, parentPath, f.added, f.ot))
+            out.add(Rec(key, K_FOLDER, mt, false, f.name, parentPath, f.added, f.ot, f.opened))
         }
         for (b in items) {
             val key = "b:" + b.url
             if (!seen.add(key)) continue
             val owner = b.folder?.let { pathById[it] }
-            val mt = stamp(meta[key], fpOf(b.title, owner), if (b.added > 0) b.added else now, now)
-            out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot))
+            val fp = fpOf(b.title, owner) + "\u0001" + b.ot + "\u0001" + b.opened
+            val mt = stamp(meta[key], fp, if (b.added > 0) b.added else now, now)
+            out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
         addDeleted(out, seen, meta, now) { false }
+        val sortKey = "s:bookmark-sort"
+        val sortValue = sort.toString()
+        val sortMt = stamp(meta[sortKey], sortValue, now, now)
+        out.add(Rec(sortKey, K_SORT, sortMt, false, sortValue))
         return out
     }
 
@@ -248,6 +256,7 @@ object ListSync {
                 if (r.owner != null) o.put("o", r.owner)
                 if (r.added != 0L) o.put("a", r.added)
                 if (r.ot != 0L) o.put("p", r.ot)
+                if (r.opened != 0L) o.put("u", r.opened)
             }
             arr.put(o)
         }
@@ -269,7 +278,7 @@ object ListSync {
                     Rec(
                         key, kindOf(key), o.getLong("m"), o.optInt("x", 0) == 1,
                         o.optString("t", ""), if (o.has("o") && !o.isNull("o")) o.getString("o") else null,
-                        o.optLong("a", 0L), o.optLong("p", 0L)
+                        o.optLong("a", 0L), o.optLong("p", 0L), o.optLong("u", 0L)
                     )
                 )
             }
@@ -392,8 +401,11 @@ object ListSync {
                 val parentId = parent?.let { path -> folders.firstOrNull { folderPath(it.id, folders) == path }?.id }
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = folders.indexOfFirst { it.parentId == parentId && it.ot < ot }.let { if (it < 0) folders.size else it }
-                folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, 0L, ot, parentId))
+                folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, r.opened, ot, parentId))
                 a.added++
+            } else {
+                f.ot = r.ot.coerceAtLeast(1L)
+                f.opened = r.opened
             }
         }
 
@@ -414,14 +426,18 @@ object ListSync {
                 val idx = items.indexOfFirst { it.ot < ot }.let { if (it < 0) items.size else it }
                 items.add(idx, Bookmark(r.title, url, fid, r.added, 0L, ot))
                 a.added++
-            } else if (b.title != r.title || b.folder != fid) {
+            } else if (b.title != r.title || b.folder != fid || b.ot != r.ot || b.opened != r.opened) {
                 b.title = r.title
                 b.folder = fid
+                b.ot = r.ot.coerceAtLeast(1L)
+                b.opened = r.opened
                 a.updated++
             }
         }
 
         // 文件夹被删掉后，里面还活着的书签放回最外层
+        items.sortWith(compareByDescending<Bookmark> { it.ot }.thenBy { it.url })
+        folders.sortWith(compareByDescending<BookmarkFolder> { it.ot }.thenBy { it.name })
         val ids = HashSet<String>()
         for (f in folders) ids.add(f.id)
         for (b in items) {
@@ -446,6 +462,8 @@ object ListSync {
         for (r in merged.values) {
             if (r.dead) {
                 meta[r.key] = Meta(r.mt, "", true)
+            } else if (r.kind == K_SORT) {
+                meta[r.key] = Meta(r.mt, r.title, false)
             } else if (r.kind == K_FOLDER) {
                 if (r.key in folderKeys) {
                     val folderName = r.title.ifBlank { nameOf(r.key) }
@@ -455,7 +473,7 @@ object ListSync {
                 }
             } else {
                 val b = itemByUrl[nameOf(r.key)] ?: continue
-                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }), false)
+                meta[r.key] = Meta(r.mt, fpOf(b.title, b.folder?.let { pathById[it] }) + "\u0001" + b.ot + "\u0001" + b.opened, false)
             }
         }
         state.saveMeta(false, meta)
