@@ -244,6 +244,9 @@ class BrowserActivity : Activity() {
     /** 冷启动时先恢复标签元数据；等 GeckoView 与必要委托创建好，就在剩余界面构建前启动首个网页。 */
     private var startupTabsPrepared = false
     private var startupTabToLoad: Tab? = null
+    /** 从外部链接冷启动、还在等用户选账号：这期间不加载上次的网页。 */
+    private var externalChoicePending = false
+    private var creatingExternalAccount = false
 
     // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
     private lateinit var extensionController: WebExtensionController
@@ -679,6 +682,7 @@ class BrowserActivity : Activity() {
         // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
         // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
         initializeTabs(savedInstanceState == null, intent)
+        requestDeferredUi()
         requestIdleDataPreloads()
         if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
             requestInstalledExtensionsLoad()
@@ -834,7 +838,9 @@ class BrowserActivity : Activity() {
             else -> first
         }
         current = selected
-        startupTabToLoad = selected?.takeIf { it.url != null && it.session == null }
+        externalChoicePending = isFreshLaunch && pendingExternalUrl != null && envs.isNotEmpty()
+        startupTabToLoad = if (externalChoicePending) null
+            else selected?.takeIf { it.url != null && it.session == null }
         startupTabsPrepared = true
     }
 
@@ -844,6 +850,7 @@ class BrowserActivity : Activity() {
         startupTabToLoad = null
         if (tab !== current) return
         val targetUrl = tab.url ?: return
+        tab.reloadOnSelect = false
         val hasSessionState = prepareSavedSessionState(tab)
         tab.loading = true
         tab.started = false
@@ -936,10 +943,27 @@ class BrowserActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("用哪个账号打开 ${hostOf(url)}")
             .setItems(labels) { _, which ->
-                if (which < list.size) openTab(list[which].id, url) else createAccountAndOpen(url)
+                if (which < list.size) {
+                    externalChoicePending = false
+                    openTab(list[which].id, url)
+                } else {
+                    createAccountAndOpen(url)
+                }
             }
             .setNegativeButton("取消", null)
+            .setOnDismissListener {
+                // 选“新建账号”时还要等起名框的结果，由起名框关闭时处理
+                if (!creatingExternalAccount) resumeAfterExternalChoice()
+            }
             .show()
+    }
+
+    /** 用户取消了外部链接：补上启动时暂缓的网页。 */
+    private fun resumeAfterExternalChoice() {
+        if (!externalChoicePending || isDestroyed) return
+        externalChoicePending = false
+        current?.takeIf { it.session == null && it.url != null }?.let { selectTab(it) }
+        syncBackgroundTaskScheduler()
     }
 
     override fun onStart() {
@@ -1207,7 +1231,7 @@ class BrowserActivity : Activity() {
 
         val url = tab.url
         var s = tab.session
-        if (s == null && url != null) {
+        if (s == null && url != null && !externalChoicePending) {
             tab.loading = true
             // 先于 session.open/loadUri 通知调度器，避免首个网页启动前的后台任务抢跑。
             backgroundTaskScheduler.setForegroundLoading(true)
@@ -1233,7 +1257,7 @@ class BrowserActivity : Activity() {
             }
         }
         // 切换标签或取消旧导航后重新按真实标签状态同步，避免调度器残留“正在加载”。
-        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
+        syncBackgroundTaskScheduler()
         if (s != null && !tab.awaitingOpen) {
             activateSessionExtensionActions(s)
             if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
@@ -1589,7 +1613,7 @@ class BrowserActivity : Activity() {
 
     /** 同步会话活跃状态；后台媒体开关开启时，前台期间所有已保留标签都保持 active。 */
     private fun syncBackgroundTaskScheduler() {
-        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
+        backgroundTaskScheduler.setForegroundLoading(externalChoicePending || tabs.any { it.loading })
     }
 
     private fun syncSessionActivity() {
@@ -1771,7 +1795,8 @@ class BrowserActivity : Activity() {
         envStore.completePendingWipes(completed)
         val names = completed.mapNotNull { envs[it]?.name }.joinToString("、")
         if (names.isNotEmpty()) Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
-        if (reloadCurrent) current?.let { selectTab(it) }
+        // 启动阶段界面还没建好：不在这里加载，交给后面正常的启动流程
+        if (reloadCurrent && ::geckoView.isInitialized) current?.let { selectTab(it) }
         // 快照清理立即持久化，避免应用意外退出后旧状态再次出现。
         if (tabsChanged) tabStore.save(tabs, current)
     }
@@ -1858,9 +1883,14 @@ class BrowserActivity : Activity() {
     }
 
     private fun createAccountAndOpen(url: String? = startUrl()) {
-        Ui.promptName(this, "新建账号", "账号 ${envs.size + 1}") { name ->
+        creatingExternalAccount = externalChoicePending
+        Ui.promptName(this, "新建账号", "账号 ${envs.size + 1}", onDismiss = {
+            creatingExternalAccount = false
+            resumeAfterExternalChoice()
+        }) { name ->
             val env = envStore.add(name)
             envs = envs + (env.id to env)
+            externalChoicePending = false
             openTab(env.id, url)
         }
     }
@@ -2470,27 +2500,35 @@ class BrowserActivity : Activity() {
 
         switcher = buildSwitcher()
         root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 书签/历史面板和下载页体积较大，留到首屏已经绘制后再创建。
-        // 用户若在此之前主动打开对应页面，showList / showDownloads 会按需立即创建。
-        root.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
-            private var initializationPosted = false
-
-            override fun onDraw() {
-                if (initializationPosted) return
-                initializationPosted = true
-                root.post {
-                    root.viewTreeObserver.removeOnDrawListener(this)
-                    if (!isDestroyed) {
-                        ensureDeferredChrome()
-                        ensureSecondaryPages()
-                    }
-                }
-            }
-        })
+        // 联想框、书签/历史面板和下载页不在这里创建：见 requestDeferredUi。
         return root
     }
 
-    /** 首屏不需要的联想行和长按菜单锚点在首帧后创建；用户提前操作时由调用点按需创建。 */
+    /**
+     * 不参与首屏的界面等网页加载完再创建，不和网页抢主线程；没有网页要加载时在首帧之后创建。
+     * 加载中用户主动打开时，由各调用点当场创建。
+     */
+    private fun requestDeferredUi() {
+        backgroundTaskScheduler.enqueueCancellable(
+            "deferred-ui",
+            BackgroundTaskScheduler.Priority.VISIBLE_PAGE_ICON
+        ) { control, done ->
+            rootFrame.post {
+                val loading = tabs.any { it.loading }
+                if (loading) syncBackgroundTaskScheduler()
+                done()
+                if (isDestroyed) return@post
+                if (loading || control.isCancelled()) {
+                    requestDeferredUi()
+                } else {
+                    ensureDeferredChrome()
+                    ensureSecondaryPages()
+                }
+            }
+        }
+    }
+
+    /** 首屏不需要的联想行和长按菜单锚点延后创建；用户提前操作时由调用点按需创建。 */
     private var deferredChromeBuilt = false
 
     private fun ensureDeferredChrome() {
@@ -4580,7 +4618,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun runDeferredBackgroundWorkIfIdle() {
-        val loading = tabs.any { it.loading }
+        val loading = externalChoicePending || tabs.any { it.loading }
         backgroundTaskScheduler.setForegroundLoading(loading)
         if (loading) return
         requestSessionStateSerialization()

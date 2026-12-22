@@ -41,13 +41,18 @@ object Ui {
     }
 
     /** 弹出一个带输入框的对话框，用于给账号起名 / 重命名。 */
-    fun promptName(activity: Activity, title: String, initial: String, onOk: (String) -> Unit) {
+    fun promptName(
+        activity: Activity, title: String, initial: String,
+        onDismiss: (() -> Unit)? = null, onOk: (String) -> Unit
+    ) {
         val input = EditText(activity).apply { setText(initial); setSelection(text.length) }
         AlertDialog.Builder(activity).setTitle(title).setView(input)
             .setPositiveButton("确定") { _, _ ->
                 input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(onOk)
             }
-            .setNegativeButton("取消", null).show()
+            .setNegativeButton("取消", null)
+            .setOnDismissListener { onDismiss?.invoke() }
+            .show()
     }
 
     /** targetSdk 36 下界面会铺到状态栏/导航栏/输入法下面，这里用 padding 把内容让开。 */
