@@ -179,7 +179,7 @@ object ListSync {
         }
     }
 
-    fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long, sort: Int): List<Rec> {
+    fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long, sort: Int, sortChangedAt: Long): List<Rec> {
         val out = ArrayList<Rec>()
         val seen = HashSet<String>()
         val pathById = HashMap<String, String>()
@@ -203,7 +203,7 @@ object ListSync {
         val sortKey = "s:bookmark-sort"
         seen.add(sortKey)
         val sortValue = sort.toString()
-        val sortMt = stamp(meta[sortKey], sortValue, now, now)
+        val sortMt = meta[sortKey]?.let { stamp(it, sortValue, now, now) } ?: maxOf(sortChangedAt, 1L)
         out.add(Rec(sortKey, K_SORT, sortMt, false, sortValue))
         addDeleted(out, seen, meta, now) { false }
         return out
@@ -236,7 +236,8 @@ object ListSync {
         fun put(r: Rec) {
             if (r.dead && now - r.mt > DEAD_KEEP_MS) return
             val c = out[r.key]
-            if (c == null || r.mt > c.mt || (r.mt == c.mt && r.dead && !c.dead)) out[r.key] = r
+            if (c == null || r.mt > c.mt || (r.mt == c.mt && r.dead && !c.dead) ||
+                (r.mt == c.mt && r.kind == K_SORT && !r.dead && !c.dead && r.title > c.title)) out[r.key] = r
         }
         for (r in local) put(r)
         for (list in remotes) for (r in list) put(r)
