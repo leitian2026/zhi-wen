@@ -8,6 +8,8 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 
 /**
  * 网页整页翻译使用的免费接口。调用方必须在一次性后台线程执行。
@@ -21,6 +23,8 @@ object TranslationService {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 EdgA/124.0.0.0"
 
     private val cache = LruCache<String, String>(600)
+    // 多标签同时翻译时最多允许两个接口请求并行，避免挤占当前网页的网络资源。
+    private val requestSlots = Semaphore(2, true)
 
     fun translateBatch(engine: String, target: String, texts: List<String>): List<String> {
         require(texts.isNotEmpty() && texts.size <= 20) { "翻译批次大小无效" }
@@ -40,18 +44,25 @@ object TranslationService {
             }
         }
         if (missing.isNotEmpty()) {
-            val translated = if (provider == MICROSOFT) {
-                translateMicrosoft(missing, lang)
-            } else {
-                translateGoogle(missing, lang)
+            if (!requestSlots.tryAcquire(30, TimeUnit.SECONDS)) {
+                throw IllegalStateException("翻译请求排队超时")
             }
-            if (translated.size != missing.size) throw IllegalStateException("翻译结果数量不匹配")
-            for (i in translated.indices) {
-                val value = translated[i]
-                output[missingIndexes[i]] = value
-                synchronized(cache) {
-                    cache.put(provider + "|" + lang + "|" + missing[i], value)
+            try {
+                val translated = if (provider == MICROSOFT) {
+                    translateMicrosoft(missing, lang)
+                } else {
+                    translateGoogle(missing, lang)
                 }
+                if (translated.size != missing.size) throw IllegalStateException("翻译结果数量不匹配")
+                for (i in translated.indices) {
+                    val value = translated[i]
+                    output[missingIndexes[i]] = value
+                    synchronized(cache) {
+                        cache.put(provider + "|" + lang + "|" + missing[i], value)
+                    }
+                }
+            } finally {
+                requestSlots.release()
             }
         }
         return output.map { it ?: throw IllegalStateException("翻译结果为空") }
