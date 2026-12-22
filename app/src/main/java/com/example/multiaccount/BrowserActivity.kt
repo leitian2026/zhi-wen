@@ -234,6 +234,8 @@ class BrowserActivity : Activity() {
     private lateinit var startSearch: View
     private lateinit var shortcutGrid: GridLayout
     private val shortcuts = ArrayList<Shortcut>()
+    private var shortcutsLoaded = false
+    private var bookmarkPreloadStarted = false
 
     // WebExtensions：仅在启动 / 从设置页返回时读取列表，Action 更新由 Gecko 回调驱动。
     private lateinit var extensionController: WebExtensionController
@@ -487,6 +489,7 @@ class BrowserActivity : Activity() {
             diagLoadEvent(tab, "首次内容绘制 FCP")
             tab.hadContent = true
             if (tab.started) markPainted(tab)
+            requestBookmarkPreloadAfterFirstPaint()
         }
 
         override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -599,7 +602,6 @@ class BrowserActivity : Activity() {
         closedTabStore = ClosedTabStore(this)
         prompts = Prompts(this)
         shortcutStore = ShortcutStore(this)
-        shortcuts.addAll(shortcutStore.load())
         bookmarkStore = BookmarkStore(this)
         // 书签 JSON 解析延后到网页加载空闲时；设置值本身很小，仍在启动时读取。
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
@@ -627,39 +629,7 @@ class BrowserActivity : Activity() {
 
     /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
     private fun requestIdleDataPreloads() {
-        var loadedBookmarkData: BookmarkData? = null
-        backgroundTaskScheduler.enqueueSteps(
-            "bookmark-preload",
-            BackgroundTaskScheduler.Priority.MAINTENANCE,
-            listOf(
-                { next ->
-                    Thread {
-                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                        try {
-                            loadedBookmarkData = bookmarkStore.load()
-                        } catch (_: Exception) {
-                            loadedBookmarkData = null
-                        }
-                        runOnUiThread { next() }
-                    }.start()
-                },
-                { done ->
-                    val data = loadedBookmarkData
-                    if (!isDestroyed && !bookmarkDataLoaded && data != null) {
-                        bookmarks.clear()
-                        bookmarks.addAll(data.items)
-                        bookmarkFolders.clear()
-                        bookmarkFolders.addAll(data.folders)
-                        bookmarkUrlCache = null
-                        bookmarkDataLoaded = true
-                        updateStar()
-                        if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
-                        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
-                    }
-                    done()
-                }
-            )
-        )
+        // 历史仍在低优先级空闲任务中读取；地址栏联想在它完成前只显示书签。
         backgroundTaskScheduler.enqueue(
             "history-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
@@ -669,9 +639,34 @@ class BrowserActivity : Activity() {
                 try {
                     history.preload()
                 } catch (_: Exception) { }
-                runOnUiThread { done() }
+                runOnUiThread {
+                    if (!isDestroyed && ::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
+                    done()
+                }
             }.start()
         }
+    }
+
+    /** 首次网页内容绘制后再读取书签；低优先级后台线程不阻塞 Gecko 绘制或主线程。 */
+    private fun requestBookmarkPreloadAfterFirstPaint() {
+        if (bookmarkPreloadStarted || bookmarkDataLoaded || isDestroyed) return
+        bookmarkPreloadStarted = true
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val data = try { bookmarkStore.load() } catch (_: Exception) { null }
+            runOnUiThread {
+                if (isDestroyed || bookmarkDataLoaded || data == null) return@runOnUiThread
+                bookmarks.clear()
+                bookmarks.addAll(data.items)
+                bookmarkFolders.clear()
+                bookmarkFolders.addAll(data.folders)
+                bookmarkUrlCache = null
+                bookmarkDataLoaded = true
+                updateStar()
+                if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
+                if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+            }
+        }.start()
     }
 
     /** 书签操作由用户主动触发时确保数据完整；正常网页加载期间不会调用。 */
@@ -1348,10 +1343,9 @@ class BrowserActivity : Activity() {
 
         shortcuts.clear()
         shortcuts.addAll(shortcutStore.load())
+        shortcutsLoaded = true
         shortcutGrid.removeAllViews()
-        shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
-        for (shortcut in shortcuts) shortcutGrid.addView(shortcutTile(shortcut), tileParams())
-        shortcutGrid.addView(addShortcutTile(), tileParams())
+        if (startPage.visibility == View.VISIBLE) ensureStartPageContent()
 
         bookmarks.clear()
         bookmarkFolders.clear()
@@ -1907,6 +1901,7 @@ class BrowserActivity : Activity() {
         // 首次内容绘制回调到达后由 markPainted 撤掉；不影响 Gecko 的网页缓存。
         startPage.animate().cancel()
         startPage.alpha = 1f
+        if (blank) ensureStartPageContent()
         startPage.visibility = if (blank) View.VISIBLE else View.GONE
         pageCover.visibility = if (!blank && !tab.painted) View.VISIBLE else View.GONE
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
@@ -2577,9 +2572,6 @@ class BrowserActivity : Activity() {
 
         // 快捷方式网格：所有账号共用一份名称 + 网址。点开时加载到当前标签，用的是当前标签自己的账号会话。
         shortcutGrid = GridLayout(this).apply { columnCount = SHORTCUT_COLUMNS }
-        shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
-        for (sc in shortcuts) shortcutGrid.addView(shortcutTile(sc), tileParams())
-        shortcutGrid.addView(addShortcutTile(), tileParams())
         page.addView(shortcutGrid, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(32) })
@@ -2912,6 +2904,20 @@ class BrowserActivity : Activity() {
     }
 
     // ───────────────────────── 起始页快捷方式 ─────────────────────────
+
+    /** 起始页首次显示时才读取快捷方式并解码图标；普通网页启动不创建这些卡片。 */
+    private fun ensureStartPageContent() {
+        if (!shortcutsLoaded) {
+            shortcuts.clear()
+            shortcuts.addAll(shortcutStore.load())
+            shortcutsLoaded = true
+        }
+        if (shortcutGrid.childCount == 0) {
+            shortcutGrid.addView(bookmarkShortcutTile(), tileParams())
+            for (sc in shortcuts) shortcutGrid.addView(shortcutTile(sc), tileParams())
+            shortcutGrid.addView(addShortcutTile(), tileParams())
+        }
+    }
 
     private fun tileParams() = GridLayout.LayoutParams(
         GridLayout.spec(GridLayout.UNDEFINED),
@@ -5124,9 +5130,11 @@ class BrowserActivity : Activity() {
             row.root.visibility = View.VISIBLE
         }
         for (b in bookmarks) add(b.title, b.url)
-        for (e in history.all()) {
-            if (n >= SUGGEST_MAX) break
-            if (e.envId == tab.envId) add(e.title, e.url)
+        if (history.isLoaded) {
+            for (e in history.all()) {
+                if (n >= SUGGEST_MAX) break
+                if (e.envId == tab.envId) add(e.title, e.url)
+            }
         }
         for (i in n until SUGGEST_MAX) suggestRows[i].root.visibility = View.GONE
         suggestBox.visibility = if (n > 0) View.VISIBLE else View.GONE
