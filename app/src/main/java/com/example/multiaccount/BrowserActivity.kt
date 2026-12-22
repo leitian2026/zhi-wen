@@ -771,7 +771,9 @@ class BrowserActivity : Activity() {
             "session-state-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
         ) { done ->
-            tabStore.preloadSessionState(tab, done)
+            tabStore.preloadSessionState(tab) {
+                runOnUiThread { done() }
+            }
         }
     }
 
