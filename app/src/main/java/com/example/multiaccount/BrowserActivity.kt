@@ -575,6 +575,7 @@ class BrowserActivity : Activity() {
             if (success) recordHistory(tab)
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
+            syncBackgroundTaskScheduler()
             if (tab === current) updatePageTime(tab)
             if (tab.started) markPainted(tab)
             if (tab === current) {
@@ -1244,6 +1245,10 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        // 关闭会话也代表这条导航已被终止；不能等待永远不会到来的 onPageStop。
+        tab.pendingUri = null
+        tab.loading = false
+        syncBackgroundTaskScheduler()
         translationInjector.cancel(tab.id)
         youtubeChatInjector.cancel(tab.id)
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
@@ -1270,7 +1275,6 @@ class BrowserActivity : Activity() {
         tab.awaitingOpen = false
         tab.canGoBack = false
         tab.canGoForward = false
-        tab.loading = false
         tab.progress = 0
         if (geckoView.session === s) {
             selectionBar.hide()
@@ -1280,6 +1284,10 @@ class BrowserActivity : Activity() {
     }
 
     /** 同步会话活跃状态；后台媒体开关开启时，前台期间所有已保留标签都保持 active。 */
+    private fun syncBackgroundTaskScheduler() {
+        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
+    }
+
     private fun syncSessionActivity() {
         val keepBackground = isStarted && BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
@@ -1948,6 +1956,7 @@ class BrowserActivity : Activity() {
         tab.pendingUri = null
         tab.session?.stop()
         tab.loading = false
+        syncBackgroundTaskScheduler()
         tab.progress = 0
         if (tab === current) {
             updateRefreshButton(tab)
@@ -1957,9 +1966,12 @@ class BrowserActivity : Activity() {
 
     /** 按当前标签的网址决定星星的样子：没有网页灰色，未收藏空心，已收藏黄色实心。状态没变就不重画。 */
     /** 书签网址索引：书签变化时作废，下次用到时建一次。 */
-    private fun isBookmarked(url: String): Boolean =
-        (bookmarkUrlCache ?: bookmarks.mapTo(HashSet<String>()) { it.url }.also { bookmarkUrlCache = it })
+    private fun isBookmarked(url: String): Boolean {
+        // 书签尚未加载时不能把空列表缓存成“没有收藏”。
+        if (!bookmarkDataLoaded) return false
+        return (bookmarkUrlCache ?: bookmarks.mapTo(HashSet<String>()) { it.url }.also { bookmarkUrlCache = it })
             .contains(url)
+    }
 
     private fun updateStar() {
         val url = current?.url
@@ -2883,6 +2895,7 @@ class BrowserActivity : Activity() {
             discardSession(tab)
         }
         tabs.remove(tab)
+        syncBackgroundTaskScheduler()
         releaseTabThumb(tab)
         thumbViews.remove(tab.id)
         removeStripTab(tab)
@@ -3241,10 +3254,12 @@ class BrowserActivity : Activity() {
         diagLoadEvent(tab, "进入 startLoad")
         if (!tabs.contains(tab)) {
             diagLoadEvent(tab, "startLoad 取消：标签已不存在")
+            syncBackgroundTaskScheduler()
             return
         }
         if (tab.pendingUri != uri) {
             diagLoadEvent(tab, "startLoad 取消：pendingUri 已变化")
+            syncBackgroundTaskScheduler()
             return // 期间又发起了新的加载，只认最后一次
         }
         if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this)) {
@@ -4943,6 +4958,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun toggleBookmark() {
+        // 先确保数据完整，再判断添加 / 删除，避免首屏误删已有书签。
         ensureBookmarkDataLoaded()
         val tab = current ?: return
         val url = tab.url ?: return
