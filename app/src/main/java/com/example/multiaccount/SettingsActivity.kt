@@ -38,6 +38,7 @@ class SettingsActivity : Activity() {
     private lateinit var backButton: TextView
     private lateinit var searchInput: EditText
     private lateinit var categoryList: LinearLayout
+    private lateinit var categoryScroll: ScrollView
     private lateinit var detailPanel: LinearLayout
     private lateinit var navPanel: LinearLayout
     private var tabletLayout = false
@@ -99,6 +100,10 @@ class SettingsActivity : Activity() {
             background = cardBackground()
         }
         categoryList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        categoryScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(categoryList)
+        }
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderCategoryList() }
@@ -108,7 +113,7 @@ class SettingsActivity : Activity() {
             navPanel.addView(searchInput, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 14) })
-            navPanel.addView(categoryList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            navPanel.addView(categoryScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             body.addView(navPanel, LinearLayout.LayoutParams(Ui.dp(this, 232), ViewGroup.LayoutParams.MATCH_PARENT))
             body.addView(detailPanel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         } else {
@@ -137,8 +142,8 @@ class SettingsActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16),
                 Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 12)) })
-            detailPanel.addView(categoryList, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            detailPanel.addView(categoryScroll, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
             ).apply { setMargins(Ui.dp(this@SettingsActivity, 16), 0, Ui.dp(this@SettingsActivity, 16), 0) })
         }
         renderCategoryList()
