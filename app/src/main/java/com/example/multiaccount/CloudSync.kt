@@ -33,7 +33,7 @@ object CloudSync {
     private const val ALIAS = "zhi_wen_cloud_sync_key"
 
     class Config(val url: String, val user: String, val pass: String)
-    class Downloaded(val bytes: ByteArray, val modified: String?)
+    class Downloaded(val bytes: ByteArray, val recoveryKey: ByteArray, val modified: String?)
 
     // 空闲 30 秒的连接自己关（和互传一致），不发心跳；只在点击上传 / 下载时才会用到
     private val client: OkHttpClient by lazy {
@@ -142,25 +142,35 @@ object CloudSync {
         return IOException("坚果云${op}失败：$text（HTTP ${r.code}）")
     }
 
-    /** 建文件夹（已存在也算成功）并上传，覆盖云端同名的上一份备份。 */
-    fun upload(c: Config, bytes: ByteArray) {
+    /** 上传一组版本化的备份与恢复密钥，最后写入清单，避免中途失败造成新旧文件错配。 */
+    fun upload(c: Config, bytes: ByteArray, recoveryKey: ByteArray) {
         exec(request(c, dirUrl(c)).method("MKCOL", null).build()).use { r ->
-            // 201 新建；405 已经存在；有的服务器对已存在的文件夹回 301/302
             if (r.code !in setOf(200, 201, 204, 301, 302, 405)) throw fail("创建文件夹", r)
         }
+        val version = java.util.UUID.randomUUID().toString()
+        putBytes(c, "$DIR-backup-$version.zwbackup", bytes)
+        putBytes(c, "$DIR-recovery-$version.zwkey", recoveryKey)
+        val manifest = org.json.JSONObject()
+            .put("version", 1)
+            .put("backup", "$DIR-backup-$version.zwbackup")
+            .put("key", "$DIR-recovery-$version.zwkey")
+            .toString().toByteArray(Charsets.UTF_8)
+        putBytes(c, "$DIR-latest.json", manifest)
+    }
+
+    private fun putBytes(c: Config, name: String, bytes: ByteArray) {
         val body = bytes.toRequestBody("application/octet-stream".toMediaType())
-        exec(request(c, fileUrl(c)).put(body).build()).use { r ->
+        exec(request(c, dirUrl(c) + "/" + name).put(body).build()).use { r ->
             if (!r.isSuccessful) throw fail("上传", r)
         }
     }
 
-    /** 下载云端那份备份，最多 limit 字节；modified 是云端文件的最后修改时间（服务器给了才有）。 */
-    fun download(c: Config, limit: Int): Downloaded {
-        return exec(request(c, fileUrl(c)).get().build()).use { r ->
-            if (r.code == 404) throw IOException("坚果云上还没有备份，请先在有数据的设备上点“上传备份到坚果云”")
+    private fun getBytes(c: Config, name: String, limit: Int): Pair<ByteArray, String?> {
+        return exec(request(c, dirUrl(c) + "/" + name).get().build()).use { r ->
+            if (r.code == 404) throw IOException("坚果云上缺少备份文件，请重新上传备份")
             if (!r.isSuccessful) throw fail("下载", r)
             val body = r.body ?: throw IOException("坚果云返回了空内容")
-            if (body.contentLength() > limit) throw IOException("云端备份超过允许的大小限制")
+            if (body.contentLength() > limit) throw IOException("云端文件超过允许的大小限制")
             val out = ByteArrayOutputStream()
             body.byteStream().use { input ->
                 val buffer = ByteArray(8192)
@@ -169,14 +179,30 @@ object CloudSync {
                     val n = input.read(buffer)
                     if (n < 0) break
                     total += n
-                    if (total > limit) throw IOException("云端备份超过允许的大小限制")
+                    if (total > limit) throw IOException("云端文件超过允许的大小限制")
                     out.write(buffer, 0, n)
                 }
             }
             val bytes = out.toByteArray()
-            if (bytes.isEmpty()) throw IOException("云端备份文件是空的")
-            Downloaded(bytes, modifiedText(r.header("Last-Modified")))
+            if (bytes.isEmpty()) throw IOException("坚果云文件是空的")
+            Pair(bytes, modifiedText(r.header("Last-Modified")))
         }
+    }
+
+    /** 直接从坚果云读取匹配版本的备份与恢复密钥；数据只保存在内存中。 */
+    fun download(c: Config, limit: Int, keyLimit: Int): Downloaded {
+        val (manifestBytes, _) = getBytes(c, "$DIR-latest.json", 16 * 1024)
+        val manifest = org.json.JSONObject(String(manifestBytes, Charsets.UTF_8))
+        require(manifest.optInt("version") == 1) { "坚果云备份清单版本不支持" }
+        val backupName = manifest.getString("backup")
+        val keyName = manifest.getString("key")
+        require(backupName.matches(Regex("zhi-wen-browser-backup-[0-9a-f-]{36}\\.zwbackup")) &&
+            keyName.matches(Regex("zhi-wen-browser-recovery-[0-9a-f-]{36}\\.zwkey"))) {
+            "坚果云备份清单无效"
+        }
+        val (bytes, modified) = getBytes(c, backupName, limit)
+        val (key, _) = getBytes(c, keyName, keyLimit)
+        return Downloaded(bytes, key, modified)
     }
 
     // ---------- 书签 / 历史同步用：云端 zhi-wen-browser/sync/ 目录里每台设备各写自己的文件 ----------
