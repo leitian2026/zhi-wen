@@ -524,6 +524,7 @@ class BrowserActivity : Activity() {
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
+            backgroundTaskScheduler.setForegroundLoading(true)
             tab.progress = PROGRESS_MIN
             if (!pageLoadStartedAt.containsKey(tab.id)) {
                 pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
@@ -6006,8 +6007,10 @@ class BrowserActivity : Activity() {
 
     private fun onIconFetched(site: String, bmp: Bitmap?, cancelled: Boolean = false) {
         iconFetching = null
-        if (cancelled && !isDestroyed && listMode != LIST_NONE && isSiteVisible(site)) {
-            if (iconQueued.add(site)) iconQueue.addFirst(site)
+        if (cancelled) {
+            if (!isDestroyed && listMode != LIST_NONE && isSiteVisible(site) && iconQueued.add(site)) {
+                iconQueue.addFirst(site)
+            }
             return
         }
         if (isDestroyed) return
