@@ -900,7 +900,7 @@ class BrowserActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isStarted = true
-        backgroundTaskScheduler.setAppInForeground(true)
+        // 先恢复当前标签和生命周期状态；非必要任务暂不派发，避免抢占网页恢复资源。
         // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
         PasswordVault.activeAccountId = current?.envId
         // 从设置页回来：诊断开关变了就同步网页控制台输出（立即生效，不用重启）
@@ -938,6 +938,9 @@ class BrowserActivity : Activity() {
         syncSessionActivity()
         trimBackground()
         if (pendingExternalUrl != null) handleExternalUrl()
+        // 先同步导航状态，再开放低优先级队列；若当前网页正在加载，调度器仍会继续阻止后台任务。
+        syncBackgroundTaskScheduler()
+        backgroundTaskScheduler.setAppInForeground(true)
     }
 
     override fun onStop() {
@@ -967,6 +970,9 @@ class BrowserActivity : Activity() {
         // 进入后台即可释放纯显示用途的缩略图；保留会话与快照，避免回来重建当前网页。
         if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) {
             for (tab in tabs) releaseTabThumb(tab)
+            // 即使系统只报告进入后台，也确保非当前会话不超过既定保留上限；
+            // 不关闭当前标签，也不改变后台媒体开关的行为。
+            trimBackground()
             return
         }
         if (level < TRIM_MEMORY_RUNNING_LOW) return
