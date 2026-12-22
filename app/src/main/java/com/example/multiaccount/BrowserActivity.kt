@@ -370,14 +370,18 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
+            // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
+            // 已经有网址时别把网址和标题清掉，否则地址栏和标签文字会闪一下；
+            // 直播聊天的状态也一样：空白页不算换了页面，不清状态、不停用聊天扩展
+            if (next == null && old != null) return
             if (old != next) {
+                if (diagOn && (tab.id in youtubeChatExpandedTabs || youtubeChatPending.containsKey(tab.id) || youtubeChatPorts.containsKey(tab.id))) {
+                    diagEvent("直播聊天：网址变化，清除聊天状态 标签=${tab.id.take(8)} ${old?.let { hostOf(it) }}→${next?.let { hostOf(it) }}")
+                }
                 youtubeChatExpandedTabs.remove(tab.id)
                 youtubeChatPending.remove(tab.id)
                 maybeDisableYoutubeChatExtension()
             }
-            // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
-            // 已经有网址时别把网址和标题清掉，否则地址栏和标签文字会闪一下
-            if (next == null && old != null) return
             val oldTitle = tab.title
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
             if (old == null || next == null || (old != next && hostOf(old) != hostOf(next))) tab.title = null
@@ -1539,18 +1543,35 @@ class BrowserActivity : Activity() {
 
     /** 在当前 YouTube 直播页内展开 / 收起实时聊天；聊天由页面脚本插入播放器之后。 */
     private fun toggleYoutubeLiveChatBelow(tab: Tab) {
-        val pageUrl = tab.url ?: return
-        val chatUrl = youtubeLiveChatUrl(pageUrl) ?: return
+        val pageUrl = tab.url ?: run {
+            if (diagOn) diagEvent("直播聊天：点击但标签没有网址 标签=${tab.id.take(8)}")
+            return
+        }
+        val chatUrl = youtubeLiveChatUrl(pageUrl) ?: run {
+            if (diagOn) diagEvent("直播聊天：点击但网址不是可识别的直播页 标签=${tab.id.take(8)} host=${hostOf(pageUrl)}")
+            return
+        }
         val videoId = Uri.parse(chatUrl).getQueryParameter("v") ?: return
+        // 展开还是收起由网页脚本按页面上有没有聊天面板决定（toggle=true）；
+        // expanded 只是 App 的记录，给没有 toggle 标记的旧脚本用
         val expanded = tab.id !in youtubeChatExpandedTabs
-        val message = JSONObject().put("type", "youtubeChatToggle").put("expanded", expanded).put("videoId", videoId)
+        val message = JSONObject().put("type", "youtubeChatToggle").put("toggle", true)
+            .put("expanded", expanded).put("videoId", videoId)
         youtubeChatPending[tab.id] = message
+        if (diagOn) {
+            diagEvent("直播聊天：点击 标签=${tab.id.take(8)} 记录已展开=${!expanded} 已连上页面=${youtubeChatPorts.containsKey(tab.id)} 扩展启用=${youtubeChatExtension?.metaData?.enabled}")
+        }
         ensureYoutubeChatExtension {
             val pending = youtubeChatPending.remove(tab.id) ?: return@ensureYoutubeChatExtension
             youtubeChatPorts[tab.id]?.let { port ->
-                try { port.postMessage(pending) }
-                catch (_: Exception) { Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show() }
-            } ?: run { youtubeChatPending[tab.id] = pending }
+                try {
+                    port.postMessage(pending)
+                    if (diagOn) diagEvent("直播聊天：命令已发送 标签=${tab.id.take(8)}")
+                } catch (_: Exception) { Toast.makeText(this, "无法控制直播实时聊天", Toast.LENGTH_SHORT).show() }
+            } ?: run {
+                youtubeChatPending[tab.id] = pending
+                if (diagOn) diagEvent("直播聊天：扩展就绪但页面还没连上，命令挂起等待连接 标签=${tab.id.take(8)}")
+            }
         }
     }
 
@@ -3252,6 +3273,7 @@ class BrowserActivity : Activity() {
     private fun maybeDisableYoutubeChatExtension() {
         val extension = youtubeChatExtension ?: return
         if (youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
+        if (diagOn) diagEvent("直播聊天：停用聊天扩展")
         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
             GeckoResult.Consumer<WebExtension> { disabled ->
                 youtubeChatExtension = disabled
@@ -3370,13 +3392,21 @@ class BrowserActivity : Activity() {
             override fun onConnect(port: WebExtension.Port) {
                 youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
                 youtubeChatPorts[tab.id] = port
+                if (diagOn) diagEvent("直播聊天：页面连接建立 标签=${tab.id.take(8)} 有挂起命令=${youtubeChatPending.containsKey(tab.id)}")
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
                         val data = message as? JSONObject ?: return
                         if (data.optString("type") != "youtubeChatResult") return
                         runOnUiThread {
-                            if (isDestroyed || youtubeChatPorts[tab.id] !== port) return@runOnUiThread
+                            if (isDestroyed) return@runOnUiThread
+                            if (youtubeChatPorts[tab.id] !== port) {
+                                if (diagOn) diagEvent("直播聊天：回报来自旧连接，已忽略 标签=${tab.id.take(8)}")
+                                return@runOnUiThread
+                            }
                             val expanded = data.optBoolean("expanded")
+                            if (diagOn) {
+                                diagEvent("直播聊天：收到页面回报 标签=${tab.id.take(8)} success=${data.optBoolean("success")} expanded=$expanded error=${data.optString("error", "")}")
+                            }
                             if (data.optBoolean("success")) {
                                 if (expanded) youtubeChatExpandedTabs.add(tab.id) else youtubeChatExpandedTabs.remove(tab.id)
                                 if (tab === current) Toast.makeText(this@BrowserActivity,
@@ -3391,7 +3421,10 @@ class BrowserActivity : Activity() {
                         }
                     }
                     override fun onDisconnect(port: WebExtension.Port) {
-                        if (youtubeChatPorts[tab.id] === port) youtubeChatPorts.remove(tab.id)
+                        if (youtubeChatPorts[tab.id] === port) {
+                            youtubeChatPorts.remove(tab.id)
+                            if (diagOn) runOnUiThread { diagEvent("直播聊天：页面连接断开 标签=${tab.id.take(8)}") }
+                        }
                     }
                 })
                 youtubeChatPending.remove(tab.id)?.let { try { port.postMessage(it) } catch (_: Exception) { } }
@@ -4207,6 +4240,9 @@ class BrowserActivity : Activity() {
             sb.append("：默认动作 ").append(actionBrief(def?.browser))
                 .append("；当前会话动作 ").append(actionBrief(own?.browser))
         }
+        sb.append("\n直播聊天：记录已展开 ").append(youtubeChatExpandedTabs.size).append(" 个标签，已连上页面 ")
+            .append(youtubeChatPorts.size).append(" 个，挂起命令 ").append(youtubeChatPending.size)
+            .append(" 个，扩展").append(if (youtubeChatExtension?.metaData?.enabled == true) "启用中" else "未启用")
         sb.append("\n工具栏扩展按钮：").append(extensionActionViews.keys.joinToString(", ").ifEmpty { "无" })
         sb.append("\n收进主菜单的扩展动作数：").append(extensionMenuActions.size)
         sb.append("\n扩展弹窗：").append(if (extensionPopup?.isShowing == true) "显示中" else "未显示")

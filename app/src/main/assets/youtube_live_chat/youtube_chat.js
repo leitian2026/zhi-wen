@@ -1,8 +1,10 @@
 export function toggleYoutubeChat(message, port) {
     const videoId = typeof message.videoId === "string" ? message.videoId : "";
-    const expanded = message.expanded === true;
     const panelId = "__browser_youtube_live_chat";
     const existing = document.getElementById(panelId);
+    // App 发来 toggle=true 时，展开还是收起按页面上有没有聊天面板决定（页面自己重绘掉面板后，点一下就是展开）；
+    // 没有 toggle 标记的旧消息仍按 expanded 执行
+    const expanded = message.toggle === true ? !existing : message.expanded === true;
     if (!expanded) {
       if (existing) existing.remove();
       port.postMessage({ type: "youtubeChatResult", success: true, expanded: false });
