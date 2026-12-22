@@ -111,6 +111,7 @@
 
 - 设置页“HTTPS-only 模式”（`BrowserPrefs.httpsOnly`，默认关闭）控制 GeckoView `GeckoRuntimeSettings.setAllowInsecureConnections`：开启时使用 `HTTPS_ONLY`，关闭时使用 `ALLOW_ALL`；全浏览器生效。
 - `Gecko.applyHttpsOnly` 只更新已经创建的 Runtime，不因打开设置页而启动内核；Runtime 首次创建时同步应用。启用后 HTTP 导航会尝试升级到 HTTPS，目标站点无法通过 HTTPS 访问时会被阻止；不强制重载现有标签。
+- 当导航错误为 `WebRequestError.ERROR_HTTPS_ONLY` 时，`BrowserActivity.NavDelegate.onLoadError` 显示本地 `https_only_error.html` 中文错误页；仅提供返回上一页，不提供 HTTP 绕过按钮，不调用 `document.reloadWithHttpsOnlyException()`，也不保存站点例外。普通网页加载不执行该错误页脚本。
 
 ## 通行密钥开关
 

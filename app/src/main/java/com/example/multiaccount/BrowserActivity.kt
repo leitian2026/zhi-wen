@@ -65,6 +65,7 @@ import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.WebRequestError
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Collator
@@ -418,6 +419,21 @@ class BrowserActivity : Activity() {
     }
 
     private inner class NavDelegate(private val tab: Tab) : GeckoSession.NavigationDelegate {
+        override fun onLoadError(
+            session: GeckoSession,
+            uri: String?,
+            error: WebRequestError
+        ): GeckoResult<String>? {
+            if (tab.session !== session || error.code != WebRequestError.ERROR_HTTPS_ONLY) return null
+            if (!uri.isNullOrBlank()) {
+                tab.url = uri
+                tab.title = "HTTPS-only 模式"
+                updateStripLabel(tab)
+                if (tab === current) updateLocation(tab, true)
+            }
+            return GeckoResult.fromValue(HTTPS_ONLY_ERROR_PAGE)
+        }
+
         override fun onLocationChange(
             session: GeckoSession,
             url: String?,
@@ -426,6 +442,10 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
+            if (url == HTTPS_ONLY_ERROR_PAGE) {
+                if (tab === current) updateLocation(tab, false)
+                return
+            }
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
             // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
@@ -6839,6 +6859,7 @@ class BrowserActivity : Activity() {
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
+        private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
         /** 连接阶段浅色细线；开始加载后切换为 BLUE 实色。 */
