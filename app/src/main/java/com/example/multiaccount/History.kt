@@ -45,6 +45,10 @@ class History(context: Context) {
     @Volatile
     private var loaded = false
 
+    /** 只读状态；联想可在历史尚未加载时跳过它，避免输入事件同步触发数据库读取。 */
+    val isLoaded: Boolean
+        get() = loaded
+
     /** 首次读取由 BrowserActivity 的空闲调度任务执行；网页完成回调不等待这次读取。 */
     private fun ensureLoaded() {
         synchronized(this) {
