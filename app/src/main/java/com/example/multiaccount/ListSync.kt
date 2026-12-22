@@ -183,7 +183,7 @@ object ListSync {
     private fun deletedRec(key: String, mt: Long): Rec {
         val kind = kindOf(key)
         val parent = if (kind == K_FOLDER) {
-            key.substring(2).substringBeforeLast('\n', "").ifEmpty { null }
+            key.substring(2).substringBeforeLast('\n', "").takeIf { it.isNotEmpty() }
         } else null
         return Rec(key, kind, mt, true, if (kind == K_FOLDER) nameOf(key) else "", parent)
     }
@@ -317,7 +317,7 @@ object ListSync {
                         o.optString("t", ""),
                         if (o.has("o") && !o.isNull("o")) o.getString("o")
                         else if (kindOf(key) == K_FOLDER && o.optInt("x", 0) == 1)
-                            key.substring(2).substringBeforeLast('\n', "").ifEmpty { null }
+                            key.substring(2).substringBeforeLast('\n', "").takeIf { it.isNotEmpty() }
                         else null,
                         o.optLong("a", 0L), o.optLong("p", 0L), o.optLong("u", 0L)
                     )
