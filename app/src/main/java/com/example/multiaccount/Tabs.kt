@@ -35,7 +35,7 @@ class Tab(val id: String, val envId: String, url: String?) {
             return hostValue
         }
     var session: GeckoSession? = null
-    /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换，序列化延后到保存标签时。 */
+    /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换。 */
     /** 只有快照本身变化时才重新序列化；普通标签字段变化不触碰大快照。 */
     var sessionStateDirty = false
     var sessionState: GeckoSession.SessionState? = null
