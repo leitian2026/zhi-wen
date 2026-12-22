@@ -39,7 +39,12 @@ class History(context: Context) {
         for (e in list) index.getOrPut(keyOf(e.envId, e.url)) { e }
     }
 
-    init {
+    private var loaded = false
+
+    /** 第一次用到历史时才读库（不在启动时和首个网页抢时间）。 */
+    private fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
         val pending = prefs.getString(KEY, null)
         val imported = pending?.let { parse(it) }
         if (imported != null) {
@@ -87,10 +92,14 @@ class History(context: Context) {
     }
 
     /** 全部记录（最新在前），只读。 */
-    fun all(): List<Entry> = list
+    fun all(): List<Entry> {
+        ensureLoaded()
+        return list
+    }
 
     /** 一次页面加载完成：放到最前面；已有同账号同网址的记录就挪到最前并刷新标题和时间。 */
     fun record(envId: String, url: String, title: String?) {
+        ensureLoaded()
         val t = title?.takeIf { it.isNotBlank() }
         val key = keyOf(envId, url)
         var entry = index[key]
@@ -111,6 +120,7 @@ class History(context: Context) {
     }
 
     fun remove(entry: Entry) {
+        ensureLoaded()
         if (list.remove(entry)) forget(entry)
     }
 
@@ -128,6 +138,7 @@ class History(context: Context) {
     }
 
     private fun removeWhere(match: (Entry) -> Boolean) {
+        ensureLoaded()
         val iterator = list.iterator()
         while (iterator.hasNext()) {
             val e = iterator.next()
@@ -146,6 +157,7 @@ class History(context: Context) {
 
     /** 同步合并后换成这份列表（调用方保证已按时间从新到旧排好、不超过 MAX）；只写有差别的记录。 */
     fun replaceAll(entries: List<Entry>) {
+        ensureLoaded()
         val old = HashMap(index)
         list.clear()
         list.addAll(entries)

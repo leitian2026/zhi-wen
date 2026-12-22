@@ -111,6 +111,10 @@ class BrowserActivity : Activity() {
     private var pageTimeWidth = 0
     /** 界面上已经显示的标签数、账号名（含颜色）：没变就不重设。 */
     private var shownTabCount = -1
+    /** 有一次后台会话回收在等当前网页加载完。 */
+    private var trimPending = false
+    /** 网页已经打开成功、但还没拉图标的快捷方式：回到起始页时才拉。 */
+    private val iconsWanted = LinkedHashMap<Shortcut, View>()
     private var shownChipKey: String? = null
     /** 翻译栏语言文字对应的“源语言|目标语言”，以及目标语言设置的内存副本。 */
     private var translateLangKey: String? = null
@@ -489,6 +493,7 @@ class BrowserActivity : Activity() {
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
+            releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
             tab.progress = PROGRESS_MIN
@@ -508,9 +513,11 @@ class BrowserActivity : Activity() {
             sessionOpened(tab, session)
             if (!tab.started) return
             // 只记录首次进度和关键进度点，避免诊断日志被高频回调刷满。
-            if (progress > 0 && diagProgressLogged.add(tab.id)) diagLoadEvent(tab, "首次收到页面进度")
-            if (tab.progress < 10 && progress >= 10) diagLoadEvent(tab, "页面进度达到 10%")
-            if (tab.progress < 50 && progress >= 50) diagLoadEvent(tab, "页面进度达到 50%")
+            if (diagOn) {
+                if (progress > 0 && diagProgressLogged.add(tab.id)) diagLoadEvent(tab, "首次收到页面进度")
+                if (tab.progress < 10 && progress >= 10) diagLoadEvent(tab, "页面进度达到 10%")
+                if (tab.progress < 50 && progress >= 50) diagLoadEvent(tab, "页面进度达到 50%")
+            }
             // 不逐帧推进视觉进度；到达一半时只确认进入实色加载状态。
             val p = maxOf(progress, tab.progress)
             tab.progress = p
@@ -526,9 +533,11 @@ class BrowserActivity : Activity() {
                 return
             }
             refreshingTabs.remove(tab.id)
-            if (diagOn) diagLoadEvent(tab, "Gecko onPageStop success=$success")
-            diagLoadStarted.remove(tab.id)
-            diagProgressLogged.remove(tab.id)
+            if (diagOn) {
+                diagLoadEvent(tab, "Gecko onPageStop success=$success")
+                diagLoadStarted.remove(tab.id)
+                diagProgressLogged.remove(tab.id)
+            }
             tab.loading = false
             tab.progress = 100
             pageLoadStartedAt.remove(tab.id)?.let { started ->
@@ -542,6 +551,10 @@ class BrowserActivity : Activity() {
             if (tab === current) {
                 updateRefreshButton(tab)
                 finishProgress()
+            }
+            if (trimPending && current?.loading != true) {
+                trimPending = false
+                trimBackground()
             }
         }
     }
@@ -901,7 +914,8 @@ class BrowserActivity : Activity() {
         styleStripTab(tab)
         scrollStripTo(tab)
         updateChrome()
-        trimBackground()
+        // 这个标签正在加载：回收旧会话等加载完（onPageStop）再做
+        if (tab.loading) trimPending = true else trimBackground()
     }
 
     private fun openTab(envId: String, url: String?) {
@@ -1764,6 +1778,7 @@ class BrowserActivity : Activity() {
         // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
         if (urlChanged) updateStar()
         updatePageTime(tab)
+        if (blank && iconsWanted.isNotEmpty()) fetchWantedIcons()
     }
 
     /** 刷新 / 停止按钮跟随当前标签的实际加载状态。 */
@@ -2794,7 +2809,7 @@ class BrowserActivity : Activity() {
                 diagLoadBegin(tab, "点击起始页快捷方式", sc.url)
                 load(tab, sc.url)
                 if (sc.icon == null) {
-                    iconAfterLoad[tab.id] = { if (shortcuts.contains(sc)) ensureIcon(sc, item) }
+                    iconAfterLoad[tab.id] = { if (shortcuts.contains(sc) && sc.icon == null) iconsWanted[sc] = item }
                 }
             }
         }
@@ -2821,6 +2836,12 @@ class BrowserActivity : Activity() {
     }
 
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
+    /** 起始页显示出来时，拉之前记下的图标。 */
+    private fun fetchWantedIcons() {
+        for ((sc, item) in iconsWanted) if (shortcuts.contains(sc)) ensureIcon(sc, item)
+        iconsWanted.clear()
+    }
+
     private fun ensureIcon(sc: Shortcut, item: View) {
         if (sc.icon != null || sc.fetching) return
         val url = sc.url
@@ -3301,6 +3322,7 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 【排查记号 81】停用翻译扩展；调用时机见 releaseBuiltInsForNewPage。 */
     private fun maybeDisableTranslationExtension() {
         val extension = translationExtension ?: return
         if (translationDisabling || translateBarTabs.isNotEmpty() || translateState.isNotEmpty() || !extension.metaData.enabled) return
@@ -3394,6 +3416,7 @@ class BrowserActivity : Activity() {
         BrowserPrefs.setBuiltinMayBeEnabled(applicationContext, !idle)
     }
 
+    /** 【排查记号 82】停用直播聊天扩展；调用时机见 releaseBuiltInsForNewPage。 */
     private fun maybeDisableYoutubeChatExtension() {
         val extension = youtubeChatExtension ?: return
         if (youtubeChatDisabling || youtubeChatExpandedTabs.isNotEmpty() || youtubeChatPending.isNotEmpty() || !extension.metaData.enabled) return
@@ -3632,6 +3655,23 @@ class BrowserActivity : Activity() {
         if (translateButton.isEnabled != enabled) {
             translateButton.isEnabled = enabled
             translateButton.alpha = if (enabled) 1f else 0.6f
+        }
+    }
+
+    /**
+     * 【排查记号 81/82：翻译或直播聊天出问题，先查这里】
+     * 这个标签开始加载一个新网页（含刷新、点链接）时，旧网页上的翻译 / 聊天已经不存在：
+     * 马上清状态，没有别的标签在用就停用扩展，让新网页尽量不被注入。
+     * 用户刚点了“翻译”/“展开聊天”、命令还没发出去时（pending）不动。
+     */
+    private fun releaseBuiltInsForNewPage(tab: Tab) {
+        if (tab.id !in translationPendingCommands && (tab.id in translateBarTabs || tab.id in translateState)) {
+            resetTranslateState(tab.id)
+            if (tab === current) updateTranslateBar()
+            maybeDisableTranslationExtension()
+        }
+        if (tab.id !in youtubeChatPending && youtubeChatExpandedTabs.remove(tab.id)) {
+            maybeDisableYoutubeChatExtension()
         }
     }
 

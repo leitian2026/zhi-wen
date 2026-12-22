@@ -203,3 +203,9 @@
 - 弱密码与重复密码审计随快照计算，仅在初次载入或密码记录增删改后重新计算。账号切换或页面重新进入时不得复用其他账号快照。
 - 密码管理页按规范化主机名分组（同一主机的 HTTP / HTTPS 记录放在一起），显示每条记录的最近修改时间（SQLite `updated_at`）。
 - 密码 SQLiteOpenHelper 使用应用进程级单例，持有 applicationContext；不得在每次查询后关闭共享 helper。
+
+## 加载期约束（0.12.17）
+
+- 新功能和修改不能跟网页一起加载。
+- **【排查记号 81/82】翻译或直播聊天出问题，先查 `releaseBuiltInsForNewPage`**：标签开始加载新网页（`onPageStart`，含刷新）时立即清翻译 / 聊天状态，没有别的标签在用就停用扩展（`maybeDisableTranslationExtension` / `maybeDisableYoutubeChatExtension`）。停用是异步的，新网页偶尔仍可能被注入一次。
+- 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 第一次用到才读库（`ensureLoaded`，新增公开方法要先调用它）；快捷方式图标回到起始页时才拉（`iconsWanted`）。
