@@ -73,6 +73,7 @@ import java.util.Calendar
 import java.util.Collections
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.lang.ref.WeakReference
 
 /**
@@ -260,6 +261,8 @@ class BrowserActivity : Activity() {
     private var extensionsLoadPending = false
     /** 仅调度浏览器自有的非必要后台任务；网页加载链路不经过此对象。 */
     private val backgroundTaskScheduler = BackgroundTaskScheduler()
+    /** 下载最多两个并行，其余任务排队，避免多个大文件同时抢占网页网络与 I/O。 */
+    private val downloadExecutor = Executors.newFixedThreadPool(2)
     /** 书签 JSON 延迟解析；用户主动打开书签或修改书签时会确保数据已加载。 */
     private var bookmarkDataLoaded = false
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
@@ -1439,7 +1442,7 @@ class BrowserActivity : Activity() {
         )
         showDownloadBar("开始下载：$name")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        Thread {
+        downloadExecutor.execute {
             val saved = Downloads.save(app, response, name, { item.cancelled }, { item.awaitResume() }) { done, _ ->
                 DownloadCenter.progress(item, done)
             }
