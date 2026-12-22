@@ -209,8 +209,12 @@ object ListSync {
             // 最近打开时间是独立的活动字段，不应把它伪装成内容编辑时间；
             // 否则设备 B 只打开书签就可能用旧标题覆盖设备 A 的改名。
             val fp = fpOf(b.title, owner) + "\u0001" + b.ot
-            // 旧格式没有 added；低基准避免首次升级把全部旧书签标成当前新修改。
-            val mt = stamp(meta[key], fp, if (b.added > 0) b.added else 1L, now)
+            val previous = meta[key]
+            // 兼容上一版把 opened 也放进 fingerprint 的格式；迁移时沿用原 mt，
+            // 不把所有已有书签一次性标成“刚修改”。
+            val legacyFp = fp + "\u0001" + b.opened
+            val mt = if (previous != null && !previous.dead && previous.fp == legacyFp) previous.mt
+                else stamp(previous, fp, if (b.added > 0) b.added else 1L, now)
             out.add(Rec(key, K_BM, mt, false, b.title, owner, b.added, b.ot, b.opened))
         }
         val sortKey = "s:bookmark-sort"
