@@ -43,18 +43,31 @@ class History(context: Context) {
 
     /** 第一次用到历史时才读库（不在启动时和首个网页抢时间）。 */
     private fun ensureLoaded() {
-        if (loaded) return
-        loaded = true
-        val pending = prefs.getString(KEY, null)
-        val imported = pending?.let { parse(it) }
-        if (imported != null) {
-            list.addAll(imported)
-            reindex()
-            legacyMode = !importAll(imported)
-        } else {
-            list.addAll(readDatabase(app))
-            reindex()
+        synchronized(this) {
+            if (loaded) return
+            val pending = prefs.getString(KEY, null)
+            val imported = pending?.let { parse(it) }
+            if (imported != null) {
+                list.addAll(imported)
+                reindex()
+                legacyMode = !importAll(imported)
+            } else {
+                list.addAll(readDatabase(app))
+                reindex()
+            }
+            loaded = true
         }
+    }
+
+    /**
+     * 启动后一次性在后台预热历史数据，避免首次成功加载网页时由 onPageStop 同步读 SQLite。
+     * 如果用户先打开历史页，ensureLoaded 会等待同一把锁，保证只加载一次且数据完整。
+     */
+    init {
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            ensureLoaded()
+        }, "history-preload").start()
     }
 
     /** 旧格式 JSON → 记录（去掉重复、最多 MAX 条）；内容损坏返回 null。 */

@@ -533,7 +533,7 @@ class BrowserActivity : Activity() {
             }
             // 不逐帧推进视觉进度；到达一半时只确认进入实色加载状态。
             val p = maxOf(progress, tab.progress)
-            tab.progress = p
+            if (p != tab.progress) tab.progress = p
             if (tab === current && progress >= 50 && progressStage != 2) showLoadingProgress()
         }
 

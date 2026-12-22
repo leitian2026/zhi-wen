@@ -31,7 +31,7 @@
 - `Tabs.kt`：`Tab`（标签状态：账号 id、网址、网页标题、会话、能否后退前进、加载进度、最近使用序号、`openerId`、`awaitingOpen`、内存里的 `thumb`）和 `TabStore`（标签列表的 JSON 持久化，含标题）。
 - `Favicons.kt`：网站图标的读取 / 拉取 / 保存 / 删除。快捷方式用整条网址当 key；书签 / 历史页用 `Favicons.site(url)`（“协议://域名[:端口]”）当 key，同一个网站的所有页面共用一个文件。`Favicons.failed` 是本次进程里拉取失败的网站集合（只在主线程读写，进程结束清空，下次启动再试一次）。
 - `Bookmarks.kt`：`Bookmark`（标题、网址、所在文件夹 id、添加时间 `added`、上次从书签页点开的时间 `opened`）、`BookmarkFolder`（id、名称、添加时间、`opened`；只有一层）和 `BookmarkStore`（SharedPreferences 里一个 JSON 对象，键 `data`，所有账号共用一份；列表顺序 = 手动顺序，新添加的在最前；只在用户添加 / 编辑 / 移动 / 删除 / 从书签页点开时写）。旧格式（键 `list`，只有标题和网址的数组）读取时自动兼容，旧书签都在最外层、没有时间，第一次保存后写成新格式，旧键保留不动。
-- `History.kt`：`History`（历史记录）。**按账号分开保存**（和账号隔离的初衷一致），最新在前，同账号同网址只留一条，最多 500 条。存在 SQLite `history.db`。读进内存后，页面加载完成（`onPageStop` 成功且是 http/https）只改内存并记下变化的记录，`onStop` 时只把变化的写进数据库（`saveIfDirty`）；SharedPreferences `history/list` 是旧版格式，现在只作“待导入”入口（旧版升级、备份恢复写在这里，下次创建 `History` 时整份导入后删除），备份格式不变（`History.exportJson`）；进程被直接杀掉会丢最近的历史。删除账号时 `clearDeletedData` 顺带 `removeEnvs`。
+- `History.kt`：`History`（历史记录）。**按账号分开保存**（和账号隔离的初衷一致），最新在前，同账号同网址只留一条，最多 500 条。存在 SQLite `history.db`。创建 `History` 后立即启动一次低优先级后台线程预热数据，首次数据库读取不再由网页 `onPageStop` 回调承担；若用户先打开历史页，则按同一同步锁完成首次读取。页面加载完成（`onPageStop` 成功且是 http/https）只改内存并记下变化的记录，`onStop` 时只把变化的写进数据库（`saveIfDirty`）；SharedPreferences `history/list` 是旧版格式，现在只作“待导入”入口（旧版升级、备份恢复写在这里，下次创建 `History` 时整份导入后删除），备份格式不变（`History.exportJson`）；进程被直接杀掉会丢最近的历史。删除账号时 `clearDeletedData` 顺带 `removeEnvs`。
 - `Shortcuts.kt`：`Shortcut`（名称 + 网址；`icon` 只在内存里）和 `ShortcutStore`（SharedPreferences 里一个 JSON，只在用户添加 / 编辑 / 删除时写）。
 - `EnvStore.kt`：账号列表存储（SharedPreferences 里一个 JSON）。`Env` 带账号颜色（旧数据第一次读取时自动补色并保存）。`remove` 只从列表里删除，并把 id 记入“待清数据”；真正清数据由 `BrowserActivity` 在关闭该账号所有会话之后做。
 - `SettingsActivity.kt`：设置页。含账号管理（新建 / 重命名 / 清除网站数据 / 删除）、默认搜索引擎、新标签的起始页、“设为默认浏览器”（只是打开系统的默认应用设置页）。
@@ -208,7 +208,7 @@
 
 - 新功能和修改不能跟网页一起加载。
 - **【排查记号 81/82】翻译或直播聊天出问题，先查 `releaseBuiltInsForNewPage`**：标签开始加载新网页（`onPageStart`，含刷新）时立即清翻译 / 聊天状态，没有别的标签在用就停用扩展（`maybeDisableTranslationExtension` / `maybeDisableYoutubeChatExtension`）。同时取消该标签未完成的注入和待发命令，断开旧端口。扩展没有静态 `content_scripts`，新网页不会被注入。
-- 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 第一次用到才读库（`ensureLoaded`，新增公开方法要先调用它）；快捷方式图标回到起始页时才拉（`iconsWanted`）。
+- 切到需要加载的标签时，后台会话回收推迟到 `onPageStop`（`trimPending`）；`History` 在创建时启动一次低优先级后台预热（`ensureLoaded`），避免首次历史数据库读取阻塞网页加载结束回调；快捷方式图标回到起始页时才拉（`iconsWanted`）。页面进度回调只在进度值实际变化时写入标签状态，不逐帧刷新界面。
 - **内置扩展定向注入**（0.12.19，`BuiltinInjector.kt`）：两个内置扩展的 manifest **不得**再加 `content_scripts`（另一个标签在用时，普通网页也不许加载翻译 / 聊天）。扩展只有一个后台脚本 `background.js`（启用时运行，停用即关闭，不监听任何标签 / 网页事件）。流程：用户点击 → 启用扩展，后台脚本连上 App → App 只给目标会话设置 `SessionTabDelegate` 和内容脚本 `MessageDelegate`，发 `inject` → 后台对现有标签逐个 `tabs.update(id, {})`，只有目标会话放行 → `tabs.executeScript(id, content.js)`。定位阶段同一扩展同时只能有一个请求。不要用 `setTabActive` + `tabs.query` 或扩展按钮 `click()` 定位（只能落到“当前活动标签”，快速切换会错）。依据是 `FIREFOX_162_0_1_RELEASE` 源码，升级 GeckoView 要重新核对 `ext-tabs.js` 的 `update` / `executeScript` 和 `WebExtensionController.updateTab`。改两个扩展的任何脚本都要提高它 manifest 的 `version`。没法编译验证，要实机测。
 - 内置翻译 / 聊天扩展的启停必须串行化：停用期间的新启用请求先暂存，停用回调完成后只启动一次启用流程；启用过程中合并请求；聊天命令发送后到收到页面回报前视为进行中，不得提前停用。
 - 没有启用的扩展时（`BrowserPrefs.userExtensionsMayBeEnabled` 为 false，且内置扩展已确认停用），启动不读扩展列表，也不调用 `setTabActive`、不刷新扩展按钮栏。**新增任何安装 / 启用扩展的入口时，必须先调 `setUserExtensionsMayBeEnabled(true)`**，否则下次启动扩展不显示、收不到回调。
