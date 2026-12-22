@@ -60,29 +60,55 @@ object Favicons {
         file(context, url).delete()
     }
 
-    /** 阻塞，只能在后台线程调用。成功返回 true（图标已写入文件）。 */
-    fun fetch(context: Context, url: String): Boolean {
+    /** 可由主线程取消的单次图标请求；disconnect 会尽快中止当前 HTTP 连接。 */
+    class FetchControl {
+        @Volatile private var cancelled = false
+        @Volatile private var connection: HttpURLConnection? = null
+
+        fun cancel() {
+            cancelled = true
+            connection?.disconnect()
+        }
+
+        internal fun attach(value: HttpURLConnection) {
+            connection = value
+            if (cancelled) value.disconnect()
+        }
+
+        internal fun detach(value: HttpURLConnection) {
+            if (connection === value) connection = null
+        }
+
+        internal fun isCancelled() = cancelled
+    }
+
+    /** 阻塞，只能在后台线程调用。成功返回 true（图标已写入文件）；页面开始导航时可取消。 */
+    fun fetch(context: Context, url: String, control: FetchControl): Boolean {
         return try {
             val base = URL(url)
             if (base.protocol != "https" && base.protocol != "http") return false
             val candidates = ArrayList<URL>()
             var pageUrl = base
             try {
-                val conn = open(base)
+                val conn = open(base, control)
                 try {
                     pageUrl = conn.url
                     val html = readLimited(conn, MAX_HTML)?.toString(Charsets.UTF_8)
                     if (html != null) parseIcons(html, pageUrl, candidates)
                 } finally {
+                    control.detach(conn)
                     conn.disconnect()
                 }
             } catch (e: Exception) {
                 // 首页读不到也还可以试 /favicon.ico
             }
+            if (control.isCancelled()) return false
             candidates.add(URL(pageUrl, "/favicon.ico"))
 
             for (c in candidates) {
-                val bmp = try { download(c) } catch (e: Exception) { null } ?: continue
+                if (control.isCancelled()) return false
+                val bmp = try { download(c, control) } catch (e: Exception) { null } ?: continue
+                if (control.isCancelled()) return false
                 save(file(context, url), bmp)
                 return true
             }
@@ -92,8 +118,9 @@ object Favicons {
         }
     }
 
-    private fun open(u: URL): HttpURLConnection {
+    private fun open(u: URL, control: FetchControl): HttpURLConnection {
         val conn = u.openConnection() as HttpURLConnection
+        control.attach(conn)
         conn.connectTimeout = 8000
         conn.readTimeout = 8000
         conn.instanceFollowRedirects = true
@@ -115,13 +142,14 @@ object Favicons {
         }
     }
 
-    private fun download(u: URL): Bitmap? {
-        if (u.protocol != "https" && u.protocol != "http") return null
-        val conn = open(u)
+    private fun download(u: URL, control: FetchControl): Bitmap? {
+        if (control.isCancelled() || (u.protocol != "https" && u.protocol != "http")) return null
+        val conn = open(u, control)
         try {
             val bytes = readLimited(conn, MAX_ICON) ?: return null
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } finally {
+            control.detach(conn)
             conn.disconnect()
         }
     }
