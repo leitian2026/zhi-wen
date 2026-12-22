@@ -28,6 +28,7 @@ import java.io.File
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 网页的 alert / confirm / prompt、下拉选择框、文件选择、离开页面确认、
@@ -52,11 +53,26 @@ class Prompts(private val activity: Activity) {
     private class PendingFile(
         val prompt: GeckoSession.PromptDelegate.FilePrompt,
         val reply: Reply
-    )
+    ) {
+        val cancelled = AtomicBoolean(false)
+        @Volatile var outputFiles: List<File> = emptyList()
+    }
 
     private class Leaf(val choice: GeckoSession.PromptDelegate.ChoicePrompt.Choice, val label: String)
 
     private var pendingFile: PendingFile? = null
+
+    /** Activity 销毁或上传流程失效时，尽快停止临时文件复制并回收已生成文件。 */
+    fun cancelPendingFile() {
+        val pending = pendingFile ?: return
+        pending.cancelled.set(true)
+        pending.outputFiles.forEach { file ->
+            try { file.delete() } catch (_: Exception) { }
+        }
+        File(activity.cacheDir, UPLOAD_DIR).deleteRecursively()
+        pendingFile = null
+        pending.reply.send { pending.prompt.dismiss() }
+    }
 
     private fun usable() = !activity.isFinishing && !activity.isDestroyed
 
@@ -611,9 +627,11 @@ class Prompts(private val activity: Activity) {
         // 拷贝放后台线程，只在用户选了文件之后做一次。
         val app = activity.applicationContext
         Thread {
-            val files = copyToCache(app, uris)
+            val files = copyToCache(app, uris, pending)
+            pending.outputFiles = files
             Handler(Looper.getMainLooper()).post {
-                if (files.isEmpty()) {
+                if (pending.cancelled.get() || pendingFile !== pending || !usable() || files.isEmpty()) {
+                    files.forEach { try { it.delete() } catch (_: Exception) { } }
                     pending.reply.send { pending.prompt.dismiss() }
                 } else {
                     pending.reply.send {
@@ -623,15 +641,22 @@ class Prompts(private val activity: Activity) {
                             pending.prompt.confirm(app, Array(files.size) { Uri.fromFile(files[it]) })
                         }
                     }
+                    pendingFile = null
                 }
             }
         }.start()
         return true
     }
 
-    private fun copyToCache(app: android.content.Context, uris: List<Uri>): List<File> {
+    private fun copyToCache(
+        app: android.content.Context,
+        uris: List<Uri>,
+        pending: PendingFile
+    ): List<File> {
         val files = ArrayList<File>()
+        val buffer = ByteArray(64 * 1024)
         for ((i, uri) in uris.withIndex()) {
+            if (pending.cancelled.get()) break
             try {
                 var name: String? = null
                 app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
@@ -644,8 +669,19 @@ class Prompts(private val activity: Activity) {
                 dir.mkdirs()
                 val out = File(dir, safe)
                 app.contentResolver.openInputStream(uri)?.use { input ->
-                    out.outputStream().use { input.copyTo(it) }
+                    out.outputStream().use { output ->
+                        while (true) {
+                            if (pending.cancelled.get()) throw java.io.IOException("upload cancelled")
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
                 } ?: continue
+                if (pending.cancelled.get()) {
+                    out.delete()
+                    break
+                }
                 files.add(out)
             } catch (e: Exception) {
                 // 这个文件读不了就跳过
