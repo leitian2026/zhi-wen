@@ -20,6 +20,79 @@ object BrowserPrefs {
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
+    private const val KEY_TRACKING_ENABLED = "tracking_enabled"
+    private const val KEY_TRACKING_PRESET = "tracking_preset"
+    private const val KEY_TRACKING_ADS = "tracking_ads"
+    private const val KEY_TRACKING_ANALYTICS = "tracking_analytics"
+    private const val KEY_TRACKING_SOCIAL = "tracking_social"
+    private const val KEY_TRACKING_FINGERPRINTING = "tracking_fingerprinting"
+    private const val KEY_TRACKING_CRYPTOMINING = "tracking_cryptomining"
+    private const val KEY_TRACKING_COOKIE_PURGING = "tracking_cookie_purging"
+    private const val KEY_TRACKING_THIRD_PARTY_COOKIES = "tracking_third_party_cookies"
+
+    fun trackingEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_ENABLED, true)
+
+    fun setTrackingEnabled(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_ENABLED, value).apply()
+    }
+
+    fun trackingPreset(context: Context): String =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY_TRACKING_PRESET, "strict") ?: "strict"
+
+    fun setTrackingPreset(context: Context, value: String) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY_TRACKING_PRESET, value).apply()
+    }
+
+    fun trackingAds(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_ADS, true)
+
+    fun setTrackingAds(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_ADS, value).apply()
+    }
+
+    fun trackingAnalytics(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_ANALYTICS, true)
+
+    fun setTrackingAnalytics(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_ANALYTICS, value).apply()
+    }
+
+    fun trackingSocial(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_SOCIAL, true)
+
+    fun setTrackingSocial(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_SOCIAL, value).apply()
+    }
+
+    fun trackingFingerprinting(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_FINGERPRINTING, true)
+
+    fun setTrackingFingerprinting(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_FINGERPRINTING, value).apply()
+    }
+
+    fun trackingCryptomining(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_CRYPTOMINING, true)
+
+    fun setTrackingCryptomining(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_CRYPTOMINING, value).apply()
+    }
+
+    fun trackingCookiePurging(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_COOKIE_PURGING, true)
+
+    fun setTrackingCookiePurging(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_COOKIE_PURGING, value).apply()
+    }
+
+    fun trackingThirdPartyCookies(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_TRACKING_THIRD_PARTY_COOKIES, true)
+
+    fun setTrackingThirdPartyCookies(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_TRACKING_THIRD_PARTY_COOKIES, value).apply()
+    }
+
     fun searchEngine(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .getString(KEY_SEARCH, "bing") ?: "bing"

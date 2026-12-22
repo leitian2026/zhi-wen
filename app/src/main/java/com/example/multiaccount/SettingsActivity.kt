@@ -34,6 +34,7 @@ class SettingsActivity : Activity() {
     private lateinit var accountsBox: LinearLayout
     private lateinit var searchValue: TextView
     private lateinit var translateValue: TextView
+    private lateinit var trackingBox: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +94,11 @@ class SettingsActivity : Activity() {
             }
         ))
         refreshValues()
+
+        content.addView(sectionTitle("隐私与跟踪防护"))
+        trackingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(trackingBox)
+        refreshTrackingSettings()
 
         content.addView(sectionTitle("运行与安全"))
         addSettingGroup(content, listOf(
@@ -389,6 +395,82 @@ class SettingsActivity : Activity() {
             .setPositiveButton("删除") { _, _ ->
                 store.remove(env.id)
                 refreshAccounts()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun refreshTrackingSettings() {
+        trackingBox.removeAllViews()
+        val presetLabel = when (BrowserPrefs.trackingPreset(this)) {
+            "standard" -> "标准"
+            "custom" -> "自定义"
+            else -> "严格"
+        }
+        addSettingGroup(trackingBox, listOf(
+            switchRow("跟踪防护总开关", "关闭后暂停跟踪器拦截、Cookie 限制和跟踪 Cookie 清理。", BrowserPrefs.trackingEnabled(this)) { on ->
+                BrowserPrefs.setTrackingEnabled(this, on)
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            settingRow("防护级别", "标准兼容性更好；严格拦截更多内容，可能影响部分网站。", itemText(presetLabel, 13f, Color.rgb(35, 105, 190))) {
+                chooseTrackingPreset()
+            },
+            switchRow("广告跟踪器", "拦截广告网络用于跨网站追踪的请求。", BrowserPrefs.trackingAds(this)) { on ->
+                BrowserPrefs.setTrackingAds(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("分析跟踪器", "拦截用于用户画像和行为分析的跟踪器。", BrowserPrefs.trackingAnalytics(this)) { on ->
+                BrowserPrefs.setTrackingAnalytics(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("社交媒体跟踪", "拦截社交平台跟踪器及其社交跟踪名单。", BrowserPrefs.trackingSocial(this)) { on ->
+                BrowserPrefs.setTrackingSocial(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("指纹识别防护", "阻止已知用于设备指纹识别的跟踪器。", BrowserPrefs.trackingFingerprinting(this)) { on ->
+                BrowserPrefs.setTrackingFingerprinting(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("加密货币挖矿防护", "阻止已知的网页加密货币挖矿脚本。", BrowserPrefs.trackingCryptomining(this)) { on ->
+                BrowserPrefs.setTrackingCryptomining(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("跟踪 Cookie 清理", "清理长期未交互的跟踪 Cookie。", BrowserPrefs.trackingCookiePurging(this)) { on ->
+                BrowserPrefs.setTrackingCookiePurging(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            },
+            switchRow("限制第三方 Cookie", "只接受非跟踪器 Cookie；关闭后接受所有 Cookie。", BrowserPrefs.trackingThirdPartyCookies(this)) { on ->
+                BrowserPrefs.setTrackingThirdPartyCookies(this, on)
+                BrowserPrefs.setTrackingPreset(this, "custom")
+                Gecko.applyTrackingProtection(this)
+                refreshTrackingSettings()
+            }
+        ))
+    }
+
+    private fun chooseTrackingPreset() {
+        val labels = arrayOf("标准", "严格", "自定义")
+        val values = arrayOf("standard", "strict", "custom")
+        val selected = values.indexOf(BrowserPrefs.trackingPreset(this)).coerceAtLeast(0)
+        AlertDialog.Builder(this).setTitle("跟踪防护级别")
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                BrowserPrefs.setTrackingPreset(this, values[which])
+                Gecko.applyTrackingProtection(this)
+                dialog.dismiss()
+                refreshTrackingSettings()
             }
             .setNegativeButton("取消", null)
             .show()

@@ -20,21 +20,7 @@ object Gecko {
         synchronized(this) {
             runtime?.let { return it }
             val created = GeckoRuntime.create(context.applicationContext)
-            // 对齐 Firefox 推荐跟踪保护：拦截广告、分析、社交、指纹识别和加密货币挖矿跟踪器。
-            // 保留非跟踪第三方 Cookie，并清理长期未交互的跟踪 Cookie。
-            created.settings.contentBlocking.apply {
-                setAntiTracking(
-                    ContentBlocking.AntiTracking.DEFAULT or
-                        ContentBlocking.AntiTracking.STP or
-                        ContentBlocking.AntiTracking.CRYPTOMINING or
-                        ContentBlocking.AntiTracking.FINGERPRINTING
-                )
-                setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
-                setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
-                setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS)
-                setStrictSocialTrackingProtection(false)
-                setCookiePurging(true)
-            }
+            applyTrackingProtection(created, context.applicationContext)
             PasswordVault.initialize(context.applicationContext)
             created.settings.setLoginAutofillEnabled(true)
             // 忽略网站 viewport 中的 user-scalable=no，允许用户在所有网站双指缩放。
@@ -48,6 +34,55 @@ object Gecko {
             applyPasskeys(context)
             return created
         }
+    }
+
+    /**
+     * 应用用户的跟踪防护配置。Runtime 未启动时不创建它，避免打开设置页带起内核。
+     * ContentBlocking.Settings 支持运行时更新，已打开的会话会使用新策略。
+     */
+    fun applyTrackingProtection(context: Context) {
+        runtime?.let { applyTrackingProtection(it, context.applicationContext) }
+    }
+
+    private fun applyTrackingProtection(target: GeckoRuntime, context: Context) {
+        val enabled = BrowserPrefs.trackingEnabled(context)
+        val settings = target.settings.contentBlocking
+        if (!enabled) {
+            settings.setAntiTracking(ContentBlocking.AntiTracking.NONE)
+            settings.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
+            settings.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+            settings.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+            settings.setCookiePurging(false)
+            settings.setStrictSocialTrackingProtection(false)
+            return
+        }
+
+        var categories = 0
+        if (BrowserPrefs.trackingAds(context)) categories = categories or ContentBlocking.AntiTracking.AD
+        if (BrowserPrefs.trackingAnalytics(context)) categories = categories or ContentBlocking.AntiTracking.ANALYTIC
+        if (BrowserPrefs.trackingSocial(context)) {
+            categories = categories or ContentBlocking.AntiTracking.SOCIAL or ContentBlocking.AntiTracking.STP
+        }
+        if (BrowserPrefs.trackingFingerprinting(context)) categories = categories or ContentBlocking.AntiTracking.FINGERPRINTING
+        if (BrowserPrefs.trackingCryptomining(context)) categories = categories or ContentBlocking.AntiTracking.CRYPTOMINING
+
+        settings.setAntiTracking(categories)
+        settings.setEnhancedTrackingProtectionLevel(
+            if (BrowserPrefs.trackingPreset(context) == "strict") {
+                ContentBlocking.EtpLevel.STRICT
+            } else {
+                ContentBlocking.EtpLevel.DEFAULT
+            }
+        )
+        val cookieBehavior = if (BrowserPrefs.trackingThirdPartyCookies(context)) {
+            ContentBlocking.CookieBehavior.ACCEPT_NON_TRACKERS
+        } else {
+            ContentBlocking.CookieBehavior.ACCEPT_ALL
+        }
+        settings.setCookieBehavior(cookieBehavior)
+        settings.setCookieBehaviorPrivateMode(cookieBehavior)
+        settings.setStrictSocialTrackingProtection(false)
+        settings.setCookiePurging(BrowserPrefs.trackingCookiePurging(context))
     }
 
     /**
