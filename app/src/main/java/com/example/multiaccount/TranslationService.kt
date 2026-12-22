@@ -10,6 +10,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 网页整页翻译使用的免费接口。调用方必须在一次性后台线程执行。
@@ -25,6 +26,13 @@ object TranslationService {
     private val cache = LruCache<String, String>(600)
     // 多标签同时翻译时最多允许两个接口请求并行，避免挤占当前网页的网络资源。
     private val requestSlots = Semaphore(2, true)
+    private val activeConnections = ConcurrentHashMap<Thread, HttpURLConnection>()
+
+    /** 关闭某个标签正在执行的翻译 HTTP 请求；连接断开后工作线程会走正常异常清理路径。 */
+    fun cancel(thread: Thread) {
+        activeConnections.remove(thread)?.disconnect()
+        thread.interrupt()
+    }
 
     fun translateBatch(engine: String, target: String, texts: List<String>): List<String> {
         require(texts.isNotEmpty() && texts.size <= 20) { "翻译批次大小无效" }
@@ -154,6 +162,8 @@ object TranslationService {
             if (contentType != null) setRequestProperty("Content-Type", contentType)
             if (body != null) doOutput = true
         }
+        val worker = Thread.currentThread()
+        activeConnections[worker] = connection
         try {
             if (body != null) {
                 connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
@@ -175,6 +185,7 @@ object TranslationService {
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             return text
         } finally {
+            activeConnections.remove(worker, connection)
             connection.disconnect()
         }
     }
