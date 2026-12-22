@@ -87,8 +87,19 @@ object Favicons {
         return try {
             val base = URL(url)
             if (base.protocol != "https" && base.protocol != "http") return false
+            // 常见站点直接提供 /favicon.ico：先试一次，避免为了找图标先下载整张首页。
+            // 只有默认路径失败时才读取首页并解析自定义图标地址。
             val candidates = ArrayList<URL>()
             var pageUrl = base
+            candidates.add(URL(base, "/favicon.ico"))
+            for (candidate in candidates) {
+                if (control.isCancelled()) return false
+                val bmp = try { download(candidate, control) } catch (e: Exception) { null } ?: continue
+                if (control.isCancelled()) return false
+                save(file(context, url), bmp)
+                return true
+            }
+            candidates.clear()
             try {
                 val conn = open(base, control)
                 try {
@@ -100,7 +111,7 @@ object Favicons {
                     conn.disconnect()
                 }
             } catch (e: Exception) {
-                // 首页读不到也还可以试 /favicon.ico
+                // 首页不可用时保留失败结果，不自动重试。
             }
             if (control.isCancelled()) return false
             candidates.add(URL(pageUrl, "/favicon.ico"))
