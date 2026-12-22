@@ -247,6 +247,8 @@ class BrowserActivity : Activity() {
     private val iconAfterLoad = HashMap<String, () -> Unit>()
     /** 图标网络请求串行执行；只在所有标签都不加载网页时启动。 */
     private var iconFetchInFlight = false
+    private var iconFetchControl: Favicons.FetchControl? = null
+    private var iconFetchCurrent: Pair<Shortcut, View>? = null
     /** 扩展列表只在网页加载空闲时枚举，避免与主页面争用启动资源。 */
     private var extensionsLoadPending = false
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
@@ -510,6 +512,7 @@ class BrowserActivity : Activity() {
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
+            pauseIconFetchForPageLoad()
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
@@ -2907,14 +2910,22 @@ class BrowserActivity : Activity() {
         val url = sc.url
         sc.fetching = true
         iconFetchInFlight = true
+        val control = Favicons.FetchControl()
+        iconFetchControl = control
+        iconFetchCurrent = sc to item
         val app = applicationContext
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            val ok = Favicons.fetch(app, url)
-            val bmp = if (ok) Favicons.load(app, url) else null
+            val ok = Favicons.fetch(app, url, control)
+            val bmp = if (ok && !control.isCancelled()) Favicons.load(app, url) else null
             runOnUiThread {
                 sc.fetching = false
                 iconFetchInFlight = false
+                if (iconFetchControl === control) iconFetchControl = null
+                if (iconFetchCurrent?.first === sc) iconFetchCurrent = null
+                if (control.isCancelled() && shortcuts.contains(sc) && sc.url == url && sc.icon == null) {
+                    iconsWanted[sc] = item
+                }
                 if (bmp != null && !isDestroyed && sc.url == url && shortcuts.contains(sc)) {
                     sc.icon = bmp
                     val h = item.tag as TileViews
@@ -3981,6 +3992,13 @@ class BrowserActivity : Activity() {
         }
         extensionsLoadPending = false
         loadInstalledExtensions()
+    }
+
+    /** 当前网页开始导航时中止正在进行的图标请求，并将它放回待处理队列。 */
+    private fun pauseIconFetchForPageLoad() {
+        val active = iconFetchCurrent ?: return
+        iconsWanted[active.first] = active.second
+        iconFetchControl?.cancel()
     }
 
     /** 页面全部停止后再启动延后的非必要工作，完全由 Gecko 加载回调驱动。 */
