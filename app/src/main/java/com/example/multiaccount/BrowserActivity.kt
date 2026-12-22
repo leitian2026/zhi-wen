@@ -200,6 +200,7 @@ class BrowserActivity : Activity() {
     private val iconQueue = ArrayDeque<String>()
     private val iconQueued = HashSet<String>()
     private var iconFetching: String? = null
+    private var listIconFetchControl: Favicons.FetchControl? = null
     private var iconPumpPosted = false
     /** 菜单里的“下载”页（见 DownloadsPage.kt）；网页文字选中后的选项条（见 SelectionBar.kt）。 */
     private lateinit var downloadsPage: DownloadsPage
@@ -518,6 +519,7 @@ class BrowserActivity : Activity() {
             if (tab === current) {
                 backgroundTaskScheduler.setForegroundLoading(true)
                 pauseIconFetchForPageLoad()
+                pauseListIconFetchForPageLoad()
             }
             releaseBuiltInsForNewPage(tab)
             tab.started = true
@@ -906,6 +908,7 @@ class BrowserActivity : Activity() {
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
         current = tab
+        backgroundTaskScheduler.setForegroundLoading(tab.loading)
         tab.lastUsed = ++seq
         // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
         tab.session?.let { clearHold(it) }
@@ -4026,6 +4029,11 @@ class BrowserActivity : Activity() {
         iconFetchControl?.cancel()
     }
 
+    /** 取消书签 / 历史页图标请求；完成回调会把任务重新排队。 */
+    private fun pauseListIconFetchForPageLoad() {
+        listIconFetchControl?.cancel()
+    }
+
     /** 当前标签停止后再启动延后的非必要工作；后台标签加载不阻塞前台。完全由 Gecko 回调驱动。 */
     private fun runDeferredBackgroundWorkIfIdle() {
         val loading = current?.loading == true
@@ -5977,13 +5985,17 @@ class BrowserActivity : Activity() {
                 if (!isSiteVisible(site) || iconCache.get(site) != null) continue
                 iconFetching = site
                 val app = applicationContext
+                val control = Favicons.FetchControl()
+                listIconFetchControl = control
                 Thread {
                     android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                    val ok = Favicons.fetch(app, site, Favicons.FetchControl())
-                    val bmp = if (ok) Favicons.load(app, site) else null
+                    val ok = Favicons.fetch(app, site, control)
+                    val bmp = if (ok && !control.isCancelled()) Favicons.load(app, site) else null
                     runOnUiThread {
-                        onIconFetched(site, bmp)
+                        if (listIconFetchControl === control) listIconFetchControl = null
+                        onIconFetched(site, bmp, control.isCancelled())
                         done()
+                        pumpIcons()
                     }
                 }.start()
                 return@enqueue
@@ -5992,8 +6004,12 @@ class BrowserActivity : Activity() {
         }
     }
 
-    private fun onIconFetched(site: String, bmp: Bitmap?) {
+    private fun onIconFetched(site: String, bmp: Bitmap?, cancelled: Boolean = false) {
         iconFetching = null
+        if (cancelled && !isDestroyed && listMode != LIST_NONE && isSiteVisible(site)) {
+            if (iconQueued.add(site)) iconQueue.addFirst(site)
+            return
+        }
         if (isDestroyed) return
         if (bmp != null) {
             iconCache.put(site, bmp)
@@ -6005,7 +6021,6 @@ class BrowserActivity : Activity() {
         } else {
             Favicons.failed.add(site) // 本次运行不再重试，下次启动应用再试一次
         }
-        pumpIcons()
     }
 
     private fun confirmClearHistory() {
