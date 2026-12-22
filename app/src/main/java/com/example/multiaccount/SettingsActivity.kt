@@ -44,6 +44,19 @@ class SettingsActivity : Activity() {
     private var tabletLayout = false
     private var selectedCategory: String? = null
     private data class SettingCategory(val title: String, val description: String, val keywords: String)
+    private data class SettingSearchItem(val title: String, val category: String, val keywords: String)
+    private val settingSearchItems = listOf(
+        SettingSearchItem("默认搜索引擎", "浏览器设置", "搜索 Bing Google DuckDuckGo"),
+        SettingSearchItem("新标签的起始页", "浏览器设置", "新建标签 空白页 搜索引擎首页"),
+        SettingSearchItem("下载前确认", "浏览器设置", "下载 文件 下载前询问 直接下载"),
+        SettingSearchItem("网页翻译接口", "浏览器设置", "翻译 微软 Edge 谷歌"),
+        SettingSearchItem("后台标签继续播放媒体", "运行与安全", "后台 视频 音乐 播放 耗电"),
+        SettingSearchItem("通行密钥", "运行与安全", "Passkey 安全密钥 登录"),
+        SettingSearchItem("诊断模式", "运行与安全", "日志 网页加载耗时 诊断"),
+        SettingSearchItem("导入 Edge 收藏夹", "数据与系统", "书签 收藏夹 HTML 导入"),
+        SettingSearchItem("本地备份与恢复", "数据与系统", "备份 恢复 加密 密码 历史"),
+        SettingSearchItem("设为默认浏览器", "数据与系统", "默认应用 链接")
+    )
     private val settingCategories = listOf(
         SettingCategory("账号管理", "管理独立账号和网站数据", "账号 新建 重命名 删除 清除 网站数据"),
         SettingCategory("浏览器设置", "搜索、起始页、下载和网页翻译", "搜索引擎 起始页 下载 翻译 Bing Google DuckDuckGo 微软 谷歌"),
@@ -156,30 +169,61 @@ class SettingsActivity : Activity() {
         val matches = settingCategories.filter {
             query.isBlank() || (it.title + " " + it.description + " " + it.keywords).contains(query, ignoreCase = true)
         }
-        for (category in matches) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(Ui.dp(context, 14), Ui.dp(context, 13), Ui.dp(context, 14), Ui.dp(context, 13))
-                background = if (tabletLayout && selectedCategory == category.title)
-                    selectedCategoryBackground() else cardBackground()
-                isClickable = true
-                isFocusable = true
-                addView(itemText(category.title, 15f, Color.rgb(35, 45, 58), true))
-                addView(itemText(category.description, 12f, Color.rgb(125, 135, 148)).apply {
-                    setPadding(0, Ui.dp(context, 4), 0, 0)
-                })
-                setOnClickListener { showCategory(category.title) }
+        if (query.isNotBlank()) {
+            val itemMatches = settingSearchItems.filter {
+                (it.title + " " + it.keywords).contains(query, ignoreCase = true)
             }
-            categoryList.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 8) })
+            if (matches.isNotEmpty()) categoryList.addView(sectionTitle("设置分类"))
+            matches.forEach { category ->
+                val row = categoryResultRow(category.title, category.description) {
+                    showCategory(category.title)
+                }
+                categoryList.addView(row, resultRowParams())
+            }
+            if (itemMatches.isNotEmpty()) {
+                categoryList.addView(sectionTitle("设置项"))
+                itemMatches.forEach { item ->
+                    val row = categoryResultRow(item.title, item.category) {
+                        showCategory(item.category, item.title)
+                    }
+                    categoryList.addView(row, resultRowParams())
+                }
+            }
+            if (matches.isEmpty() && itemMatches.isEmpty()) {
+                categoryList.addView(itemText("没有找到相关设置", 13f, Color.rgb(125, 135, 148)).apply {
+                    setPadding(Ui.dp(context, 12), Ui.dp(context, 18), Ui.dp(context, 12), Ui.dp(context, 18))
+                })
+            }
+            return
         }
-        if (matches.isEmpty()) categoryList.addView(itemText("没有匹配的设置分类", 13f, Color.rgb(125, 135, 148)).apply {
-            setPadding(Ui.dp(context, 12), Ui.dp(context, 18), Ui.dp(context, 12), Ui.dp(context, 18))
-        })
+        settingCategories.forEach { category ->
+            val row = categoryResultRow(category.title, category.description) {
+                showCategory(category.title)
+            }
+            categoryList.addView(row, resultRowParams())
+        }
     }
 
-    private fun showCategory(category: String) {
+    private fun categoryResultRow(title: String, description: String, action: () -> Unit) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 14), Ui.dp(context, 13), Ui.dp(context, 14), Ui.dp(context, 13))
+            background = if (tabletLayout && selectedCategory == title)
+                selectedCategoryBackground() else cardBackground()
+            isClickable = true
+            isFocusable = true
+            addView(itemText(title, 15f, Color.rgb(35, 45, 58), true))
+            addView(itemText(description, 12f, Color.rgb(125, 135, 148)).apply {
+                setPadding(0, Ui.dp(context, 4), 0, 0)
+            })
+            setOnClickListener { action() }
+        }
+
+    private fun resultRowParams() = LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+    ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 8) }
+
+    private fun showCategory(category: String, targetSetting: String? = null) {
         selectedCategory = category
         headerTitle.text = category
         backButton.setOnClickListener { if (tabletLayout) finish() else showHome() }
@@ -266,6 +310,21 @@ class SettingsActivity : Activity() {
         }
         scroll.addView(content)
         detailPanel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (targetSetting != null) {
+            scroll.post {
+                val target = findSettingRow(content, targetSetting)
+                if (target != null) scroll.smoothScrollTo(0, target.top)
+            }
+        }
+    }
+
+    private fun findSettingRow(parent: ViewGroup, title: String): View? {
+        for (index in 0 until parent.childCount) {
+            val child = parent.getChildAt(index)
+            if (child.tag == "setting:$title") return child
+            if (child is ViewGroup) findSettingRow(child, title)?.let { return it }
+        }
+        return null
     }
 
     private fun addSettingGroup(parent: LinearLayout, rows: List<View>) {
@@ -567,9 +626,10 @@ class SettingsActivity : Activity() {
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
+            setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
             isClickable = true
             isFocusable = true
+            tag = "setting:$title"
             val labels = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(itemText(title, 15f, Color.rgb(35, 45, 58), true))
