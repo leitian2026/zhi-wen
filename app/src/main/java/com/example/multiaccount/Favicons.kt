@@ -53,7 +53,24 @@ object Favicons {
     /** 读已保存的图标；没有返回 null。 */
     fun load(context: Context, url: String): Bitmap? {
         val f = file(context, url)
-        return if (f.exists()) BitmapFactory.decodeFile(f.path) else null
+        if (!f.isFile) return null
+        return try {
+            // 旧版本或外部恢复的数据可能包含远大于当前图标尺寸的图片；先读尺寸再采样解码，
+            // 避免列表首次显示时在内存中展开原始大图。
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= OUT_SIZE) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(
+                f.path,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun delete(context: Context, url: String) {

@@ -5808,6 +5808,7 @@ class BrowserActivity : Activity() {
         listMode = mode
         listEnvId = tab?.envId
         listFolder = null
+        if (mode == LIST_BOOKMARKS) ensureBookmarkDataLoaded()
         rebuildListRows()
         refreshListHeader()
         refreshListTabs()
@@ -5849,10 +5850,14 @@ class BrowserActivity : Activity() {
     private fun buildBookmarkRows() {
         val folderId = listFolder
         val children = bookmarkFolders.filter { it.parentId == folderId }
+        val counts = HashMap<String, Int>()
+        for (bookmark in bookmarks) {
+            val parent = bookmark.folder ?: continue
+            counts[parent] = (counts[parent] ?: 0) + 1
+        }
         val fs = sortItems(children, bookmarkSort, { it.name }, { it.added }, { it.opened })
         for (f in fs) {
-            val count = bookmarks.count { it.folder == f.id }
-            listRows.add(ListRow(ROW_FOLDER, f.name, "", f, count))
+            listRows.add(ListRow(ROW_FOLDER, f.name, "", f, counts[f.id] ?: 0))
         }
         val items = bookmarks.filter { it.folder == folderId }
         val sorted = sortItems(items, bookmarkSort, { it.title.ifBlank { hostOf(it.url) } }, { it.added }, { it.opened })
