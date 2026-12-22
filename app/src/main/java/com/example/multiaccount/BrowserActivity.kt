@@ -254,6 +254,8 @@ class BrowserActivity : Activity() {
     private var extensionsLoadPending = false
     /** 仅调度浏览器自有的非必要后台任务；网页加载链路不经过此对象。 */
     private val backgroundTaskScheduler = BackgroundTaskScheduler()
+    /** 书签 JSON 延迟解析；用户主动打开书签或修改书签时会确保数据已加载。 */
+    private var bookmarkDataLoaded = false
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
     private val translationInjector = BuiltinInjector(TRANSLATION_NATIVE_APP)
     private val youtubeChatInjector = BuiltinInjector(YOUTUBE_CHAT_NATIVE_APP)
@@ -598,10 +600,7 @@ class BrowserActivity : Activity() {
         shortcutStore = ShortcutStore(this)
         shortcuts.addAll(shortcutStore.load())
         bookmarkStore = BookmarkStore(this)
-        val bookmarkData = bookmarkStore.load()
-        bookmarks.addAll(bookmarkData.items)
-        bookmarkUrlCache = null
-        bookmarkFolders.addAll(bookmarkData.folders)
+        // 书签 JSON 解析延后到网页加载空闲时；设置值本身很小，仍在启动时读取。
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
         historySort = BrowserPrefs.historySort(this)
         history = History(this)
@@ -619,9 +618,61 @@ class BrowserActivity : Activity() {
         // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
         // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
         initializeTabs(savedInstanceState == null, intent)
+        requestIdleDataPreloads()
         if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
             requestInstalledExtensionsLoad()
         }
+    }
+
+    /** 网页导航空闲后才解析书签 JSON、预热历史数据库；两个任务均不进入网页加载同步路径。 */
+    private fun requestIdleDataPreloads() {
+        backgroundTaskScheduler.enqueue(
+            "bookmark-preload",
+            BackgroundTaskScheduler.Priority.MAINTENANCE
+        ) { done ->
+            val app = applicationContext
+            Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                val data = bookmarkStore.load()
+                runOnUiThread {
+                    if (!isDestroyed && !bookmarkDataLoaded) {
+                        bookmarks.clear()
+                        bookmarks.addAll(data.items)
+                        bookmarkFolders.clear()
+                        bookmarkFolders.addAll(data.folders)
+                        bookmarkUrlCache = null
+                        bookmarkDataLoaded = true
+                        updateStar()
+                        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+                    }
+                    done()
+                }
+            }.start()
+        }
+        backgroundTaskScheduler.enqueue(
+            "history-preload",
+            BackgroundTaskScheduler.Priority.MAINTENANCE
+        ) { done ->
+            val app = applicationContext
+            Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                history.preload()
+                runOnUiThread { done() }
+            }.start()
+        }
+    }
+
+    /** 书签操作由用户主动触发时确保数据完整；正常网页加载期间不会调用。 */
+    private fun ensureBookmarkDataLoaded() {
+        if (bookmarkDataLoaded) return
+        val data = bookmarkStore.load()
+        bookmarks.clear()
+        bookmarks.addAll(data.items)
+        bookmarkFolders.clear()
+        bookmarkFolders.addAll(data.folders)
+        bookmarkUrlCache = null
+        bookmarkDataLoaded = true
+        updateStar()
     }
 
     /** 恢复标签并立即创建当前会话；扩展列表与内置扩展状态在后台回调中补齐。 */
@@ -716,6 +767,7 @@ class BrowserActivity : Activity() {
             bookmarkUrlCache = null
             bookmarkFolders.clear()
             bookmarkFolders.addAll(latestBookmarks.folders)
+            bookmarkDataLoaded = true
             if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
             reconcileEnvs()
         }
@@ -907,7 +959,6 @@ class BrowserActivity : Activity() {
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
         current = tab
-        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
         tab.lastUsed = ++seq
         // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
         tab.session?.let { clearHold(it) }
@@ -916,6 +967,8 @@ class BrowserActivity : Activity() {
         var s = tab.session
         if (s == null && url != null) {
             tab.loading = true
+            // 先于 session.open/loadUri 通知调度器，避免首个网页启动前的后台任务抢跑。
+            backgroundTaskScheduler.setForegroundLoading(true)
             tab.progress = PROGRESS_MIN
             // 如果用户在 load() 的帧回调执行前切回这个标签，直接消费待加载地址。
             // 随后到达的旧帧回调会因 pendingUri 已清空而退出，避免重复创建 / 重复加载。
@@ -3152,6 +3205,8 @@ class BrowserActivity : Activity() {
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
         tab.loading = true
+        // load() 已经提交导航意图；不要等 Gecko onPageStart 才暂停后台任务。
+        backgroundTaskScheduler.setForegroundLoading(true)
         tab.started = false
         tab.progress = PROGRESS_MIN
         pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
@@ -4876,6 +4931,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun toggleBookmark() {
+        ensureBookmarkDataLoaded()
         val tab = current ?: return
         val url = tab.url ?: return
         val i = bookmarks.indexOfFirst { it.url == url }
@@ -5534,6 +5590,7 @@ class BrowserActivity : Activity() {
 
     /** 重新排行并刷新（只在用户改排序 / 进出文件夹 / 编辑移动书签时调用），回到列表顶部。 */
     private fun showCurrentList() {
+        if (listMode == LIST_BOOKMARKS) ensureBookmarkDataLoaded()
         rebuildListRows()
         refreshListHeader()
         listAdapter.notifyDataSetChanged()
