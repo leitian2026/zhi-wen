@@ -518,6 +518,7 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             tab.sessionState = sessionState
             tab.sessionStateJson = null
+            tab.sessionStateDirty = true
             tab.restoringSessionState = false
             // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
             tab.changed = true
@@ -778,6 +779,8 @@ class BrowserActivity : Activity() {
     private fun prepareSavedSessionState(tab: Tab): Boolean {
         if (tab.sessionState == null) {
             tab.sessionState = tab.sessionStateJson?.let { GeckoSession.SessionState.fromString(it) }
+            // 解析已有快照只是延迟恢复，不代表快照内容发生变化。
+            tab.sessionStateDirty = false
         }
         tab.sessionStateJson = null
         return tab.sessionState != null
