@@ -21,7 +21,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * 坚果云（WebDAV）同步：只上传 / 下载一份已加密的备份文件（.zwbackup），全部由用户点击触发。
+ * 坚果云（WebDAV）同步：上传 / 下载版本匹配的加密备份（.zwbackup）和恢复密钥（.zwkey），全部由用户点击触发。
  * 没有定时器、轮询、自动重试；失败只提示。网盘地址 / 账号 / 应用密码存在单独的 SharedPreferences
  * （cloud_sync，不在备份白名单里，不会被备份带走），应用密码用 Android Keystore AES-GCM 加密。
  */
@@ -29,7 +29,6 @@ object CloudSync {
     const val DEFAULT_URL = "https://dav.jianguoyun.com/dav/"
     private const val PREFS = "cloud_sync"
     private const val DIR = "zhi-wen-browser"
-    private const val FILE = "zhi-wen-backup.zwbackup"
     private const val ALIAS = "zhi_wen_cloud_sync_key"
 
     class Config(val url: String, val user: String, val pass: String)
