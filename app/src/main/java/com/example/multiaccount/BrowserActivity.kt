@@ -3080,6 +3080,8 @@ class BrowserActivity : Activity() {
 
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
+        // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
+        maybePreconnect(uri, force = true)
         // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
         diagLoadBegin(tab, "开始导航", uri)
         iconAfterLoad.remove(tab.id)
