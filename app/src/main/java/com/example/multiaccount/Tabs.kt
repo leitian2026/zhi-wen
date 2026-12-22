@@ -356,6 +356,98 @@ class TabStore(context: Context) {
         }
     }
 
+    /**
+     * 内存压力或账号数据清理时需要立即持久化的同步兜底。
+     * 普通退后台保存仍使用 saveAsync，避免常规路径阻塞主线程。
+     */
+    fun save(tabs: List<Tab>, current: Tab?) {
+        val currentId = current?.id ?: ""
+        val ids = savedIds
+        if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
+            tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
+        ) return
+
+        data class ImmediateSnapshot(
+            val tab: Tab,
+            val id: String,
+            val envId: String,
+            val url: String?,
+            val title: String?,
+            val desktop: Boolean,
+            val pinned: Boolean,
+            val state: GeckoSession.SessionState?,
+            val stateVersion: Long,
+            val stateJson: String?
+        )
+
+        val previous = HashMap(savedSessionStates)
+        val snapshots = tabs.map { tab ->
+            synchronized(tab) {
+                val state = tab.sessionState
+                ImmediateSnapshot(
+                    tab = tab,
+                    id = tab.id,
+                    envId = tab.envId,
+                    url = tab.url,
+                    title = tab.title,
+                    desktop = tab.desktop,
+                    pinned = tab.pinned,
+                    state = state,
+                    stateVersion = tab.sessionStateVersion,
+                    stateJson = tab.sessionStateJson
+                        ?: if (tab.sessionStateDirty) state?.let { runCatching { it.toString() }.getOrNull() }
+                        else previous[tab.id]
+                )
+            }
+        }
+
+        try {
+            val arr = JSONArray()
+            val nextStates = HashMap<String, String>()
+            for (snapshot in snapshots) {
+                val stateJson = snapshot.stateJson ?: ""
+                val item = JSONObject()
+                item.put("id", snapshot.id)
+                item.put("env", snapshot.envId)
+                item.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
+                item.put("title", snapshot.title ?: "")
+                item.put("desktop", snapshot.desktop)
+                item.put("pinned", snapshot.pinned)
+                item.put("sessionState", stateJson)
+                if (stateJson.isNotEmpty()) nextStates[snapshot.id] = stateJson
+                arr.put(item)
+            }
+            val root = JSONObject()
+            root.put("tabs", arr)
+            root.put("current", currentId)
+            val json = root.toString()
+            val committed = prefs.getString(KEY, null) == json ||
+                prefs.edit().putString(KEY, json).commit()
+            if (!committed) return
+
+            savedIds = snapshots.map { it.id }
+            savedCurrent = currentId
+            savedSessionStates.clear()
+            savedSessionStates.putAll(nextStates)
+            for (snapshot in snapshots) {
+                synchronized(snapshot.tab) {
+                    if (snapshot.tab.id == snapshot.id &&
+                        snapshot.tab.sessionStateVersion == snapshot.stateVersion &&
+                        snapshot.tab.sessionState === snapshot.state
+                    ) {
+                        snapshot.tab.changed = false
+                        snapshot.tab.sessionStateDirty = false
+                        if (snapshot.tab.sessionStateJson == null) {
+                            snapshot.tab.sessionStateJson = nextStates[snapshot.id]
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // 保留 dirty 标记，下次正常保存时重试。
+        }
+    }
+
     companion object {
         private const val KEY = "state"
 
