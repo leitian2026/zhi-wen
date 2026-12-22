@@ -630,7 +630,6 @@ class BrowserActivity : Activity() {
             "bookmark-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
         ) { done ->
-            val app = applicationContext
             Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 val data = bookmarkStore.load()
@@ -653,7 +652,6 @@ class BrowserActivity : Activity() {
             "history-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
         ) { done ->
-            val app = applicationContext
             Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 history.preload()
@@ -988,6 +986,8 @@ class BrowserActivity : Activity() {
                 load(tab, url)
             }
         }
+        // 切换标签或取消旧导航后重新按真实标签状态同步，避免调度器残留“正在加载”。
+        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
         if (s != null && !tab.awaitingOpen) {
             activateSessionExtensionActions(s)
             if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
