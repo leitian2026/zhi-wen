@@ -160,6 +160,27 @@ object ListSync {
         return parts.asReversed().joinToString("\n").takeIf { parts.isNotEmpty() }
     }
 
+    /** 一次建立 ID → 路径索引，避免同步应用时每条记录都重新扫描文件夹列表。 */
+    private fun buildFolderPathIndex(folders: List<BookmarkFolder>): HashMap<String, String> {
+        val byId = HashMap<String, BookmarkFolder>(folders.size)
+        for (folder in folders) byId[folder.id] = folder
+        val paths = HashMap<String, String>(folders.size)
+        fun resolve(id: String, visiting: MutableSet<String>): String? {
+            paths[id]?.let { return it }
+            val folder = byId[id] ?: return null
+            if (!visiting.add(id)) return null
+            val parent = folder.parentId?.let { resolve(it, visiting) }
+            visiting.remove(id)
+            val path = if (folder.parentId == null || parent != null) {
+                if (parent == null) folder.name else "$" + "{parent}\\n" + "$" + "{folder.name}"
+            } else return null
+            paths[id] = path
+            return path
+        }
+        for (folder in folders) resolve(folder.id, HashSet())
+        return paths
+    }
+
     // ---------- 本机记录：现在的列表 + 上次同步时的样子 ----------
 
     private fun stamp(m: Meta?, fp: String, base: Long, now: Long): Long = when {
@@ -432,11 +453,15 @@ object ListSync {
         for (r in local) localByKey[r.key] = r
 
         val folderRecords = merged.values.filter { it.kind == K_FOLDER }
-        // 先按路径深度删除，删除目标由完整父路径 + 名称唯一确定，不能误删根目录同名项。
+        val folderPaths = buildFolderPathIndex(folders)
+        val foldersByPath = HashMap<String, BookmarkFolder>(folders.size)
+        for (folder in folders) folderPaths[folder.id]?.let { foldersByPath[it] = folder }
+        // 先按路径深度删除；索引查找为 O(1)，不再对每条墓碑扫描整份文件夹列表。
         for (r in folderRecords.filter { it.dead }.sortedByDescending { (it.owner?.count { ch -> ch == '\n' } ?: -1) }) {
             if (localByKey[r.key] === r) continue
-            val f = folders.firstOrNull { it.name == r.title.ifBlank { nameOf(r.key) } &&
-                folderPath(it.parentId, folders) == r.owner }
+            val name = r.title.ifBlank { nameOf(r.key) }
+            val path = if (r.owner == null) name else r.owner + "\n" + name
+            val f = foldersByPath.remove(path)
             if (f != null) {
                 folders.remove(f)
                 a.removed++
@@ -449,13 +474,17 @@ object ListSync {
             if (localByKey[r.key] === r) continue
             val name = r.title.ifBlank { nameOf(r.key) }
             val parent = r.owner
-            val parentId = if (parent == null) null else
-                folders.firstOrNull { folderPath(it.id, folders) == parent }?.id ?: continue
-            val f = folders.firstOrNull { it.name == name && it.parentId == parentId }
+            val parentFolder = parent?.let { foldersByPath[it] }
+            if (parent != null && parentFolder == null) continue
+            val parentId = parentFolder?.id
+            val path = if (parent == null) name else parent + "\n" + name
+            val f = foldersByPath[path]
             if (f == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = folders.indexOfFirst { it.parentId == parentId && it.ot < ot }.let { if (it < 0) folders.size else it }
-                folders.add(idx, BookmarkFolder(BookmarkFolder.newId(), name, r.added, r.opened, ot, parentId))
+                val added = BookmarkFolder(BookmarkFolder.newId(), name, r.added, r.opened, ot, parentId)
+                folders.add(idx, added)
+                foldersByPath[path] = added
                 a.added++
             } else {
                 f.ot = r.ot.coerceAtLeast(1L)
@@ -463,22 +492,27 @@ object ListSync {
             }
         }
 
+        val itemsByUrl = HashMap<String, Bookmark>(items.size)
+        for (item in items) itemsByUrl.putIfAbsent(item.url, item)
         for (r in merged.values.filter { it.kind == K_BM }.sortedWith(byOtDesc)) {
             if (localByKey[r.key] === r) continue
             val url = nameOf(r.key)
-            val b = items.firstOrNull { it.url == url }
+            val b = itemsByUrl[url]
             if (r.dead) {
                 if (b != null) {
                     items.remove(b)
+                    itemsByUrl.remove(url)
                     a.removed++
                 }
                 continue
             }
-            val fid = r.owner?.let { path -> folders.firstOrNull { folderPath(it.id, folders) == path }?.id }
+            val fid = r.owner?.let { path -> foldersByPath[path]?.id }
             if (b == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
                 val idx = items.indexOfFirst { it.ot < ot }.let { if (it < 0) items.size else it }
-                items.add(idx, Bookmark(r.title, url, fid, r.added, r.opened, ot))
+                val added = Bookmark(r.title, url, fid, r.added, r.opened, ot)
+                items.add(idx, added)
+                itemsByUrl[url] = added
                 a.added++
             } else if (b.title != r.title || b.folder != fid || b.ot != r.ot || b.opened != r.opened) {
                 b.title = r.title
@@ -510,8 +544,15 @@ object ListSync {
             pathById[f.id] = if (parent == null) f.name else "$parent\n${f.name}"
             folderKeys.add(if (parent == null) "f:" + f.name else "f:" + parent + "\n" + f.name)
         }
-        val itemByUrl = HashMap<String, Bookmark>()
+        val itemByUrl = HashMap<String, Bookmark>(items.size)
         for (b in items) itemByUrl.putIfAbsent(b.url, b)
+        val folderByPath = HashMap<String, BookmarkFolder>(folders.size)
+        for (folder in folders) {
+            val parent = folder.parentId?.let { pathById[it] }
+            val path = if (parent == null) folder.name else parent + "\n" + folder.name
+            pathById[folder.id] = path
+            folderByPath[path] = folder
+        }
         val meta = HashMap<String, Meta>()
         for (r in merged.values) {
             if (r.dead) {
@@ -521,8 +562,8 @@ object ListSync {
             } else if (r.kind == K_FOLDER) {
                 if (r.key in folderKeys) {
                     val folderName = r.title.ifBlank { nameOf(r.key) }
-                    val folder = folders.firstOrNull { it.name == folderName &&
-                        (it.parentId?.let { parentId -> pathById[parentId] } ?: "") == (r.owner ?: "") }
+                    val path = if (r.owner == null) folderName else r.owner + "\n" + folderName
+                    val folder = folderByPath[path]
                     if (folder != null) meta[r.key] = Meta(r.mt, (r.owner ?: "") + "\u0001" + folder.ot + "\u0001" + folder.opened, false)
                 }
             } else {
