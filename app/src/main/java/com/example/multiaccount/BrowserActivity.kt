@@ -1002,6 +1002,7 @@ class BrowserActivity : Activity() {
         backgroundTaskScheduler.cancel("history-preload")
         backgroundTaskScheduler.cancel("bookmark-preload")
         backgroundTaskScheduler.cancel("session-state-preload")
+        backgroundTaskScheduler.cancel("extensions-refresh")
         if (!bookmarkDataLoaded) bookmarkPreloadStarted = false
         sessionStatePreloadRequested = false
         extensionPopup?.dismiss()
@@ -4482,17 +4483,26 @@ class BrowserActivity : Activity() {
     /** 扩展枚举不是当前网页运行所必需；当前标签导航期间先延后，后台标签不抢占前台优先级。 */
     private fun requestInstalledExtensionsLoad() {
         extensionsLoadPending = true
-        backgroundTaskScheduler.enqueue(
+        backgroundTaskScheduler.enqueueCancellable(
             "extensions-refresh",
             BackgroundTaskScheduler.Priority.EXTENSION_REFRESH
-        ) { done ->
-            if (isDestroyed) {
-                extensionsLoadPending = false
+        ) { control, done ->
+            if (isDestroyed || control.isCancelled()) {
                 done()
-                return@enqueue
+                return@enqueueCancellable
             }
             extensionsLoadPending = false
-            loadInstalledExtensions(done)
+            loadInstalledExtensions({
+                runOnUiThread {
+                    if (control.isCancelled()) {
+                        extensionsLoadPending = true
+                        done()
+                        if (isStarted) requestInstalledExtensionsLoad()
+                    } else {
+                        done()
+                    }
+                }
+            }, { control.isCancelled() })
         }
     }
 
@@ -4538,10 +4548,16 @@ class BrowserActivity : Activity() {
         if (listMode != LIST_NONE && iconQueue.isNotEmpty()) pumpIcons()
     }
 
-    private fun loadInstalledExtensions(onComplete: (() -> Unit)? = null) {
+    private fun loadInstalledExtensions(
+        onComplete: (() -> Unit)? = null,
+        isCancelled: () -> Boolean = { false }
+    ) {
         extensionController.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
-                if (isDestroyed) return@Consumer
+                if (isDestroyed || isCancelled()) {
+                    onComplete?.invoke()
+                    return@Consumer
+                }
                 extensionHidden = BrowserPrefs.extensionHidden(this)
                 for (old in installedExtensions.values) {
                     old.setActionDelegate(null)
@@ -4590,6 +4606,11 @@ class BrowserActivity : Activity() {
                     for (extension in builtInsToDisable) {
                         extensionController.disable(extension, WebExtensionController.EnableSource.APP).accept(
                             GeckoResult.Consumer<WebExtension> { disabled ->
+                                if (isCancelled()) {
+                                    remaining--
+                                    if (remaining == 0) onComplete?.invoke()
+                                    return@Consumer
+                                }
                                 if (extension.id == TRANSLATION_EXTENSION_ID) translationExtension = disabled
                                 else if (extension.id == YOUTUBE_CHAT_EXTENSION_ID) youtubeChatExtension = disabled
                                 remaining--
@@ -4597,6 +4618,11 @@ class BrowserActivity : Activity() {
                                 if (remaining == 0 && !isDestroyed) onComplete?.invoke()
                             },
                             GeckoResult.Consumer<Throwable?> { error ->
+                                if (isCancelled()) {
+                                    remaining--
+                                    if (remaining == 0) onComplete?.invoke()
+                                    return@Consumer
+                                }
                                 if (!isDestroyed) Toast.makeText(
                                     this, "无法停用旧版网页组件：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG
                                 ).show()
@@ -4608,7 +4634,10 @@ class BrowserActivity : Activity() {
                 }
             },
             GeckoResult.Consumer<Throwable?> { error ->
-                if (isDestroyed) return@Consumer
+                if (isDestroyed || isCancelled()) {
+                    onComplete?.invoke()
+                    return@Consumer
+                }
                 renderExtensionActions()
                 if (error != null) Toast.makeText(this, "读取扩展列表失败：${error.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
                 onComplete?.invoke()
