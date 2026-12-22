@@ -3168,7 +3168,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 用户输入有效 HTTP(S) 主机时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
-    private fun maybePreconnect(input: String) {
+    private fun maybePreconnect(input: String, force: Boolean = false) {
         val value = input.trim()
         if (value.isEmpty() || value.any { it.isWhitespace() }) return
         val candidate = if (value.contains("://")) value else if (value.contains('.')) "https://$value" else return
@@ -3183,7 +3183,7 @@ class BrowserActivity : Activity() {
         val hasAddressSuffix = addressPart.contains('/') || addressPart.contains('?') || addressPart.contains('#')
         val suffix = host.substringAfterLast('.', "")
         val isIpAddress = host.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}"))
-        if (!hasAddressSuffix && host != "localhost" && !isIpAddress && suffix.length < 3) return
+        if (!force && !hasAddressSuffix && host != "localhost" && !isIpAddress && suffix.length < 3) return
 
         val origin = "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}"
         if (origin == lastPreconnectOrigin) return
@@ -3199,7 +3199,7 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         val text = urlInput.text.toString().trim()
         if (text.isEmpty()) return
-        maybePreconnect(text)
+        maybePreconnect(text, force = true)
         hideSuggestions()
         load(tab, normalize(text))
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
