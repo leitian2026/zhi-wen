@@ -782,9 +782,14 @@ class BrowserActivity : Activity() {
     /** 延迟解析当前标签的快照；后台标签的快照字符串不在冷启动时逐个反序列化。 */
     private fun prepareSavedSessionState(tab: Tab): Boolean {
         if (tab.sessionState == null) {
-            tab.sessionState = tab.sessionStateJson?.let { GeckoSession.SessionState.fromString(it) }
-            // 解析已有快照只是延迟恢复，不代表快照内容发生变化。
-            tab.sessionStateDirty = false
+            val savedJson = tab.sessionStateJson
+            val restored = savedJson?.let {
+                runCatching { GeckoSession.SessionState.fromString(it) }.getOrNull()
+            }
+            tab.sessionState = restored
+            // 解析已有快照只是延迟恢复；损坏的快照则标记为待清除，避免下次继续恢复它。
+            tab.sessionStateDirty = savedJson != null && restored == null
+            if (tab.sessionStateDirty) tab.changed = true
         }
         tab.sessionStateJson = null
         return tab.sessionState != null
