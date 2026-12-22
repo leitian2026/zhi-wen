@@ -286,6 +286,8 @@ object DownloadCenter {
     private var loaded = false
     private var seq = 0L
     private val main = Handler(Looper.getMainLooper())
+    /** 每条下载只在百分比变化时通知界面；未知总大小时按 256 KB 合并一次进度通知。 */
+    private val lastProgressBucket = java.util.concurrent.ConcurrentHashMap<Long, Long>()
 
     private fun ensureLoaded(app: Context) {
         if (loaded) return
@@ -352,6 +354,7 @@ object DownloadCenter {
         ensureLoaded(app)
         val item = DownloadItem(++seq, name, mime, envId, envName)
         item.total = total
+        lastProgressBucket[item.id] = -1L
         items.add(0, item)
         // 超过上限时丢掉最老的、已结束的记录
         while (items.size > MAX_ITEMS) {
@@ -366,6 +369,14 @@ object DownloadCenter {
 
     /** 任意线程。下载线程每读一块数据、进度变化时调用。 */
     fun progress(item: DownloadItem, done: Long) {
+        // 下载线程先合并通知，再投递主线程；避免每读取一个小数据块都排队刷新 UI。
+        val bucket = if (item.total > 0L) {
+            (done.toDouble() * 100.0 / item.total.toDouble()).toInt().coerceIn(0, 100).toLong()
+        } else {
+            done / (256L * 1024L)
+        }
+        val previous = lastProgressBucket.put(item.id, bucket)
+        if (previous == bucket) return
         main.post {
             if (item.state != DownloadItem.RUNNING) return@post
             item.done = done
@@ -375,6 +386,7 @@ object DownloadCenter {
 
     /** 任意线程。下载结束：saved 为 null 表示失败或被取消。 */
     fun finish(app: Context, item: DownloadItem, saved: Downloads.Saved?) {
+        lastProgressBucket.remove(item.id)
         main.post {
             when {
                 saved != null -> {

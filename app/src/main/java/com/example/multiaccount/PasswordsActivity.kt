@@ -31,6 +31,8 @@ class PasswordsActivity : Activity() {
     private var copiedClipLabel: String? = null
     private var copiedClipManager: ClipboardManager? = null
     private var cachedLogins: List<SavedLogin>? = null
+    /** 按网站和更新时间预排序；搜索输入只过滤，不再重复排序整个密码库。 */
+    private var cachedSortedLogins: List<SavedLogin>? = null
     private var cachedUnreadableCount = 0
     private var cachedAuditText = ""
     private var cachedAuditColor = Color.GRAY
@@ -160,6 +162,7 @@ class PasswordsActivity : Activity() {
 
     private fun clearMemoryCache() {
         cachedLogins = null
+        cachedSortedLogins = null
         cachedUnreadableCount = 0
         cachedAuditText = ""
         cachedAuditColor = Color.GRAY
@@ -171,6 +174,10 @@ class PasswordsActivity : Activity() {
         cachedLogins = snapshot.first
         cachedUnreadableCount = snapshot.second
         val data = cachedLogins.orEmpty()
+        cachedSortedLogins = data.sortedWith(compareBy<SavedLogin> {
+            try { java.net.URI(it.origin).host?.lowercase(Locale.ROOT) ?: it.origin.lowercase(Locale.ROOT) }
+            catch (_: Exception) { it.origin.lowercase(Locale.ROOT) }
+        }.thenByDescending { it.updatedAt })
         val weakCount = data.count { isWeakPassword(it.password) }
         val duplicateCount = data.map { it.password }.let { it.size - it.toSet().size }
         cachedAuditText = when {
@@ -192,9 +199,9 @@ class PasswordsActivity : Activity() {
                 setBackgroundColor(Color.rgb(255, 238, 235))
             })
         }
-        val data = cachedLogins.orEmpty().filter { query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true) }.sortedWith(compareBy<SavedLogin> {
-            try { java.net.URI(it.origin).host?.lowercase(Locale.ROOT) ?: it.origin.lowercase(Locale.ROOT) } catch (_: Exception) { it.origin.lowercase(Locale.ROOT) }
-        }.thenByDescending { it.updatedAt })
+        val data = cachedSortedLogins.orEmpty().filter {
+            query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true)
+        }
         if (data.isNotEmpty() && cachedAuditText.isNotEmpty()) {
             rows.addView(text(cachedAuditText, 13f, cachedAuditColor).apply {
                 setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
