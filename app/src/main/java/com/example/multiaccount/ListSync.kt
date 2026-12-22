@@ -212,12 +212,13 @@ object ListSync {
     fun bookmarkRecords(items: List<Bookmark>, folders: List<BookmarkFolder>, meta: Map<String, Meta>, now: Long, sort: Int, sortChangedAt: Long): List<Rec> {
         val out = ArrayList<Rec>()
         val seen = HashSet<String>()
-        val pathById = HashMap<String, String>()
+        // 先递归建立完整路径索引，不依赖文件夹列表里父级恰好排在子级之前。
+        val pathById = buildFolderPathIndex(folders)
         for (f in folders) {
+            val fullPath = pathById[f.id] ?: continue
             val parentPath = f.parentId?.let { pathById[it] }
-            val key = if (parentPath == null) "f:" + f.name else "f:" + parentPath + "\n" + f.name
+            val key = "f:" + fullPath
             if (!seen.add(key)) continue
-            pathById[f.id] = if (parentPath == null) f.name else "$parentPath\n${f.name}"
             val fp = (parentPath ?: "") + "\u0001" + f.ot + "\u0001" + f.opened
             // 旧格式没有 added；用稳定的低基准初始化，不能把升级后的首次同步伪装成刚编辑。
             val mt = stamp(meta[key], fp, if (f.added > 0) f.added else 1L, now)
