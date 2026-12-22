@@ -20,6 +20,7 @@ import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -149,12 +150,20 @@ class SettingsActivity : Activity() {
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    /** 只在点击时联网一次：读 Mozilla 仓库的版本清单，和打包进来的内核版本比较；失败不重试。 */
+    /**
+     * 只在点击时联网：读版本清单和打包进来的内核版本比较，再读一份更新说明（有新版读新版的，
+     * 没有就读当前版本的）并翻译成中文。任何一步失败都不重试。
+     */
     private fun checkKernelUpdate(button: TextView) {
         button.isEnabled = false
         button.text = "正在检查…"
         Thread {
             val result = runCatching { fetchLatestKernel() }
+            val notes = result.getOrNull()?.let { latest ->
+                val hasNew = compareVersions(latest, BuildConfig.GECKO_VERSION) > 0
+                runCatching { releaseNotes(hasNew) }
+                    .getOrElse { "更新说明读取失败：${it.message ?: it.javaClass.simpleName}" }
+            }
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 button.isEnabled = true
@@ -167,7 +176,7 @@ class SettingsActivity : Activity() {
                         else "当前已是最新正式版。\n\n版本：$current"
                     },
                     { error -> "检查失败：${error.message ?: error.javaClass.simpleName}" }
-                )
+                ) + if (notes != null) "\n\n$notes" else ""
                 AlertDialog.Builder(this)
                     .setTitle("内核更新")
                     .setMessage(message)
@@ -178,8 +187,69 @@ class SettingsActivity : Activity() {
     }
 
     /** 只能在后台线程调用。 */
-    private fun fetchLatestKernel(): String {
-        val connection = URL(GECKO_METADATA).openConnection() as HttpURLConnection
+    private fun fetchLatestKernel(): String =
+        Regex("<version>([0-9.]+)</version>")
+            .findAll(httpText(GECKO_METADATA))
+            .map { it.groupValues[1] }
+            .maxWithOrNull { a, b -> compareVersions(a, b) }
+            ?: throw IOException("版本清单里没有版本号")
+
+    /**
+     * 只能在后台线程调用。内核版本号里没有小版本（162.0.x 的 x），所以当前版本取内核自带的
+     * MOZILLA_VERSION；有新版时向 Mozilla 查安卓正式版的版本号。
+     */
+    private fun releaseNotes(hasNew: Boolean): String {
+        val current = org.mozilla.geckoview.BuildConfig.MOZILLA_VERSION
+        var version = current
+        var header = ""
+        if (hasNew) {
+            val released = JSONObject(httpText(MOBILE_VERSIONS)).getString("version")
+            if (compareVersions(released, current) > 0) version = released
+            else header = "新版构建还没有单独的更新说明，下面是当前版本的。\n\n"
+        }
+        if (!version.matches(Regex("[0-9]+(\\.[0-9]+){1,3}"))) throw IOException("版本号格式异常")
+
+        val notes = JSONObject(httpText("$RELEASE_NOTES$version-release.json")).getJSONArray("notes")
+        val items = (0 until notes.length())
+            .map { notes.getJSONObject(it) }
+            .filter { it.optBoolean("is_public", true) && !it.optString("note").startsWith("Reference link") }
+            .sortedByDescending { it.optInt("sort_num") }
+            .take(20)
+        if (items.isEmpty()) return "$header$version 没有列出具体的更新内容。"
+
+        val english = items.map { plainNote(it.optString("note")) }
+        var footer = ""
+        val texts = try {
+            TranslationService.translateBatch(BrowserPrefs.translateEngine(this), "zh-CN", english)
+        } catch (e: Exception) {
+            footer = "\n\n翻译失败，以上是英文原文。"
+            english
+        }
+        val lines = items.indices.joinToString("\n\n") { i ->
+            val tag = when (items[i].optString("tag")) {
+                "New" -> "新增："
+                "Fixed" -> "修复："
+                "Changed" -> "变更："
+                else -> ""
+            }
+            "• $tag${texts[i]}"
+        }
+        return "$header$version 更新内容\n\n$lines$footer\n\n（这是 Firefox 安卓版的说明，其中的界面功能本浏览器不一定有。）"
+    }
+
+    /** 去掉说明里的链接标记，只留文字。 */
+    private fun plainNote(raw: String): String = raw
+        .replace(Regex("""(?m)^\s*\[[^\]]+\]:.*$"""), "")
+        .replace(Regex("""\(\[(Bug [0-9]+|Learn more)\](\[[^\]]*\]|\([^)]*\))\)"""), "")
+        .replace(Regex("""\[([^\]]+)\](\[[^\]]*\]|\([^)]*\))"""), "$1")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .take(3000)
+        .ifEmpty { "（无文字说明）" }
+
+    /** 只能在后台线程调用：读一个小的文本文件。 */
+    private fun httpText(address: String): String {
+        val connection = URL(address).openConnection() as HttpURLConnection
         connection.connectTimeout = 8_000
         connection.readTimeout = 10_000
         try {
@@ -192,15 +262,11 @@ class SettingsActivity : Activity() {
                     val n = input.read(buffer)
                     if (n < 0) break
                     out.write(buffer, 0, n)
-                    if (out.size() > MAX_METADATA_BYTES) throw IOException("版本清单过大")
+                    if (out.size() > MAX_METADATA_BYTES) throw IOException("返回内容过大")
                 }
                 out.toByteArray()
             }
-            return Regex("<version>([0-9.]+)</version>")
-                .findAll(String(bytes, Charsets.UTF_8))
-                .map { it.groupValues[1] }
-                .maxWithOrNull { a, b -> compareVersions(a, b) }
-                ?: throw IOException("版本清单里没有版本号")
+            return String(bytes, Charsets.UTF_8)
         } finally {
             connection.disconnect()
         }
@@ -435,6 +501,9 @@ class SettingsActivity : Activity() {
         const val REQ_BACKUP = 4714
         const val GECKO_METADATA =
             "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-omni/maven-metadata.xml"
+        const val MOBILE_VERSIONS = "https://product-details.mozilla.org/1.0/mobile_versions.json"
+        const val RELEASE_NOTES =
+            "https://raw.githubusercontent.com/mozilla/release-notes/master/releases/firefox-for-android-"
         const val MAX_METADATA_BYTES = 2 * 1024 * 1024
     }
 
