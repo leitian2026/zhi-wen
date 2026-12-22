@@ -172,7 +172,7 @@ object ListSync {
             val parent = folder.parentId?.let { resolve(it, visiting) }
             visiting.remove(id)
             val path = if (folder.parentId == null || parent != null) {
-                if (parent == null) folder.name else parent + "\\n" + folder.name
+                if (parent == null) folder.name else parent + "\n" + folder.name
             } else return null
             paths[id] = path
             return path
