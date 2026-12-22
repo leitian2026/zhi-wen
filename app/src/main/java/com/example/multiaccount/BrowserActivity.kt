@@ -5297,7 +5297,7 @@ class BrowserActivity : Activity() {
         } catch (_: Exception) { "未知" }
         val tab = current
         val sb = StringBuilder()
-        sb.append("多账号浏览器 诊断日志\n")
+        sb.append("知文安全浏览器 诊断日志\n")
         sb.append("导出时间 ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())).append('\n')
         sb.append("版本 ").append(version).append('\n')
         sb.append("设备 ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
