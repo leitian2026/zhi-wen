@@ -772,8 +772,11 @@ class BrowserActivity : Activity() {
             "session-state-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
         ) { control, done ->
-            tabStore.preloadSessionState(tab) {
-                runOnUiThread { done() }
+            tabStore.preloadSessionState(tab, { control.isCancelled() }) {
+                runOnUiThread {
+                    if (control.isCancelled()) sessionStatePreloadRequested = false
+                    done()
+                }
             }
         }
     }
@@ -963,6 +966,13 @@ class BrowserActivity : Activity() {
         // 先同步导航状态，再开放低优先级队列；若当前网页正在加载，调度器仍会继续阻止后台任务。
         syncBackgroundTaskScheduler()
         backgroundTaskScheduler.setAppInForeground(true)
+        requestIdleDataPreloads()
+        if (!bookmarkDataLoaded && current?.hadContent == true) {
+            bookmarkPreloadStarted = false
+            requestBookmarkPreloadAfterFirstPaint()
+        }
+        sessionStatePreloadRequested = false
+        requestSessionStatePreload()
     }
 
     override fun onStop() {
@@ -974,6 +984,8 @@ class BrowserActivity : Activity() {
         backgroundTaskScheduler.cancel("history-preload")
         backgroundTaskScheduler.cancel("bookmark-preload")
         backgroundTaskScheduler.cancel("session-state-preload")
+        if (!bookmarkDataLoaded) bookmarkPreloadStarted = false
+        sessionStatePreloadRequested = false
         extensionPopup?.dismiss()
         syncSessionActivity()
         // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
