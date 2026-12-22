@@ -50,6 +50,7 @@ class DownloadsPage(
         val root: View,
         val name: TextView,
         val bar: ProgressBar,
+        val account: TextView,
         val status: TextView,
         val more: ImageView
     ) {
@@ -370,6 +371,12 @@ class DownloadsPage(
             progressTintList = ColorStateList.valueOf(BLUE)
             progressBackgroundTintList = ColorStateList.valueOf(DIVIDER)
         }
+        val account = TextView(activity).apply {
+            textSize = 12f
+            setTextColor(MUTED)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
         val status = TextView(activity).apply {
             textSize = 14f
             setTextColor(MUTED)
@@ -377,7 +384,8 @@ class DownloadsPage(
             ellipsize = TextUtils.TruncateAt.END
         }
         info.addView(name)
-        info.addView(bar, LinearLayout.LayoutParams(MATCH, dp(4)).apply { topMargin = dp(6) })
+        info.addView(account, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+        info.addView(bar, LinearLayout.LayoutParams(MATCH, dp(4)).apply { topMargin = dp(5) })
         info.addView(status, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
         root.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(14) })
 
@@ -388,12 +396,15 @@ class DownloadsPage(
             background = ripple()
         }
         root.addView(more, LinearLayout.LayoutParams(dp(48), dp(48)))
-        return Holder(root, name, bar, status, more)
+        return Holder(root, name, bar, account, status, more)
     }
 
     private fun bind(h: Holder, item: DownloadItem) {
         h.item = item
         if (h.name.text.toString() != item.name) h.name.text = item.name
+        val accountName = item.envName?.takeIf { it.isNotBlank() } ?: "未知账号"
+        val accountText = "账号：$accountName"
+        if (h.account.text.toString() != accountText) h.account.text = accountText
         val size = { b: Long -> Formatter.formatFileSize(activity, b) }
         val text: String
         when (item.state) {

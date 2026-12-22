@@ -1381,10 +1381,10 @@ class BrowserActivity : Activity() {
     private fun beginDownload(tab: Tab, response: WebResponse, name: String) {
         if (isBlankDownloadTab(tab)) {
             val s = tab.session
-            startDownload(response, name, s)
+            startDownload(response, name, s, tab.envId, envs[tab.envId]?.name)
             closeTabLater(tab, s != null)
         } else {
-            startDownload(response, name, null)
+            startDownload(response, name, null, tab.envId, envs[tab.envId]?.name)
         }
     }
 
@@ -1402,9 +1402,17 @@ class BrowserActivity : Activity() {
      * 一个后台线程读 body 写文件；进度只在百分比变化时（最多 100 次）post 到主线程更新那一条记录。
      * 没有通知，没有定时器，没有前台服务。
      */
-    private fun startDownload(response: WebResponse, name: String, closeWhenDone: GeckoSession?) {
+    private fun startDownload(
+        response: WebResponse,
+        name: String,
+        closeWhenDone: GeckoSession?,
+        envId: String,
+        envName: String?
+    ) {
         val app = applicationContext
-        val item = DownloadCenter.begin(app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response))
+        val item = DownloadCenter.begin(
+            app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response), envId, envName
+        )
         showDownloadBar("开始下载：$name")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         Thread {
@@ -1599,6 +1607,7 @@ class BrowserActivity : Activity() {
                 PasswordVault.removeAccount(this, id)
             }
             history.removeEnvs(ids)
+            closedTabStore.removeEnvs(ids)
         }
         wipePendingData()
     }
@@ -1608,9 +1617,9 @@ class BrowserActivity : Activity() {
      * 当前标签属于它的话，清完后重新加载。历史记录不动。只在用户确认后做一次。
      */
     private fun wipePendingData() {
-        val ids = envStore.takePendingWipe()
-        if (ids.isEmpty()) return
-        val wanted = ids.filter { envs.containsKey(it) }
+        val pending = envStore.takePendingWipe()
+        if (pending.isEmpty()) return
+        val wanted = pending.map { it.id }.filter { envs.containsKey(it) }
         if (wanted.isEmpty()) return
         var reloadCurrent = false
         for (t in tabs) {
@@ -1628,6 +1637,11 @@ class BrowserActivity : Activity() {
         }
         val storage = Gecko.runtime(this).storageController
         for (id in wanted) storage.clearDataForSessionContext(id)
+        val wantedSet = wanted.toHashSet()
+        val historyIds = pending.filter { it.id in wantedSet && it.clearHistory }.map { it.id }
+        val closedIds = pending.filter { it.id in wantedSet && it.clearRecentlyClosed }.map { it.id }
+        if (historyIds.isNotEmpty()) history.removeEnvs(historyIds)
+        if (closedIds.isNotEmpty()) closedTabStore.removeEnvs(closedIds)
         val names = wanted.mapNotNull { envs[it]?.name }.joinToString("、")
         Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
         if (reloadCurrent) current?.let { selectTab(it) }

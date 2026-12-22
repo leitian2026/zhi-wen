@@ -60,6 +60,13 @@ class ClosedTabStore(context: Context) {
         save(load().filterNot { it.id == id })
     }
 
+    /** 删除指定账号的所有最近关闭记录。 */
+    fun removeEnvs(envIds: Collection<String>) {
+        if (envIds.isEmpty()) return
+        val ids = envIds.toHashSet()
+        save(load().filterNot { it.envId in ids })
+    }
+
     fun clear() {
         prefs.edit().remove(KEY).apply()
     }

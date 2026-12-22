@@ -202,7 +202,14 @@ object Downloads {
 }
 
 /** 一条下载记录。除了 cancelled，其余字段都只在主线程里读写。 */
-class DownloadItem(val id: Long, var name: String, val mime: String) {
+class DownloadItem(
+    val id: Long,
+    var name: String,
+    val mime: String,
+    /** 下载来源账号；旧记录没有该字段时保持 null，不猜测归属。 */
+    val envId: String? = null,
+    val envName: String? = null
+) {
     var state = RUNNING
     /** 已下载字节。 */
     var done = 0L
@@ -288,7 +295,13 @@ object DownloadCenter {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                val d = DownloadItem(o.getLong("id"), o.getString("name"), o.optString("mime", "application/octet-stream"))
+                val d = DownloadItem(
+                    o.getLong("id"),
+                    o.getString("name"),
+                    o.optString("mime", "application/octet-stream"),
+                    o.optString("envId", "").takeIf { it.isNotEmpty() },
+                    o.optString("envName", "").takeIf { it.isNotEmpty() }
+                )
                 var state = o.optInt("state", DownloadItem.FAILED)
                 if (state == DownloadItem.RUNNING) state = DownloadItem.FAILED
                 d.state = state
@@ -313,6 +326,7 @@ object DownloadCenter {
                         .put("id", d.id).put("name", d.name).put("mime", d.mime)
                         .put("state", d.state).put("done", d.done).put("total", d.total)
                         .put("uri", d.uri ?: "").put("time", d.time)
+                        .put("envId", d.envId ?: "").put("envName", d.envName ?: "")
                 )
             }
             app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
@@ -327,9 +341,16 @@ object DownloadCenter {
     fun hasFinished(): Boolean = items.any { it.state != DownloadItem.RUNNING }
 
     /** 主线程。新增一条正在下载的记录（排在最前）。 */
-    fun begin(app: Context, name: String, mime: String, total: Long): DownloadItem {
+    fun begin(
+        app: Context,
+        name: String,
+        mime: String,
+        total: Long,
+        envId: String?,
+        envName: String?
+    ): DownloadItem {
         ensureLoaded(app)
-        val item = DownloadItem(++seq, name, mime)
+        val item = DownloadItem(++seq, name, mime, envId, envName)
         item.total = total
         items.add(0, item)
         // 超过上限时丢掉最老的、已结束的记录

@@ -15,6 +15,7 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -410,15 +411,34 @@ class SettingsActivity : Activity() {
     }
 
     private fun confirmWipe(env: Env) {
+        val clearHistory = CheckBox(this).apply {
+            text = "同时清除该账号的历史记录"
+            textSize = 14f
+            setTextColor(Color.rgb(45, 55, 68))
+            isChecked = false
+        }
+        val clearRecentlyClosed = CheckBox(this).apply {
+            text = "同时清除该账号的最近关闭记录"
+            textSize = 14f
+            setTextColor(Color.rgb(45, 55, 68))
+            isChecked = false
+        }
+        val options = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 24), Ui.dp(context, 4), Ui.dp(context, 24), Ui.dp(context, 8))
+            addView(clearHistory)
+            addView(clearRecentlyClosed)
+        }
         AlertDialog.Builder(this)
             .setTitle("清除网站数据")
             .setMessage(
                 "会清除“${env.name}”里所有网站的 Cookie（登录状态）、网站存储和缓存，" +
                     "该账号需要重新登录各个网站。账号和它的标签会保留，标签会重新加载。" +
-                    "其他账号、历史记录、书签、快捷方式都不受影响。"
+                    "下面两项默认不勾选；不勾选时，历史记录和最近关闭记录保持不变。"
             )
+            .setView(options)
             .setPositiveButton("清除") { _, _ ->
-                store.requestWipe(env.id)
+                store.requestWipe(env.id, clearHistory.isChecked, clearRecentlyClosed.isChecked)
                 Toast.makeText(this, "返回浏览器后清除", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("取消", null)

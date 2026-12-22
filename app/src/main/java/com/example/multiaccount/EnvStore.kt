@@ -12,6 +12,13 @@ import java.util.UUID
  */
 data class Env(val id: String, val name: String, val lastUrl: String?, val color: Int = 0)
 
+/** 待清理账号的网站数据，以及用户额外勾选的历史 / 最近关闭记录清理范围。 */
+data class PendingAccountWipe(
+    val id: String,
+    val clearHistory: Boolean,
+    val clearRecentlyClosed: Boolean
+)
+
 /** 账号列表，存在 SharedPreferences 里（一个 JSON 字符串）。每次操作只在用户点击时读写一次。 */
 class EnvStore(context: Context) {
 
@@ -93,19 +100,33 @@ class EnvStore(context: Context) {
      * 记下“这个账号的网站数据要清掉，但账号保留”。和 remove 一样，真正清数据由 BrowserActivity
      * 在关闭该账号所有会话之后做。
      */
-    fun requestWipe(id: String) {
+    fun requestWipe(id: String, clearHistory: Boolean = false, clearRecentlyClosed: Boolean = false) {
         val pending = HashSet<String>(prefs.getStringSet(KEY_WIPE, null) ?: emptySet())
+        val history = HashSet<String>(prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet())
+        val closed = HashSet<String>(prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet())
         pending.add(id)
-        prefs.edit().putStringSet(KEY_WIPE, pending).apply()
+        if (clearHistory) history.add(id) else history.remove(id)
+        if (clearRecentlyClosed) closed.add(id) else closed.remove(id)
+        prefs.edit()
+            .putStringSet(KEY_WIPE, pending)
+            .putStringSet(KEY_WIPE_HISTORY, history)
+            .putStringSet(KEY_WIPE_CLOSED, closed)
+            .apply()
     }
 
-    /** 取出所有“要清网站数据”的账号 id，并清空记录。 */
-    fun takePendingWipe(): List<String> {
-        val set = prefs.getStringSet(KEY_WIPE, null) ?: return emptyList()
-        if (set.isEmpty()) return emptyList()
-        val ids = ArrayList<String>(set)
-        prefs.edit().remove(KEY_WIPE).apply()
-        return ids
+    /** 取出网站数据清理请求及可选范围，并清空待处理记录。 */
+    fun takePendingWipe(): List<PendingAccountWipe> {
+        val ids = prefs.getStringSet(KEY_WIPE, null) ?: emptySet()
+        if (ids.isEmpty()) return emptyList()
+        val history = prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet()
+        val closed = prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet()
+        val result = ids.map { PendingAccountWipe(it, it in history, it in closed) }
+        prefs.edit()
+            .remove(KEY_WIPE)
+            .remove(KEY_WIPE_HISTORY)
+            .remove(KEY_WIPE_CLOSED)
+            .apply()
+        return result
     }
 
     private fun pickColor(used: Set<Int>, count: Int): Int =
@@ -128,6 +149,8 @@ class EnvStore(context: Context) {
         const val KEY = "list"
         const val KEY_PENDING = "pending_clear"
         const val KEY_WIPE = "pending_wipe"
+        const val KEY_WIPE_HISTORY = "pending_wipe_history"
+        const val KEY_WIPE_CLOSED = "pending_wipe_closed"
 
         val PALETTE = listOf(
             Color.rgb(35, 105, 190),
