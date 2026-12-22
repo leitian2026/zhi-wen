@@ -245,6 +245,10 @@ class BrowserActivity : Activity() {
     private val youtubeChatInFlightTabs = HashSet<String>()
     /** 点快捷方式后等网页加载完再拉图标（按标签 id）；换了别的加载或关掉会话就作废。 */
     private val iconAfterLoad = HashMap<String, () -> Unit>()
+    /** 图标网络请求串行执行；只在所有标签都不加载网页时启动。 */
+    private var iconFetchInFlight = false
+    /** 扩展列表只在网页加载空闲时枚举，避免与主页面争用启动资源。 */
+    private var extensionsLoadPending = false
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
     private val translationInjector = BuiltinInjector(TRANSLATION_NATIVE_APP)
     private val youtubeChatInjector = BuiltinInjector(YOUTUBE_CHAT_NATIVE_APP)
@@ -569,6 +573,7 @@ class BrowserActivity : Activity() {
                 trimPending = false
                 trimBackground()
             }
+            runDeferredBackgroundWorkIfIdle()
         }
     }
 
@@ -605,7 +610,7 @@ class BrowserActivity : Activity() {
         // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
         initializeTabs(savedInstanceState == null, intent)
         if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
-            loadInstalledExtensions()
+            requestInstalledExtensionsLoad()
         }
     }
 
@@ -706,7 +711,7 @@ class BrowserActivity : Activity() {
         }
         if (needExtensionRefresh) {
             needExtensionRefresh = false
-            loadInstalledExtensions()
+            requestInstalledExtensionsLoad()
         }
         syncSessionActivity()
         trimBackground()
@@ -2884,22 +2889,32 @@ class BrowserActivity : Activity() {
     }
 
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
-    /** 起始页显示出来时，拉之前记下的图标。 */
+    /** 起始页显示出来时，拉之前记下的图标；网页加载期间保留队列，不发起额外网络请求。 */
     private fun fetchWantedIcons() {
-        for ((sc, item) in iconsWanted) if (shortcuts.contains(sc)) ensureIcon(sc, item)
-        iconsWanted.clear()
+        if (tabs.any { it.loading } || iconFetchInFlight || startPage.visibility != View.VISIBLE) return
+        while (iconsWanted.isNotEmpty()) {
+            val entry = iconsWanted.entries.first()
+            iconsWanted.remove(entry.key)
+            if (shortcuts.contains(entry.key) && entry.key.icon == null) {
+                ensureIcon(entry.key, entry.value)
+                return
+            }
+        }
     }
 
     private fun ensureIcon(sc: Shortcut, item: View) {
-        if (sc.icon != null || sc.fetching) return
+        if (sc.icon != null || sc.fetching || tabs.any { it.loading }) return
         val url = sc.url
         sc.fetching = true
+        iconFetchInFlight = true
         val app = applicationContext
         Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val ok = Favicons.fetch(app, url)
             val bmp = if (ok) Favicons.load(app, url) else null
             runOnUiThread {
                 sc.fetching = false
+                iconFetchInFlight = false
                 if (bmp != null && !isDestroyed && sc.url == url && shortcuts.contains(sc)) {
                     sc.icon = bmp
                     val h = item.tag as TileViews
@@ -2908,6 +2923,7 @@ class BrowserActivity : Activity() {
                     // 拉取期间快捷方式被删或换了链接：这个文件没人用了
                     dropIconFile(url)
                 }
+                fetchWantedIcons()
             }
         }.start()
     }
@@ -3955,6 +3971,23 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
             false
         }
+    }
+
+    /** 扩展枚举不是当前网页运行所必需；有任何标签正在导航时先延后。 */
+    private fun requestInstalledExtensionsLoad() {
+        if (tabs.any { it.loading }) {
+            extensionsLoadPending = true
+            return
+        }
+        extensionsLoadPending = false
+        loadInstalledExtensions()
+    }
+
+    /** 页面全部停止后再启动延后的非必要工作，完全由 Gecko 加载回调驱动。 */
+    private fun runDeferredBackgroundWorkIfIdle() {
+        if (tabs.any { it.loading }) return
+        if (extensionsLoadPending) requestInstalledExtensionsLoad()
+        if (startPage.visibility == View.VISIBLE && iconsWanted.isNotEmpty()) fetchWantedIcons()
     }
 
     private fun loadInstalledExtensions(onComplete: (() -> Unit)? = null) {
