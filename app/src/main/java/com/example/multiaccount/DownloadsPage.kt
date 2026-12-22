@@ -315,7 +315,14 @@ class DownloadsPage(
     private inner class Adapter : BaseAdapter() {
         override fun getCount(): Int = rows.size
         override fun getItem(position: Int): Any = rows[position]
-        override fun getItemId(position: Int): Long = position.toLong()
+        override fun hasStableIds(): Boolean = true
+        override fun getItemId(position: Int): Long = when (val row = rows[position]) {
+            is DownloadItem -> row.id
+            "刚才" -> Long.MIN_VALUE
+            "今天" -> Long.MIN_VALUE + 1
+            "昨天" -> Long.MIN_VALUE + 2
+            else -> Long.MIN_VALUE + 3
+        }
         override fun getViewTypeCount(): Int = 2
         override fun getItemViewType(position: Int): Int = if (rows[position] is String) 0 else 1
         override fun areAllItemsEnabled(): Boolean = false

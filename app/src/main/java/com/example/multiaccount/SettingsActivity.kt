@@ -67,6 +67,14 @@ class SettingsActivity : Activity() {
         SettingCategory("关于", "浏览器内核和版本信息", "版本 GeckoView Firefox")
     )
 
+    // 搜索词固定，预先合并并规范化，输入变化时只规范化用户查询，不反复拼接分类词。
+    private val categorySearchText by lazy(LazyThreadSafetyMode.NONE) {
+        settingCategories.map { "${it.title} ${it.description} ${it.keywords}".lowercase() }
+    }
+    private val itemSearchText by lazy(LazyThreadSafetyMode.NONE) {
+        settingSearchItems.map { "${it.title} ${it.keywords}".lowercase() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = EnvStore(this)
@@ -167,12 +175,12 @@ class SettingsActivity : Activity() {
         if (!::categoryList.isInitialized) return
         categoryList.removeAllViews()
         val query = searchInput.text?.toString()?.trim().orEmpty()
-        val matches = settingCategories.filter {
-            query.isBlank() || (it.title + " " + it.description + " " + it.keywords).contains(query, ignoreCase = true)
-        }
-        if (query.isNotBlank()) {
-            val itemMatches = settingSearchItems.filter {
-                (it.title + " " + it.keywords).contains(query, ignoreCase = true)
+        val normalizedQuery = query.lowercase()
+        val matches = if (normalizedQuery.isBlank()) settingCategories else
+            settingCategories.filterIndexed { index, _ -> categorySearchText[index].contains(normalizedQuery) }
+        if (normalizedQuery.isNotBlank()) {
+            val itemMatches = settingSearchItems.filterIndexed { index, _ ->
+                itemSearchText[index].contains(normalizedQuery)
             }
             if (matches.isNotEmpty()) categoryList.addView(sectionTitle("设置分类"))
             matches.forEach { category ->

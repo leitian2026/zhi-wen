@@ -41,6 +41,8 @@ class ExtensionsActivity : Activity() {
     private var cancelPendingPrompt: (() -> Unit)? = null
     // 扩展 id → 已安装列表里的卡片；启用 / 停用 / 更新 / 卸载只换这一张
     private val cardViews = HashMap<String, View>()
+    /** 丢弃较早的异步列表结果，避免旧请求覆盖刚完成的安装 / 卸载状态。 */
+    private var extensionRefreshGeneration = 0L
     private var hiddenIds: MutableSet<String> = HashSet()
     private var updatingAll = false
 
@@ -294,12 +296,12 @@ class ExtensionsActivity : Activity() {
     }
 
     private fun refreshExtensions() {
+        val generation = ++extensionRefreshGeneration
         statusText.text = "正在读取扩展列表…"
-        listBox.removeAllViews()
-        cardViews.clear()
+        // 保留当前列表直到新结果返回，避免刷新时整页闪空；旧请求的回调不再覆盖新结果。
         controller.list().accept(
             GeckoResult.Consumer<List<WebExtension>?> { extensions ->
-                if (isFinishing || isDestroyed) return@Consumer
+                if (isFinishing || isDestroyed || generation != extensionRefreshGeneration) return@Consumer
                 listBox.removeAllViews()
                 cardViews.clear()
                 for (extension in extensions.orEmpty().sortedBy { it.metaData.name ?: it.id }) {
@@ -309,7 +311,7 @@ class ExtensionsActivity : Activity() {
                 updateInstalledStatus()
             },
             GeckoResult.Consumer<Throwable?> { error ->
-                if (isFinishing || isDestroyed) return@Consumer
+                if (isFinishing || isDestroyed || generation != extensionRefreshGeneration) return@Consumer
                 statusText.text = "读取失败：${error?.message ?: "未知错误"}"
             }
         )
