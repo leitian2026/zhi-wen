@@ -632,19 +632,23 @@ class BrowserActivity : Activity() {
         ) { done ->
             Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                val data = bookmarkStore.load()
-                runOnUiThread {
-                    if (!isDestroyed && !bookmarkDataLoaded) {
-                        bookmarks.clear()
-                        bookmarks.addAll(data.items)
-                        bookmarkFolders.clear()
-                        bookmarkFolders.addAll(data.folders)
-                        bookmarkUrlCache = null
-                        bookmarkDataLoaded = true
-                        updateStar()
-                        if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+                try {
+                    val data = bookmarkStore.load()
+                    runOnUiThread {
+                        if (!isDestroyed && !bookmarkDataLoaded) {
+                            bookmarks.clear()
+                            bookmarks.addAll(data.items)
+                            bookmarkFolders.clear()
+                            bookmarkFolders.addAll(data.folders)
+                            bookmarkUrlCache = null
+                            bookmarkDataLoaded = true
+                            updateStar()
+                            if (listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
+                        }
+                        done()
                     }
-                    done()
+                } catch (_: Exception) {
+                    runOnUiThread { done() }
                 }
             }.start()
         }
@@ -654,7 +658,9 @@ class BrowserActivity : Activity() {
         ) { done ->
             Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                history.preload()
+                try {
+                    history.preload()
+                } catch (_: Exception) { }
                 runOnUiThread { done() }
             }.start()
         }
