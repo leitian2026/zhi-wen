@@ -314,7 +314,11 @@ object ListSync {
                 out.add(
                     Rec(
                         key, kindOf(key), o.getLong("m"), o.optInt("x", 0) == 1,
-                        o.optString("t", ""), if (o.has("o") && !o.isNull("o")) o.getString("o") else null,
+                        o.optString("t", ""),
+                        if (o.has("o") && !o.isNull("o")) o.getString("o")
+                        else if (kindOf(key) == K_FOLDER && o.optInt("x", 0) == 1)
+                            key.substring(2).substringBeforeLast('\n', "").ifEmpty { null }
+                        else null,
                         o.optLong("a", 0L), o.optLong("p", 0L), o.optLong("u", 0L)
                     )
                 )
