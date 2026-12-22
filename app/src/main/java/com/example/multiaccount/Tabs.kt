@@ -140,26 +140,33 @@ class TabStore(context: Context) {
     private val pendingStateVersions = ConcurrentHashMap<String, Long>()
 
     /** Gecko SessionState 是不可变快照；JSON 转换放到低优先级线程，旧版本结果会被丢弃。 */
-    fun serializeSessionStateAsync(tab: Tab) {
-        val state: GeckoSession.SessionState
-        val version: Long
-        synchronized(tab) {
-            state = tab.sessionState ?: return
+    fun serializeSessionStateAsync(tab: Tab, done: () -> Unit) {
+        val snapshot = synchronized(tab) {
+            val state = tab.sessionState ?: return
             if (!tab.sessionStateDirty) return
-            version = tab.sessionStateVersion
+            val version = tab.sessionStateVersion
             pendingStateVersions[tab.id] = version
+            state to version
         }
         stateIo.execute {
-            if (pendingStateVersions[tab.id] != version) return@execute
-            val json = runCatching { state.toString() }.getOrNull() ?: return@execute
-            synchronized(tab) {
-                if (pendingStateVersions[tab.id] == version &&
-                    tab.sessionState === state && tab.sessionStateVersion == version
-                ) {
-                    tab.sessionStateJson = json
+            try {
+                val (state, version) = snapshot
+                if (pendingStateVersions[tab.id] == version) {
+                    val json = runCatching { state.toString() }.getOrNull()
+                    if (json != null) {
+                        synchronized(tab) {
+                            if (pendingStateVersions[tab.id] == version &&
+                                tab.sessionState === state && tab.sessionStateVersion == version
+                            ) {
+                                tab.sessionStateJson = json
+                            }
+                        }
+                    }
+                    pendingStateVersions.remove(tab.id, version)
                 }
+            } finally {
+                done()
             }
-            pendingStateVersions.remove(tab.id, version)
         }
     }
 
