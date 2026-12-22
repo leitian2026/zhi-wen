@@ -298,7 +298,7 @@ class SettingsActivity : Activity() {
                 content.addView(infoCard("删除账号",
                     "在账号管理里点按账号并选择“删除”，该账号的所有标签会关闭，登录状态和网站数据会一并清除。"))
                 content.addView(infoCard("清除网站数据",
-                    "在账号管理里点按账号并选择“清除网站数据”，只清这一个账号的 Cookie、网站存储和缓存；账号、标签、历史记录和书签保留。"))
+                    "只清所选账号的 Cookie、网站存储和缓存；账号、标签保留。确认时可选同时清除该账号的历史记录和最近关闭记录，默认不勾选；书签不受影响。"))
             }
             "关于" -> {
                 content.addView(sectionTitle("关于浏览器"))
