@@ -481,9 +481,8 @@ object ListSync {
             val f = foldersByPath[path]
             if (f == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
-                val idx = folders.indexOfFirst { it.parentId == parentId && it.ot < ot }.let { if (it < 0) folders.size else it }
                 val added = BookmarkFolder(BookmarkFolder.newId(), name, r.added, r.opened, ot, parentId)
-                folders.add(idx, added)
+                folders.add(added)
                 foldersByPath[path] = added
                 a.added++
             } else {
@@ -509,9 +508,8 @@ object ListSync {
             val fid = r.owner?.let { path -> foldersByPath[path]?.id }
             if (b == null) {
                 val ot = r.ot.coerceIn(1L, maxOf(now, 1L))
-                val idx = items.indexOfFirst { it.ot < ot }.let { if (it < 0) items.size else it }
                 val added = Bookmark(r.title, url, fid, r.added, r.opened, ot)
-                items.add(idx, added)
+                items.add(added)
                 itemsByUrl[url] = added
                 a.added++
             } else if (b.title != r.title || b.folder != fid || b.ot != r.ot || b.opened != r.opened) {
