@@ -262,6 +262,7 @@ class TabStore(context: Context) {
             return
         }
 
+        val previousSessionStates = HashMap(savedSessionStates)
         val snapshots = tabs.map { tab ->
             synchronized(tab) {
                 SaveSnapshot(
@@ -297,7 +298,7 @@ class TabStore(context: Context) {
                         o.put("pinned", snapshot.pinned)
 
                         val stateJson = snapshot.cachedStateJson
-                            ?: savedSessionStates[snapshot.id]
+                            ?: previousSessionStates[snapshot.id]
                             ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
                             ?: ""
                         o.put("sessionState", stateJson)
