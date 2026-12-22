@@ -515,12 +515,10 @@ class BrowserActivity : Activity() {
             // 会话刚打开时的空白页不算一次加载：不显示进度条，也不当成“开始”
             if (url == BLANK) return
             diagLoadEvent(tab, "Gecko onPageStart")
-            // 只有当前标签的导航可以抢占非必要工作；后台标签不得打断当前标签的任务。
-            if (tab === current) {
-                backgroundTaskScheduler.setForegroundLoading(true)
-                pauseIconFetchForPageLoad()
-                pauseListIconFetchForPageLoad()
-            }
+            // 任一标签正在导航时都暂停非必要后台任务；当前标签的网页请求始终由 Gecko 自己处理。
+            backgroundTaskScheduler.setForegroundLoading(true)
+            pauseIconFetchForPageLoad()
+            pauseListIconFetchForPageLoad()
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
@@ -909,7 +907,7 @@ class BrowserActivity : Activity() {
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
         current = tab
-        backgroundTaskScheduler.setForegroundLoading(tab.loading)
+        backgroundTaskScheduler.setForegroundLoading(tabs.any { it.loading })
         tab.lastUsed = ++seq
         // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
         tab.session?.let { clearHold(it) }
@@ -4037,7 +4035,7 @@ class BrowserActivity : Activity() {
 
     /** 当前标签停止后再启动延后的非必要工作；后台标签加载不阻塞前台。完全由 Gecko 回调驱动。 */
     private fun runDeferredBackgroundWorkIfIdle() {
-        val loading = current?.loading == true
+        val loading = tabs.any { it.loading }
         backgroundTaskScheduler.setForegroundLoading(loading)
         if (loading) return
         if (extensionsLoadPending) requestInstalledExtensionsLoad()
