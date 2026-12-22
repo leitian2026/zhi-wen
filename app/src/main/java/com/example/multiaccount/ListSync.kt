@@ -188,7 +188,8 @@ object ListSync {
             val key = if (parentPath == null) "f:" + f.name else "f:" + parentPath + "\n" + f.name
             if (!seen.add(key)) continue
             pathById[f.id] = if (parentPath == null) f.name else "$parentPath\n${f.name}"
-            val mt = stamp(meta[key], parentPath ?: "", if (f.added > 0) f.added else now, now)
+            val fp = (parentPath ?: "") + "\u0001" + f.ot + "\u0001" + f.opened
+            val mt = stamp(meta[key], fp, if (f.added > 0) f.added else now, now)
             out.add(Rec(key, K_FOLDER, mt, false, f.name, parentPath, f.added, f.ot, f.opened))
         }
         for (b in items) {
@@ -469,7 +470,7 @@ object ListSync {
                     val folderName = r.title.ifBlank { nameOf(r.key) }
                     val folder = folders.firstOrNull { it.name == folderName &&
                         (it.parentId?.let { parentId -> pathById[parentId] } ?: "") == (r.owner ?: "") }
-                    if (folder != null) meta[r.key] = Meta(r.mt, r.owner ?: "", false)
+                    if (folder != null) meta[r.key] = Meta(r.mt, (r.owner ?: "") + "\u0001" + folder.ot + "\u0001" + folder.opened, false)
                 }
             } else {
                 val b = itemByUrl[nameOf(r.key)] ?: continue
