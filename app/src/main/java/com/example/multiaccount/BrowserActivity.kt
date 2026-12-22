@@ -508,6 +508,7 @@ class BrowserActivity : Activity() {
             tab.hadContent = true
             if (tab.started) markPainted(tab)
             requestBookmarkPreloadAfterFirstPaint()
+            requestSessionStatePreload()
         }
 
         override fun onTitleChange(session: GeckoSession, title: String?) {
@@ -525,6 +526,7 @@ class BrowserActivity : Activity() {
             tab.sessionState = sessionState
             tab.sessionStateJson = null
             tab.sessionStateDirty = true
+            tabStore.serializeSessionStateAsync(tab)
             tab.restoringSessionState = false
             // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
             tab.changed = true
@@ -754,6 +756,23 @@ class BrowserActivity : Activity() {
                 }
             )
         )
+    }
+
+    /** 首次内容绘制后，空闲时只预解析最近使用的一个后台标签快照。 */
+    private var sessionStatePreloadRequested = false
+
+    private fun requestSessionStatePreload() {
+        if (sessionStatePreloadRequested || isDestroyed) return
+        val tab = tabs.asSequence()
+            .filter { it !== current && it.session == null && it.sessionState == null && !it.sessionStateJson.isNullOrEmpty() }
+            .maxByOrNull { it.lastUsed } ?: return
+        sessionStatePreloadRequested = true
+        backgroundTaskScheduler.enqueue(
+            "session-state-preload",
+            BackgroundTaskScheduler.Priority.MAINTENANCE
+        ) { done ->
+            tabStore.preloadSessionState(tab, done)
+        }
     }
 
     /** 书签操作由用户主动触发时确保数据完整；正常网页加载期间不会调用。 */
