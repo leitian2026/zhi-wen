@@ -4961,11 +4961,20 @@ class BrowserActivity : Activity() {
     }
 
     private fun toggleBookmark() {
-        // 先确保数据完整，再判断添加 / 删除，避免首屏误删已有书签。
+        // 首次点击时如果预加载尚未完成，先读取完整数据并刷新星星；
+        // 这次点击不能被解释成“删除”，因为界面此前显示的空心状态并不可靠。
+        val wasLoaded = bookmarkDataLoaded
         ensureBookmarkDataLoaded()
         val tab = current ?: return
         val url = tab.url ?: return
         val i = bookmarks.indexOfFirst { it.url == url }
+        if (!wasLoaded) {
+            updateStar()
+            if (i >= 0) {
+                Toast.makeText(this, "该网页已收藏", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
         if (i >= 0) {
             val removed = bookmarks.removeAt(i)
             listStableIds.remove(removed)
