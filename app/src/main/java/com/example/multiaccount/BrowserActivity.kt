@@ -54,6 +54,7 @@ import android.widget.PopupWindow
 import android.widget.Toast
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
@@ -5224,97 +5225,94 @@ class BrowserActivity : Activity() {
         val excluded = tab?.trackingProtectionExcluded == true
         val permissionAvailable = hasSite && tab?.trackingPermission?.permission ==
             GeckoSession.PermissionDelegate.PERMISSION_TRACKING
-
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(12))
         }
         box.addView(TextView(this).apply {
-            text = "网站防护"
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(INK)
+            text = "网站防护"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(TextView(this).apply {
             text = when {
                 !hasSite -> "当前不是普通网站页面"
-                !enabled -> "$host\n跟踪防护已关闭"
-                excluded -> "$host\n此网站已暂停跟踪防护"
-                else -> "$host\n跟踪防护正在运行"
+                !enabled -> "$host · 全局防护已关闭"
+                excluded -> "$host · 当前网站防护已关闭"
+                else -> "$host · 防护运行中"
             }
-            textSize = 13f
+            textSize = 12f
             setTextColor(if (enabled && hasSite && !excluded) Color.rgb(35, 130, 85) else MUTED)
-            setPadding(0, dp(6), 0, dp(10))
+            setPadding(0, dp(5), 0, dp(12))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        fun addAction(title: String, detail: String, active: Boolean = true, action: () -> Unit) {
+        fun addSwitch(title: String, detail: String, checked: Boolean, switchEnabled: Boolean = true, onChanged: (Boolean) -> Unit) {
             val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(2), dp(10), dp(2), dp(10))
-                alpha = if (active) 1f else 0.45f
-                if (active) {
-                    background = ripple(22)
-                    setOnClickListener { action() }
-                }
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
             }
-            row.addView(TextView(this).apply {
-                text = title
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(INK)
-            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-            row.addView(TextView(this).apply {
-                text = detail
-                textSize = 12f
-                setTextColor(MUTED)
-                setPadding(0, dp(2), 0, 0)
-            }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL }
+            labels.addView(TextView(this).apply {
+                text = title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+            })
+            labels.addView(TextView(this).apply {
+                text = detail; textSize = 11f; setTextColor(MUTED); setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(Switch(this).apply {
+                isChecked = checked; isEnabled = switchEnabled; contentDescription = title
+                setOnCheckedChangeListener { _, value -> onChanged(value) }
+            })
             box.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-
-        addAction(
-            if (enabled) "关闭跟踪防护" else "开启跟踪防护",
-            "应用到整个浏览器，包含所有账号环境"
-        ) {
-            BrowserPrefs.setTrackingEnabled(this, !enabled)
+        fun addDivider() {
+            box.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 234, 238)) },
+                LinearLayout.LayoutParams(MATCH, dp(1)))
+        }
+        addSwitch("全局跟踪防护", "控制所有网站和所有账号环境", enabled) { checked ->
+            BrowserPrefs.setTrackingEnabled(this, checked)
             Gecko.applyTrackingProtection(this)
             updateTrackingShield()
-            trackingPopup?.dismiss()
-            trackingPopup = null
+            trackingPopup?.dismiss(); trackingPopup = null
             showCurrentTrackingPopup(anchor)
         }
-        addAction(
-            if (excluded) "恢复此网站防护" else "暂停此网站防护",
-            if (!hasSite) "打开网站后可管理此网站例外"
-            else if (!permissionAvailable) "当前页面没有可修改的防护权限记录"
-            else "只对当前账号环境中的此网站生效；刷新后应用",
-            permissionAvailable
-        ) {
-            trackingPopup?.dismiss()
-            trackingPopup = null
-            toggleCurrentSiteTrackingProtection()
-            updateTrackingShield()
+        addDivider()
+        addSwitch("当前网站防护",
+            if (!hasSite) "打开普通网站后可单独控制"
+            else if (!permissionAvailable) "当前页面暂时没有可切换的站点权限"
+            else "只影响当前账号中的 $host",
+            !excluded, permissionAvailable) { checked ->
+            if (checked == excluded) {
+                toggleCurrentSiteTrackingProtection()
+                updateTrackingShield()
+                trackingPopup?.dismiss(); trackingPopup = null
+                showCurrentTrackingPopup(anchor)
+            }
         }
-        addAction("查看本页防护报告", "按需读取当前页面已记录的拦截事件", hasSite) {
-            trackingPopup?.dismiss()
-            trackingPopup = null
-            showCurrentSiteTrackingReport()
+        addDivider()
+        fun addAction(title: String, detail: String, active: Boolean = true, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(10), 0, dp(10)); alpha = if (active) 1f else 0.45f
+                if (active) { background = ripple(18); setOnClickListener { action() } }
+            }
+            row.addView(TextView(this).apply {
+                text = title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+            })
+            row.addView(TextView(this).apply {
+                text = detail; textSize = 11f; setTextColor(MUTED); setPadding(0, dp(2), 0, 0)
+            })
+            box.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        addAction("跟踪防护详细设置", "预设、拦截类别和 Cookie 策略") {
-            trackingPopup?.dismiss()
-            trackingPopup = null
-            needEnvRefresh = true
-            needExtensionRefresh = true
+        addAction("本网站防护报告", "查看拦截统计、事件分类和来源域名", hasSite) {
+            trackingPopup?.dismiss(); trackingPopup = null; showCurrentSiteTrackingReport()
+        }
+        addAction("防护规则与 Cookie 设置", "管理防护级别、拦截类别和 Cookie 策略") {
+            trackingPopup?.dismiss(); trackingPopup = null
+            needEnvRefresh = true; needExtensionRefresh = true
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-
-        val p = PopupWindow(box, minOf(dp(320), resources.displayMetrics.widthPixels - dp(24)),
+        val p = PopupWindow(box, minOf(dp(340), resources.displayMetrics.widthPixels - dp(24)),
             ViewGroup.LayoutParams.WRAP_CONTENT, true)
-        p.setBackgroundDrawable(rounded(Color.WHITE, 18))
-        p.elevation = dp(12).toFloat()
-        p.isOutsideTouchable = true
-        trackingPopup = p
+        p.setBackgroundDrawable(rounded(Color.WHITE, 18)); p.elevation = dp(12).toFloat()
+        p.isOutsideTouchable = true; trackingPopup = p
         p.setOnDismissListener { if (trackingPopup === p) trackingPopup = null }
         p.showAsDropDown(anchor, 0, dp(4), Gravity.START)
     }
@@ -5350,6 +5348,7 @@ class BrowserActivity : Activity() {
     private fun showCurrentSiteTrackingReport() {
         val tab = current ?: return
         val session = tab.session
+        val pageHost = tab.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }.orEmpty()
         if (session == null || tab.url?.startsWith("http") != true) {
             Toast.makeText(this, "当前没有可查看的网站页面", Toast.LENGTH_SHORT).show()
             return
@@ -5357,27 +5356,133 @@ class BrowserActivity : Activity() {
         Gecko.runtime(this).contentBlockingController.getLog(session).accept({ entries ->
             runOnUiThread {
                 if (isFinishing || isDestroyed || current !== tab || tab.session !== session) return@runOnUiThread
-                val originCounts = entries.orEmpty().mapNotNull { entry ->
-                    val count = entry.blockingData.filter { it.blocked }.sumOf { it.count }
-                    if (count <= 0) null
-                    else (Uri.parse(entry.origin).host ?: entry.origin) to count
+                val domainEvents = LinkedHashMap<String, MutableList<org.mozilla.geckoview.ContentBlockingController.LogEntry.BlockingData>>()
+                entries.orEmpty().forEach { entry ->
+                    val parsedHost = runCatching { Uri.parse(entry.origin).host }.getOrNull()
+                    val host = parsedHost?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT) ?: "浏览器内部来源"
+                    domainEvents.getOrPut(host) { ArrayList() }.addAll(entry.blockingData)
                 }
-                val grouped = originCounts.groupBy { it.first }
-                    .map { (origin, counts) -> origin to counts.sumOf { it.second } }
-                    .sortedByDescending { it.second }
-                val total = grouped.sumOf { it.second }
-                val body = if (total == 0) {
-                    "当前页面没有记录到被拦截的跟踪器或 Cookie 事件。"
-                } else {
-                    "当前页面记录到 $total 次防护拦截 / 处理事件：\n\n" +
-                        grouped.take(12).joinToString("\n") { "${it.first}：${it.second} 次" } +
-                        if (grouped.size > 12) "\n……还有 ${grouped.size - 12} 个来源" else ""
+                fun categoryName(category: Int): String = when (category) {
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_TRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_LEVEL_1_TRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_LEVEL_2_TRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.REPLACED_TRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.ALLOWED_TRACKING_CONTENT -> "跟踪器"
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_FINGERPRINTING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_FINGERPRINTING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.REPLACED_FINGERPRINTING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_SUSPICIOUS_FINGERPRINTING -> "指纹识别"
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_CRYPTOMINING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_CRYPTOMINING_CONTENT -> "加密货币挖矿"
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_SOCIALTRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_SOCIALTRACKING_CONTENT -> "社交跟踪器"
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_EMAILTRACKING_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_EMAILTRACKING_LEVEL_1_CONTENT,
+                    org.mozilla.geckoview.ContentBlockingController.Event.LOADED_EMAILTRACKING_LEVEL_2_CONTENT -> "邮件跟踪器"
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_BLOCKED_ALL,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_BLOCKED_BY_PERMISSION,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_BLOCKED_FOREIGN,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_BLOCKED_SOCIALTRACKER,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_BLOCKED_TRACKER,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_PARTITIONED_FOREIGN,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_PARTITIONED_TRACKER,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_LOADED,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_LOADED_TRACKER,
+                    org.mozilla.geckoview.ContentBlockingController.Event.COOKIES_LOADED_SOCIALTRACKER -> "Cookie"
+                    org.mozilla.geckoview.ContentBlockingController.Event.BLOCKED_UNSAFE_CONTENT -> "危险内容"
+                    org.mozilla.geckoview.ContentBlockingController.Event.PURGED_BOUNCETRACKER -> "清理跳转跟踪器"
+                    else -> "其他防护事件"
                 }
-                AlertDialog.Builder(this)
-                    .setTitle("网站防护报告")
-                    .setMessage(body)
-                    .setPositiveButton("完成", null)
-                    .show()
+                val allEvents = domainEvents.values.flatten()
+                val blockedTotal = allEvents.filter { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                val processedTotal = allEvents.filterNot { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                val externalDomains = domainEvents.keys.count { it != "浏览器内部来源" }
+                val sortedDomains = domainEvents.entries.sortedByDescending { (_, events) ->
+                    events.sumOf { it.count.coerceAtLeast(0) }
+                }
+                fun eventSummary(events: List<org.mozilla.geckoview.ContentBlockingController.LogEntry.BlockingData>): String {
+                    val blocked = events.filter { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                    val processed = events.filterNot { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                    return "拦截 $blocked 次 · 其他处理 $processed 次"
+                }
+                fun showDomainDetails(host: String, events: List<org.mozilla.geckoview.ContentBlockingController.LogEntry.BlockingData>) {
+                    val categories = events.groupBy { categoryName(it.category) }
+                        .mapValues { (_, values) ->
+                            val blocked = values.filter { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                            val processed = values.filterNot { it.blocked }.sumOf { it.count.coerceAtLeast(0) }
+                            blocked to processed
+                        }.entries.sortedByDescending { it.value.first + it.value.second }
+                    val details = if (categories.isEmpty()) "没有可显示的分类事件"
+                    else categories.joinToString("\n") { (name, counts) ->
+                        name + "：拦截 " + counts.first + " 次 · 其他处理 " + counts.second + " 次"
+                    }
+                    AlertDialog.Builder(this).setTitle(host).setMessage(details)
+                        .setPositiveButton("完成", null).show()
+                }
+                val content = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(12), dp(18), dp(16))
+                }
+                content.addView(TextView(this).apply {
+                    text = pageHost; textSize = 12f; setTextColor(MUTED)
+                })
+                val stats = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(14))
+                }
+                fun addStat(value: String, label: String) {
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(10), dp(8), dp(10))
+                        background = rounded(Color.rgb(244, 246, 248), 12)
+                    }
+                    card.addView(TextView(this).apply {
+                        text = value; textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+                    })
+                    card.addView(TextView(this).apply { text = label; textSize = 11f; setTextColor(MUTED) })
+                    stats.addView(card, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    })
+                }
+                addStat(blockedTotal.toString(), "拦截事件")
+                addStat(processedTotal.toString(), "其他处理")
+                addStat(externalDomains.toString(), "来源域名")
+                content.addView(stats)
+                content.addView(TextView(this).apply {
+                    text = "来源明细"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(INK); setPadding(0, 0, 0, dp(6))
+                })
+                if (sortedDomains.isEmpty()) {
+                    content.addView(TextView(this).apply {
+                        text = "当前页面暂无防护事件记录。"; textSize = 13f; setTextColor(MUTED)
+                        setPadding(0, dp(12), 0, dp(12))
+                    })
+                } else sortedDomains.forEach { (host, events) ->
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(9), 0, dp(9)); background = ripple(12)
+                        setOnClickListener { showDomainDetails(host, events) }
+                    }
+                    val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    labels.addView(TextView(this).apply {
+                        text = host; textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+                    })
+                    labels.addView(TextView(this).apply {
+                        text = eventSummary(events); textSize = 11f; setTextColor(MUTED); setPadding(0, dp(2), 0, 0)
+                    })
+                    row.addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.addView(TextView(this).apply {
+                        text = events.sumOf { it.count.coerceAtLeast(0) }.toString()
+                        textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+                    })
+                    content.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    content.addView(View(this).apply { setBackgroundColor(Color.rgb(238, 240, 243)) },
+                        LinearLayout.LayoutParams(MATCH, dp(1)))
+                }
+                content.addView(TextView(this).apply {
+                    text = "数据来自 GeckoView 当前页面记录。点击来源可查看分类；“其他处理”不等同于拦截。"
+                    textSize = 11f; setTextColor(MUTED); setPadding(0, dp(12), 0, 0)
+                })
+                val scroll = ScrollView(this).apply { isFillViewport = true; addView(content) }
+                AlertDialog.Builder(this).setTitle("网站防护报告").setView(scroll)
+                    .setPositiveButton("完成", null).show()
             }
         }, { error ->
             runOnUiThread {
