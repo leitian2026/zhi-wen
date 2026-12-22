@@ -5114,7 +5114,7 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
-            if (!tab.desktop && currentUrl != null && youtubeLiveChatUrl(currentUrl) != null) {
+            if (!tab.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null) {
                 cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
                 cells.add(
                     MenuCell(
