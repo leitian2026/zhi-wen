@@ -3167,12 +3167,7 @@ class BrowserActivity : Activity() {
         if (!geckoView.requestFocus()) pageFrame.requestFocus()
     }
 
-    /** 用户输入完整 HTTP(S) 地址时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
-    private fun maybePreconnect(input: String) {
-        val value = input.trim()
-        if (value.isEmpty() || value.contains(' ')) return
-        val candidate = if (value.contains("://")) value else if (value.contains('.')) "https://$value" else return
-           /** 用户输入有效 HTTP(S) 主机时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
+    /** 用户输入有效 HTTP(S) 主机时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
     private fun maybePreconnect(input: String) {
         val value = input.trim()
         if (value.isEmpty() || value.any { it.isWhitespace() }) return
@@ -3182,8 +3177,8 @@ class BrowserActivity : Activity() {
         val host = uri.host?.lowercase(Locale.ROOT) ?: return
         if ((scheme != "http" && scheme != "https") || host.isBlank()) return
 
-        // 没有路径分隔符时，等域名后缀至少输入 3 个字符，避免在 .co / .ne 等半截后缀上预连接；
-        // 两字符国家 / 新顶级域名则在用户输入路径、查询或锚点时触发。
+        // 无路径时，等域名后缀至少输入 3 个字符，避免在 .co / .ne 等半截后缀上预连接。
+        // 两字符后缀域名则在用户输入路径、查询或锚点时触发。
         val addressPart = value.substringAfter("://", value)
         val hasAddressSuffix = addressPart.contains('/') || addressPart.contains('?') || addressPart.contains('#')
         val suffix = host.substringAfterLast('.', "")
