@@ -41,7 +41,7 @@ class History(context: Context) {
 
     private var loaded = false
 
-    /** 第一次用到历史时才读库（不在启动时和首个网页抢时间）。 */
+    /** 首次读取由创建时启动的低优先级预热线程执行；同步入口会等待该次读取完成。 */
     private fun ensureLoaded() {
         synchronized(this) {
             if (loaded) return
