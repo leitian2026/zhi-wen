@@ -2458,13 +2458,6 @@ class BrowserActivity : Activity() {
             buildFindBar(),
             FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
         )
-        pageFrame.addView(
-            buildSuggestBox(),
-            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
-        )
-        menuAnchor = View(this)
-        pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
-
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(
@@ -2483,11 +2476,28 @@ class BrowserActivity : Activity() {
             override fun onDraw() {
                 root.viewTreeObserver.removeOnDrawListener(this)
                 root.post {
-                    if (!isDestroyed) ensureSecondaryPages()
+                    if (!isDestroyed) {
+                        ensureDeferredChrome()
+                        ensureSecondaryPages()
+                    }
                 }
             }
         })
         return root
+    }
+
+    /** 首屏不需要的联想行和长按菜单锚点在首帧后创建；用户提前操作时由调用点按需创建。 */
+    private var deferredChromeBuilt = false
+
+    private fun ensureDeferredChrome() {
+        if (deferredChromeBuilt || isDestroyed) return
+        deferredChromeBuilt = true
+        pageFrame.addView(
+            buildSuggestBox(),
+            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
+        menuAnchor = View(this)
+        pageFrame.addView(menuAnchor, FrameLayout.LayoutParams(1, 1))
     }
 
     private fun ensureSecondaryPages() {
@@ -3765,6 +3775,7 @@ class BrowserActivity : Activity() {
         screenY: Int,
         el: GeckoSession.ContentDelegate.ContextElement
     ) {
+        ensureDeferredChrome()
         val link = el.linkUri?.takeIf { it.isNotBlank() }
         val image = if (el.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) {
             el.srcUri?.takeIf { it.isNotBlank() }
@@ -5585,7 +5596,7 @@ class BrowserActivity : Activity() {
 
     /** 连续追加字符时只筛上次命中项；删除字符或数据变化时才重新遍历书签和历史。 */
     private fun updateSuggestions() {
-        if (!::suggestBox.isInitialized) return
+        ensureDeferredChrome()
         val tab = current
         val q = urlInput.text.toString().trim()
         if (tab == null || q.isEmpty() || !urlInput.hasFocus()) {
