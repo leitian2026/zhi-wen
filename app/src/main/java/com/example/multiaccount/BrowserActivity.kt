@@ -569,7 +569,6 @@ class BrowserActivity : Activity() {
             releaseBuiltInsForNewPage(tab)
             tab.started = true
             tab.loading = true
-            backgroundTaskScheduler.setForegroundLoading(true)
             tab.progress = PROGRESS_MIN
             if (!pageLoadStartedAt.containsKey(tab.id)) {
                 pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
@@ -620,7 +619,6 @@ class BrowserActivity : Activity() {
             if (success) recordHistory(tab)
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
-            syncBackgroundTaskScheduler()
             if (tab === current) updatePageTime(tab)
             if (tab.started) markPainted(tab)
             if (tab === current) {
@@ -631,6 +629,7 @@ class BrowserActivity : Activity() {
                 trimPending = false
                 trimBackground()
             }
+            syncBackgroundTaskScheduler()
             runDeferredBackgroundWorkIfIdle()
         }
     }
@@ -707,6 +706,7 @@ class BrowserActivity : Activity() {
                 }
                 bookmarks.clear()
                 bookmarks.addAll(data.items)
+                invalidateSuggestionCache()
                 bookmarkFolders.clear()
                 bookmarkFolders.addAll(data.folders)
                 bookmarkUrlCache = null
@@ -724,6 +724,7 @@ class BrowserActivity : Activity() {
         val data = bookmarkStore.load()
         bookmarks.clear()
         bookmarks.addAll(data.items)
+        invalidateSuggestionCache()
         bookmarkFolders.clear()
         bookmarkFolders.addAll(data.folders)
         bookmarkUrlCache = null
@@ -769,7 +770,6 @@ class BrowserActivity : Activity() {
         val session = createSession(tab)
         attach(session)
         if (!hasSessionState) {
-            maybePreconnect(targetUrl, force = true)
             session.loadUri(targetUrl)
         }
     }
@@ -789,7 +789,6 @@ class BrowserActivity : Activity() {
         if (isFreshLaunch && !startupTabsPrepared) pendingExternalUrl = externalUrlOf(launchIntent)
         val first = if (startupTabsPrepared) current else restoreTabs()
         startupTabsPrepared = false
-        clearDeletedData()
         applyLayoutMode()
         val requestedTab = requestedEnvId?.let { id -> tabs.firstOrNull { it.envId == id } }
         when {
@@ -1099,8 +1098,7 @@ class BrowserActivity : Activity() {
             s = createSession(tab)
             attach(s)
             if (!hasSessionState) {
-                // 没有可恢复快照时，沿用原来的按网址重新加载路径。
-                maybePreconnect(targetUrl, force = true)
+                // 切回旧标签时直接恢复网址，不做紧挨 loadUri、没有提前量的预连接。
                 s.loadUri(targetUrl)
             }
         } else if (s != null && !tab.awaitingOpen) {
@@ -1522,6 +1520,7 @@ class BrowserActivity : Activity() {
         bookmarkFolders.clear()
         val data = bookmarkStore.load()
         bookmarks.addAll(data.items)
+        invalidateSuggestionCache()
         bookmarkUrlCache = null
         bookmarkFolders.addAll(data.folders)
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
@@ -3518,7 +3517,7 @@ class BrowserActivity : Activity() {
         val addressPart = value.substringAfter("://", value)
         val hasAddressSuffix = addressPart.contains('/') || addressPart.contains('?') || addressPart.contains('#')
         val suffix = host.substringAfterLast('.', "")
-        val isIpAddress = host.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}"))
+        val isIpAddress = IPV4_ADDRESS.matches(host)
         if (!force && !hasAddressSuffix && host != "localhost" && !isIpAddress && suffix.length < 3) return
 
         val origin = "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}"
@@ -5159,6 +5158,7 @@ class BrowserActivity : Activity() {
         val u = tab.url ?: return
         if (!u.startsWith("http://") && !u.startsWith("https://")) return
         history.record(tab.envId, u, tab.title)
+        invalidateSuggestionCache()
     }
 
     private fun toggleBookmark() {
@@ -5303,7 +5303,22 @@ class BrowserActivity : Activity() {
         return suggestBox
     }
 
-    /** 用户在地址栏输入时：书签在前、当前账号的历史在后，标题或网址包含输入的文字，最多 SUGGEST_MAX 条。 */
+    private data class SuggestionEntry(val title: String, val url: String, val envId: String?)
+
+    private var suggestionCacheQuery = ""
+    private var suggestionCacheEnvId: String? = null
+    private var suggestionCacheVersion = 0
+    private var suggestionCacheBuiltVersion = -1
+    private var suggestionCacheMatches: List<SuggestionEntry> = emptyList()
+
+    private fun invalidateSuggestionCache() {
+        suggestionCacheVersion++
+        suggestionCacheBuiltVersion = -1
+        suggestionCacheQuery = ""
+        suggestionCacheMatches = emptyList()
+    }
+
+    /** 连续追加字符时只筛上次命中项；删除字符或数据变化时才重新遍历书签和历史。 */
     private fun updateSuggestions() {
         if (!::suggestBox.isInitialized) return
         val tab = current
@@ -5312,27 +5327,41 @@ class BrowserActivity : Activity() {
             hideSuggestions()
             return
         }
-        var n = 0
-        fun add(title: String, url: String) {
-            if (n >= SUGGEST_MAX) return
-            for (i in 0 until n) if (suggestRows[i].root.tag == url) return
-            if (!url.contains(q, true) && !title.contains(q, true)) return
-            val row = suggestRows[n]
-            n++
-            row.title.text = title.ifBlank { hostOf(url) }
-            row.url.text = url
-            row.root.tag = url
-            row.root.visibility = View.VISIBLE
-        }
-        for (b in bookmarks) add(b.title, b.url)
-        if (history.isLoaded) {
-            for (e in history.all()) {
-                if (n >= SUGGEST_MAX) break
-                if (e.envId == tab.envId) add(e.title, e.url)
+        val canNarrow = suggestionCacheBuiltVersion == suggestionCacheVersion &&
+            suggestionCacheEnvId == tab.envId &&
+            q.startsWith(suggestionCacheQuery) &&
+            q.length >= suggestionCacheQuery.length
+        val candidates = if (canNarrow) suggestionCacheMatches else buildList {
+            for (b in bookmarks) add(SuggestionEntry(b.title, b.url, null))
+            if (history.isLoaded) {
+                for (e in history.all()) if (e.envId == tab.envId) {
+                    add(SuggestionEntry(e.title, e.url, e.envId))
+                }
             }
         }
-        for (i in n until SUGGEST_MAX) suggestRows[i].root.visibility = View.GONE
-        suggestBox.visibility = if (n > 0) View.VISIBLE else View.GONE
+        val matches = if (canNarrow && q == suggestionCacheQuery) candidates else
+            candidates.filter { it.url.contains(q, true) || it.title.contains(q, true) }
+        suggestionCacheQuery = q
+        suggestionCacheEnvId = tab.envId
+        suggestionCacheBuiltVersion = suggestionCacheVersion
+        suggestionCacheMatches = matches
+
+        val visible = matches.asSequence().distinctBy { it.url }.take(SUGGEST_MAX).toList()
+        for (i in 0 until SUGGEST_MAX) {
+            val row = suggestRows[i]
+            val entry = visible.getOrNull(i)
+            if (entry == null) {
+                if (row.root.visibility != View.GONE) row.root.visibility = View.GONE
+                continue
+            }
+            val title = entry.title.ifBlank { hostOf(entry.url) }
+            if (row.title.text.toString() != title) row.title.text = title
+            if (row.url.text.toString() != entry.url) row.url.text = entry.url
+            if (row.root.tag != entry.url) row.root.tag = entry.url
+            if (row.root.visibility != View.VISIBLE) row.root.visibility = View.VISIBLE
+        }
+        val visibility = if (visible.isNotEmpty()) View.VISIBLE else View.GONE
+        if (suggestBox.visibility != visibility) suggestBox.visibility = visibility
     }
 
     private fun hideSuggestions() {
@@ -5872,6 +5901,7 @@ class BrowserActivity : Activity() {
 
     private fun saveBookmarks() {
         bookmarkUrlCache = null
+        invalidateSuggestionCache()
         bookmarkStore.save(bookmarks, bookmarkFolders)
     }
 
@@ -6338,6 +6368,7 @@ class BrowserActivity : Activity() {
             .setMessage("清空账号“$name”的全部历史记录？")
             .setPositiveButton("清空") { _, _ ->
                 history.clear(envId)
+                invalidateSuggestionCache()
                 listRows.clear()
                 refreshListHeader()
                 listAdapter.notifyDataSetChanged()
@@ -6461,6 +6492,7 @@ class BrowserActivity : Activity() {
         private const val DIAG_EVENT_MAX = 200
         private const val REQ_DIAG_EXPORT = 4712
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
+        private val IPV4_ADDRESS = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2
