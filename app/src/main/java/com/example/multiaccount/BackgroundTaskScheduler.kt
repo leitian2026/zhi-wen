@@ -54,25 +54,23 @@ internal class BackgroundTaskScheduler {
         steps: List<((() -> Unit) -> Unit)>
     ) {
         if (steps.isEmpty()) return
-        fun enqueueStage(index: Int) {
-            enqueue(id, priority) { done ->
-                try {
-                    steps[index] {
-                        if (index + 1 < steps.size) {
-                            yieldToQueue(id, priority) { nextDone -> enqueueStage(index + 1) }
-                        } else {
-                            done()
-                        }
+        fun runStage(index: Int, done: () -> Unit) {
+            try {
+                steps[index] {
+                    if (index + 1 < steps.size) {
+                        yieldToQueue(id, priority) { nextDone -> runStage(index + 1, nextDone) }
+                    } else {
+                        done()
                     }
-                } catch (_: Exception) {
-                    done()
                 }
+            } catch (_: Exception) {
+                done()
             }
         }
-        enqueueStage(0)
+        enqueue(id, priority) { done -> runStage(0, done) }
     }
 
-
+    /** 完成当前阶段并将下一阶段放回队列，网页加载期间不会启动它。 */
     private fun yieldToQueue(id: String, priority: Priority, start: ((() -> Unit) -> Unit)) {
         if (runningId != id) return
         runningId = null
