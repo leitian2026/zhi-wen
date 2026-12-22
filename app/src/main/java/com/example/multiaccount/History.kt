@@ -1,6 +1,9 @@
 package com.example.multiaccount
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -8,17 +11,26 @@ import org.json.JSONObject
  * 历史记录：按账号分开保存（和账号隔离的初衷一致），最新的在最前面，同一账号下相同网址只留一条。
  * 一共最多保留 MAX 条，超出的丢掉最旧的。
  *
- * 列表读进内存后，每次记录只在内存里改一下并标记“有变化”；真正写盘只在 Activity 退到后台时（saveIfDirty）做一次。
+ * 存在 SQLite（history.db）里。列表读进内存后，每次记录只改内存并记下是哪一条；
+ * Activity 退到后台时（saveIfDirty）只把变化的那几条写进数据库。
+ *
+ * SharedPreferences `history` 的 `list`（旧版的存储格式）现在只是“待导入”入口：
+ * 旧版升级和备份恢复都写在这里，下次创建 History 时整份导入数据库，成功后删掉。
  */
 class History(context: Context) {
 
     class Entry(val envId: String, val url: String, var title: String, var time: Long)
 
-    private val prefs =
-        context.applicationContext.getSharedPreferences("history", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val list = ArrayList<Entry>()
-    private var dirty = false
     private val index = HashMap<String, Entry>()
+    /** 上次写盘后新增 / 改过的记录。 */
+    private val changed = LinkedHashMap<String, Entry>()
+    /** 上次写盘后删掉的记录。 */
+    private val removed = HashMap<String, Entry>()
+    /** 导入数据库失败时为 true：这次继续按旧方式整份写 SharedPreferences，下次启动再导入。 */
+    private var legacyMode = false
 
     private fun keyOf(envId: String, url: String) = envId + "\u0000" + url
 
@@ -28,19 +40,50 @@ class History(context: Context) {
     }
 
     init {
-        val text = prefs.getString(KEY, null)
-        if (text != null) {
-            try {
-                val arr = JSONArray(text)
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    list.add(Entry(o.getString("env"), o.getString("url"), o.optString("title", ""), o.optLong("time", 0L)))
-                }
-            } catch (e: Exception) {
-                list.clear()
-            }
+        val pending = prefs.getString(KEY, null)
+        val imported = pending?.let { parse(it) }
+        if (imported != null) {
+            list.addAll(imported)
+            reindex()
+            legacyMode = !importAll(imported)
+        } else {
+            list.addAll(readDatabase(app))
+            reindex()
         }
-        reindex()
+    }
+
+    /** 旧格式 JSON → 记录（去掉重复、最多 MAX 条）；内容损坏返回 null。 */
+    private fun parse(text: String): List<Entry>? = try {
+        val arr = JSONArray(text)
+        val seen = HashSet<String>()
+        val result = ArrayList<Entry>()
+        for (i in 0 until arr.length()) {
+            if (result.size >= MAX) break
+            val o = arr.getJSONObject(i)
+            val e = Entry(o.getString("env"), o.getString("url"), o.optString("title", ""), o.optLong("time", 0L))
+            if (seen.add(keyOf(e.envId, e.url))) result.add(e)
+        }
+        result
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 用这份记录整份替换数据库内容（只在升级 / 恢复备份后做一次）。 */
+    private fun importAll(entries: List<Entry>): Boolean = try {
+        val db = database(app).writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(TABLE, null, null)
+            // 倒着写：同一时间的记录，排在前面的 rowid 更大，读出来顺序不变
+            for (i in entries.indices.reversed()) write(db, entries[i])
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        prefs.edit().remove(KEY).commit()
+        true
+    } catch (e: Exception) {
+        false
     }
 
     /** 全部记录（最新在前），只读。 */
@@ -50,77 +93,170 @@ class History(context: Context) {
     fun record(envId: String, url: String, title: String?) {
         val t = title?.takeIf { it.isNotBlank() }
         val key = keyOf(envId, url)
-        val old = index[key]
-        if (old != null) {
-            if (t != null) old.title = t
-            old.time = System.currentTimeMillis()
-            if (list.firstOrNull() !== old) {
-                list.remove(old)
-                list.add(0, old)
+        var entry = index[key]
+        if (entry != null) {
+            if (t != null) entry.title = t
+            entry.time = System.currentTimeMillis()
+            if (list.firstOrNull() !== entry) {
+                list.remove(entry)
+                list.add(0, entry)
             }
         } else {
-            val entry = Entry(envId, url, t ?: "", System.currentTimeMillis())
+            entry = Entry(envId, url, t ?: "", System.currentTimeMillis())
             list.add(0, entry)
             index[key] = entry
-            while (list.size > MAX) forget(list.removeAt(list.size - 1))
         }
-        dirty = true
+        markChanged(entry)
+        while (list.size > MAX) forget(list.removeAt(list.size - 1))
     }
 
     fun remove(entry: Entry) {
-        if (list.remove(entry)) {
-            forget(entry)
-            dirty = true
-        }
+        if (list.remove(entry)) forget(entry)
+    }
+
+    private fun markChanged(entry: Entry) {
+        val key = keyOf(entry.envId, entry.url)
+        removed.remove(key)
+        changed[key] = entry
     }
 
     private fun forget(entry: Entry) {
         val key = keyOf(entry.envId, entry.url)
         if (index[key] === entry) index.remove(key)
+        changed.remove(key)
+        removed[key] = entry
+    }
+
+    private fun removeWhere(match: (Entry) -> Boolean) {
+        val iterator = list.iterator()
+        while (iterator.hasNext()) {
+            val e = iterator.next()
+            if (match(e)) {
+                iterator.remove()
+                forget(e)
+            }
+        }
     }
 
     /** 清空一个账号的历史。 */
-    fun clear(envId: String) {
-        if (list.removeAll { it.envId == envId }) {
-            reindex()
-            dirty = true
-        }
-    }
+    fun clear(envId: String) = removeWhere { it.envId == envId }
 
     /** 账号被删除时，连带删掉它的历史。 */
-    fun removeEnvs(ids: Collection<String>) {
-        if (list.removeAll { it.envId in ids }) {
-            reindex()
-            dirty = true
-        }
-    }
+    fun removeEnvs(ids: Collection<String>) = removeWhere { it.envId in ids }
 
-    /** 同步合并后整份换掉（调用方保证已按时间从新到旧排好、不超过 MAX）；立刻写盘一次。 */
+    /** 同步合并后换成这份列表（调用方保证已按时间从新到旧排好、不超过 MAX）；只写有差别的记录。 */
     fun replaceAll(entries: List<Entry>) {
+        val old = HashMap(index)
         list.clear()
         list.addAll(entries)
         reindex()
-        dirty = true
+        for ((key, e) in index) {
+            val before = old.remove(key)
+            if (before == null || before.title != e.title || before.time != e.time) markChanged(e)
+        }
+        for (e in old.values) forget(e)
         saveIfDirty()
     }
 
     fun saveIfDirty() {
-        if (!dirty) return
-        dirty = false
-        val arr = JSONArray()
-        for (e in list) {
-            val o = JSONObject()
-            o.put("env", e.envId)
-            o.put("url", e.url)
-            o.put("title", e.title)
-            o.put("time", e.time)
-            arr.put(o)
+        if (changed.isEmpty() && removed.isEmpty()) return
+        if (legacyMode) {
+            prefs.edit().putString(KEY, toJson(list)).apply()
+            changed.clear()
+            removed.clear()
+            return
         }
-        prefs.edit().putString(KEY, arr.toString()).apply()
+        try {
+            val db = database(app).writableDatabase
+            db.beginTransaction()
+            try {
+                for (e in removed.values) db.delete(TABLE, "env=? AND url=?", arrayOf(e.envId, e.url))
+                for (e in changed.values) write(db, e)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            changed.clear()
+            removed.clear()
+        } catch (e: Exception) {
+            // 写失败：改动保留在内存里，下次退到后台时再一起写
+        }
+    }
+
+    private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE $TABLE(env TEXT NOT NULL,url TEXT NOT NULL,title TEXT NOT NULL," +
+                    "time INTEGER NOT NULL,PRIMARY KEY(env,url))"
+            )
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
     }
 
     companion object {
+        private const val PREFS = "history"
         private const val KEY = "list"
+        private const val DB = "history.db"
+        private const val TABLE = "history"
         const val MAX = 500
+
+        @Volatile
+        private var helper: Helper? = null
+
+        private fun database(context: Context): SQLiteOpenHelper = helper ?: synchronized(this) {
+            helper ?: Helper(context.applicationContext).also { helper = it }
+        }
+
+        private fun write(db: SQLiteDatabase, e: Entry) {
+            val values = ContentValues(4)
+            values.put("env", e.envId)
+            values.put("url", e.url)
+            values.put("title", e.title)
+            values.put("time", e.time)
+            db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
+        private fun readDatabase(context: Context): List<Entry> {
+            val result = ArrayList<Entry>()
+            try {
+                database(context).readableDatabase.query(
+                    TABLE, arrayOf("env", "url", "title", "time"), null, null, null, null,
+                    "time DESC, rowid DESC", MAX.toString()
+                ).use {
+                    while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)))
+                }
+            } catch (e: Exception) {
+                result.clear()
+            }
+            return result
+        }
+
+        private fun toJson(entries: List<Entry>): String {
+            val arr = JSONArray()
+            for (e in entries) {
+                val o = JSONObject()
+                o.put("env", e.envId)
+                o.put("url", e.url)
+                o.put("title", e.title)
+                o.put("time", e.time)
+                arr.put(o)
+            }
+            return arr.toString()
+        }
+
+        /** 备份用：当前全部历史（旧格式 JSON）。还有没导入的内容时以它为准。读数据库失败会抛异常，备份随之中止。 */
+        fun exportJson(context: Context): String {
+            val app = context.applicationContext
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)?.let { return it }
+            val result = ArrayList<Entry>()
+            database(app).readableDatabase.query(
+                TABLE, arrayOf("env", "url", "title", "time"), null, null, null, null,
+                "time DESC, rowid DESC"
+            ).use {
+                while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)))
+            }
+            return toJson(result)
+        }
     }
 }

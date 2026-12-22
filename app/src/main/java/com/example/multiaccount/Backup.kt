@@ -69,6 +69,12 @@ object LocalBackup {
             .put("created_at", System.currentTimeMillis())
         val prefs = JSONObject()
         for (name in preferenceFiles) {
+            // 历史记录现在存在数据库里；备份格式不变，仍按原来的 history/list 字符串写
+            if (name == "history") {
+                prefs.put(name, JSONObject().put("list",
+                    JSONObject().put("type", "string").put("value", History.exportJson(context))))
+                continue
+            }
             val source = context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).all
             val values = JSONObject()
             for ((key, value) in source) {
@@ -150,6 +156,8 @@ object LocalBackup {
                 map.remove("pending_clear")
                 map.remove("pending_wipe")
             }
+            // 备份里没有历史记录 = 恢复后历史为空（下次打开历史时按这份覆盖数据库）
+            if (name == "history" && "list" !in map) map["list"] = "[]"
             replacements[name] = map
         }
 
@@ -198,6 +206,8 @@ object LocalBackup {
                     else -> error("当前设置包含无法备份的类型：$name/$key")
                 }
             }
+            // 回滚用：当前历史在数据库里，记成同样的 history/list
+            if (name == "history") copy["list"] = History.exportJson(context)
             oldPreferences[name] = copy
         }
         val oldLogins = PasswordVault.listAll(context)

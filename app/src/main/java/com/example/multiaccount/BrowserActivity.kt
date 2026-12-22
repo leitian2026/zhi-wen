@@ -107,6 +107,14 @@ class BrowserActivity : Activity() {
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
     private lateinit var pageTimeText: TextView
     private var pageTimeShown: String? = null
+    /** 地址框里给耗时文字固定预留的宽度（像素）。 */
+    private var pageTimeWidth = 0
+    /** 界面上已经显示的标签数、账号名（含颜色）：没变就不重设。 */
+    private var shownTabCount = -1
+    private var shownChipKey: String? = null
+    /** 翻译栏语言文字对应的“源语言|目标语言”，以及目标语言设置的内存副本。 */
+    private var translateLangKey: String? = null
+    private var translateTargetCode: String? = null
     private lateinit var refreshButton: ImageView
     /** 诊断模式开启时常驻显示在地址栏工具栏，手机和平板都可见。 */
     private lateinit var diagnosticStatus: FrameLayout
@@ -282,7 +290,7 @@ class BrowserActivity : Activity() {
     private var needExtensionRefresh = false
     // 被用户“收进主菜单”的扩展 id；只在 loadInstalledExtensions 时从本地设置读一次
     private var extensionHidden: Set<String> = emptySet()
-    // 收进主菜单的扩展动作，renderExtensionActions 里顺带重建，菜单打开时直接用
+    // 收进主菜单的扩展动作：打开菜单时由 collectExtensionMenuActions 收集
     private val extensionMenuActions = ArrayList<Pair<WebExtension, WebExtension.Action>>()
 
     private class StripTab(val root: View, val label: TextView, val close: ImageView)
@@ -318,23 +326,23 @@ class BrowserActivity : Activity() {
             val state = if (session == null) extensionDefaults.getOrPut(extension.id) { ExtensionActions() }
             else extensionSessionActions.getOrPut(session) { HashMap() }.getOrPut(extension.id) { ExtensionActions() }
             state.browser = action
-            if (session == null || session === current?.session) renderExtensionActions()
+            if (session == null || session === current?.session) refreshExtensionAction(extension)
         }
 
         override fun onPageAction(extension: WebExtension, session: GeckoSession?, action: WebExtension.Action) {
             val state = if (session == null) extensionDefaults.getOrPut(extension.id) { ExtensionActions() }
             else extensionSessionActions.getOrPut(session) { HashMap() }.getOrPut(extension.id) { ExtensionActions() }
             state.page = action
-            if (session == null || session === current?.session) renderExtensionActions()
+            if (session == null || session === current?.session) refreshExtensionAction(extension)
         }
 
         override fun onTogglePopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
-            diagEvent("收到弹窗请求(toggle) ${extension.id}")
+            if (diagOn) diagEvent("收到弹窗请求(toggle) ${extension.id}")
             return toggleExtensionPopup(extension, false)
         }
 
         override fun onOpenPopup(extension: WebExtension, action: WebExtension.Action): GeckoResult<GeckoSession>? {
-            diagEvent("收到弹窗请求(open) ${extension.id}")
+            if (diagOn) diagEvent("收到弹窗请求(open) ${extension.id}")
             return toggleExtensionPopup(extension, true)
         }
     }
@@ -392,8 +400,9 @@ class BrowserActivity : Activity() {
             }
             val oldTitle = tab.title
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
-            if (old == null || next == null || (old != next && hostOf(old) != hostOf(next))) tab.title = null
+            val oldHost = if (old != next) tab.host else null
             tab.url = next
+            if (old == null || next == null || (old != next && oldHost != tab.host)) tab.title = null
             // 标签文字只由标题和网址决定，两者都没变就不重算
             if (old != next || oldTitle != tab.title) updateStripLabel(tab)
             if (tab === current) updateLocation(tab, old != next)
@@ -886,7 +895,7 @@ class BrowserActivity : Activity() {
             activateSessionExtensionActions(s)
             extensionController.setTabActive(s, true)
         }
-        diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
+        if (diagOn) diagEvent("selectTab：会话${if (s != null) "有" else "无"}，awaitingOpen=${tab.awaitingOpen}")
         renderExtensionActions()
         if (prev != null && prev !== tab) styleStripTab(prev)
         styleStripTab(tab)
@@ -1233,6 +1242,7 @@ class BrowserActivity : Activity() {
         bookmarkSort = BrowserPrefs.bookmarkSort(this)
         historySort = BrowserPrefs.historySort(this)
         history = History(this)
+        translateTargetCode = null
 
         val first = restoreTabs()
         if (first != null) selectTab(first) else newTab()
@@ -1622,8 +1632,6 @@ class BrowserActivity : Activity() {
         updatePageTime(tab)
         if (env != null) {
             bindChip(env)
-            startTitle.text = env.name
-            startTitle.setTextColor(env.color)
         }
         chip.visibility = View.VISIBLE
         urlInput.isEnabled = true
@@ -1661,25 +1669,29 @@ class BrowserActivity : Activity() {
         applyPageTime(value)
     }
 
-    /** 输入网址时不显示耗时；显示时把网址输入框右侧留白加宽，网址太长就在耗时左边被截断。文字没变不动。 */
+    /** 输入网址时不显示耗时。宽度固定预留，这里只改文字和可见性，不让地址框重新排版；文字没变不动。 */
     private fun applyPageTime(value: String?) {
         val v = if (urlInput.hasFocus()) null else value
         if (v == pageTimeShown) return
         pageTimeShown = v
         if (v == null) {
-            pageTimeText.visibility = View.GONE
-            urlInput.setPadding(dp(16), 0, dp(44), 0)
+            pageTimeText.visibility = View.INVISIBLE
         } else {
             pageTimeText.text = v
             pageTimeText.visibility = View.VISIBLE
-            val w = (pageTimeText.paint.measureText(v) + 0.5f).toInt()
-            urlInput.setPadding(dp(16), 0, dp(44) + w + dp(6), 0)
         }
     }
 
-    /** 3.325秒：秒 + 三位小数，手机平板一样。 */
+    /** 地址框右侧留白：平时给星星和耗时留位置；输入网址时耗时不显示，只给星星留。只在焦点变化时改。 */
+    private fun updateUrlPadding(focused: Boolean) {
+        val right = if (focused) dp(44) else dp(44) + pageTimeWidth + dp(6)
+        if (urlInput.paddingRight != right) urlInput.setPadding(dp(16), 0, right, 0)
+    }
+
+    /** 3.325秒：秒 + 三位小数，手机平板一样；100 秒以上只显示整秒，保证放得进固定宽度。 */
     private fun formatPageDuration(durationMs: Long): String {
         val ms = durationMs.coerceAtLeast(0L)
+        if (ms >= 100_000L) return "${ms / 1000}秒"
         return "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}秒"
     }
 
@@ -1836,6 +1848,8 @@ class BrowserActivity : Activity() {
 
     private fun updateTabCount() {
         val n = tabs.size
+        if (n == shownTabCount) return
+        shownTabCount = n
         val text = if (n > 99) "99+" else n.toString()
         val size = if (n > 99) 8f else if (n > 9) 10f else 11f
         for (t in tabCountTexts) {
@@ -1851,7 +1865,13 @@ class BrowserActivity : Activity() {
         return if (name.length > 4) name.take(4) + "…" else name
     }
 
+    /** 左上角账号名和起始页大标题；账号名和颜色都没变就什么都不做。 */
     private fun bindChip(env: Env) {
+        val key = env.name + "\u0000" + env.color
+        if (key == shownChipKey) return
+        shownChipKey = key
+        startTitle.text = env.name
+        startTitle.setTextColor(env.color)
         chip.text = chipName(env.name)
         chip.contentDescription = "${env.name}，新建标签"
         chip.setTextColor(env.color)
@@ -2063,7 +2083,7 @@ class BrowserActivity : Activity() {
             textSize = 14f
             setSingleLine(true)
             setSelectAllOnFocus(true)
-            setPadding(dp(16), 0, dp(44), 0) // 右边留给星星
+            setPadding(dp(16), 0, dp(44), 0) // 右边留给星星；耗时的预留宽度在下面补上
             background = rounded(FIELD, 20)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -2077,6 +2097,7 @@ class BrowserActivity : Activity() {
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
                 if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
                 if (!hasFocus) hideSuggestions()
+                updateUrlPadding(hasFocus)
                 updatePageTime(current)
             }
             // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
@@ -2109,13 +2130,16 @@ class BrowserActivity : Activity() {
         pageTimeText = TextView(this).apply {
             textSize = 11f
             setTextColor(Color.BLACK)
-            setSingleLine(true)
+            maxLines = 1
+            gravity = Gravity.END
             includeFontPadding = false
-            visibility = View.GONE
+            visibility = View.INVISIBLE
         }
+        pageTimeWidth = (pageTimeText.paint.measureText("88.888秒") + 0.5f).toInt() + 1
+        updateUrlPadding(false)
         val urlBox = FrameLayout(this)
         urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
-        urlBox.addView(pageTimeText, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        urlBox.addView(pageTimeText, FrameLayout.LayoutParams(pageTimeWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
             marginEnd = dp(44)
         })
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
@@ -2583,7 +2607,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun tabLabel(tab: Tab): String =
-        tab.title ?: tab.url?.let { hostOf(it) } ?: "新标签页"
+        tab.title ?: tab.host ?: "新标签页"
 
     /** 在标签条末尾加一个标签（只加这一个）。 */
     private fun addStripTab(tab: Tab) {
@@ -2998,8 +3022,9 @@ class BrowserActivity : Activity() {
             tab.started = false
         }
         // 先更新界面：地址栏立刻显示目标网址，起始页 / 进度条状态先变
-        if (old == null || hostOf(old) != hostOf(uri)) tab.title = null
+        val oldHost = tab.host
         tab.url = uri
+        if (old == null || oldHost != tab.host) tab.title = null
         // 从起始页（下面还有活着的会话）打开新网址：接在原来的历史后面
         tab.homeFrom = null
         tab.homeTitle = null
@@ -3588,9 +3613,14 @@ class BrowserActivity : Activity() {
             return
         }
         if (translateBar.visibility != View.VISIBLE) translateBar.visibility = View.VISIBLE
-        val source = translateSourceLang[tab.id]?.let { languageName(it) } ?: "自动检测"
-        val langText = source + "  →  " + translateTargetLabel(BrowserPrefs.translateTarget(this)) + "  ▾"
-        if (translateLangText.text.toString() != langText) translateLangText.text = langText
+        val sourceTag = translateSourceLang[tab.id] ?: ""
+        val target = translateTargetCode
+            ?: BrowserPrefs.translateTarget(this).also { translateTargetCode = it }
+        val langKey = "$sourceTag|$target"
+        if (langKey != translateLangKey) {
+            translateLangKey = langKey
+            translateLangText.text = languageName(sourceTag) + "  →  " + translateTargetLabel(target) + "  ▾"
+        }
         val state = translateState[tab.id]
         val label = when (state) {
             1 -> "翻译中…"
@@ -3696,6 +3726,7 @@ class BrowserActivity : Activity() {
                 val code = TRANSLATE_LANGS[which].first
                 if (code != BrowserPrefs.translateTarget(this)) {
                     BrowserPrefs.setTranslateTarget(this, code)
+                    translateTargetCode = code
                     // 已经翻译过（或正在翻译）：按新语言重新翻译一次，只由这次点选触发
                     if (translateState[tab.id] != null && tab === current) startTranslation(tab) else updateTranslateBar()
                 }
@@ -3821,58 +3852,114 @@ class BrowserActivity : Activity() {
         extensionSessionActions.remove(session)
     }
 
+    private fun sortedExtensions(): List<WebExtension> = sortedExtensionsCache
+        ?: installedExtensions.values.sortedBy { it.metaData.name ?: it.id }.also { sortedExtensionsCache = it }
+
+    /** 当前标签下某个扩展的浏览器动作（browser = true）或页面动作；没有或未启用返回 null。 */
+    private fun currentExtensionAction(extension: WebExtension, browser: Boolean): WebExtension.Action? {
+        val override = current?.session?.let { extensionSessionActions[it]?.get(extension.id) }
+        val defaults = extensionDefaults[extension.id]
+        val action = if (browser) resolveExtensionAction(override?.browser, defaults?.browser)
+        else resolveExtensionAction(override?.page, defaults?.page)
+        return action?.takeIf { it.enabled == true }
+    }
+
+    /** 收进主菜单的扩展动作：只在打开菜单 / 导出诊断时收集。 */
+    private fun collectExtensionMenuActions() {
+        extensionMenuActions.clear()
+        for (extension in sortedExtensions()) {
+            if (extension.id !in extensionHidden) continue
+            currentExtensionAction(extension, true)?.let { extensionMenuActions.add(extension to it) }
+            currentExtensionAction(extension, false)?.let { extensionMenuActions.add(extension to it) }
+        }
+    }
+
+    /** 切换标签 / 扩展列表变化时：把工具栏按钮整组对到当前标签。 */
     private fun renderExtensionActions() {
         if (!::extensionActionRow.isInitialized) return
-        val session = current?.session
-        val desired = LinkedHashMap<String, Triple<WebExtension, WebExtension.Action, Boolean>>()
-        extensionMenuActions.clear()
-        val sortedExtensions = sortedExtensionsCache
-            ?: installedExtensions.values.sortedBy { it.metaData.name ?: it.id }.also { sortedExtensionsCache = it }
-        for (extension in sortedExtensions) {
-            val defaults = extensionDefaults[extension.id] ?: ExtensionActions()
-            val override = session?.let { extensionSessionActions[it]?.get(extension.id) }
-            val browserAction = resolveExtensionAction(override?.browser, defaults.browser)
-            val pageAction = resolveExtensionAction(override?.page, defaults.page)
-            val inMenu = extension.id in extensionHidden
-            if (browserAction?.enabled == true) {
-                if (inMenu) extensionMenuActions.add(extension to browserAction)
-                else desired["${extension.id}:browser"] = Triple(extension, browserAction, true)
-            }
-            if (pageAction?.enabled == true) {
-                if (inMenu) extensionMenuActions.add(extension to pageAction)
-                else desired["${extension.id}:page"] = Triple(extension, pageAction, false)
-            }
+        val extensions = sortedExtensions()
+        // 只移除已经不存在（卸载 / 停用 / 收进菜单）的扩展按钮；其余原位复用
+        val wantedKeys = HashSet<String>()
+        for (extension in extensions) {
+            if (extension.id in extensionHidden) continue
+            wantedKeys.add("${extension.id}:browser")
+            wantedKeys.add("${extension.id}:page")
         }
-
-        // 只移除已消失的 Action；仍存在的按钮和图标视图原位复用，加载进度回调不会造成闪烁。
-        val obsolete = extensionActionViews.keys.filter { it !in desired.keys }
-        for (key in obsolete) {
+        for (key in extensionActionViews.keys.filter { it !in wantedKeys }) {
             extensionActionViews.remove(key)?.let { extensionActionRow.removeView(it) }
         }
         extensionActionAnchors.clear()
+        for (extension in extensions) applyExtensionButtons(extension)
+        // 扩展更新后名称可能变了：只挪动顺序不对的按钮
         var index = 0
-        for ((key, item) in desired) {
-            val button = extensionActionViews.getOrPut(key) {
-                FrameLayout(this).also {
-                    it.tag = key
-                    it.clipChildren = false
-                    it.clipToPadding = false
-                    it.background = ripple(20)
-                    extensionActionRow.addView(it, LinearLayout.LayoutParams(dp(36), dp(40)))
+        for (extension in extensions) {
+            for (key in arrayOf("${extension.id}:browser", "${extension.id}:page")) {
+                val button = extensionActionViews[key] ?: continue
+                if (extensionActionRow.indexOfChild(button) != index) {
+                    extensionActionRow.removeView(button)
+                    extensionActionRow.addView(button, index)
                 }
+                index++
             }
-            val (extension, action, browserAction) = item
-            updateExtensionActionButton(button, extension, action)
-            val currentIndex = extensionActionRow.indexOfChild(button)
-            if (currentIndex != index) {
-                extensionActionRow.removeView(button)
-                extensionActionRow.addView(button, index)
-            }
-            if (browserAction) extensionActionAnchors[extension.id] = button
-            index++
         }
-        val wantedVisibility = if (desired.isEmpty()) View.GONE else View.VISIBLE
-        if (extensionActionBar.visibility != wantedVisibility) extensionActionBar.visibility = wantedVisibility
+        updateExtensionBarVisibility()
+    }
+
+    /** 某一个扩展的状态变了：只更新它自己的按钮。 */
+    private fun refreshExtensionAction(changed: WebExtension) {
+        if (!::extensionActionRow.isInitialized) return
+        val extension = installedExtensions[changed.id] ?: return
+        applyExtensionButtons(extension)
+        updateExtensionBarVisibility()
+    }
+
+    private fun applyExtensionButtons(extension: WebExtension) {
+        if (extension.id in extensionHidden) return
+        applyExtensionButton(extension, true)
+        applyExtensionButton(extension, false)
+    }
+
+    private fun applyExtensionButton(extension: WebExtension, browser: Boolean) {
+        val key = extension.id + if (browser) ":browser" else ":page"
+        val action = currentExtensionAction(extension, browser)
+        var button = extensionActionViews[key]
+        if (action == null) {
+            if (button != null) {
+                extensionActionViews.remove(key)
+                extensionActionRow.removeView(button)
+            }
+            if (browser) extensionActionAnchors.remove(extension.id)
+            return
+        }
+        if (button == null) {
+            button = FrameLayout(this).also {
+                it.tag = key
+                it.clipChildren = false
+                it.clipToPadding = false
+                it.background = ripple(20)
+            }
+            extensionActionRow.addView(button, extensionButtonIndex(key), LinearLayout.LayoutParams(dp(36), dp(40)))
+            extensionActionViews[key] = button
+        }
+        updateExtensionActionButton(button, extension, action)
+        if (browser) extensionActionAnchors[extension.id] = button
+    }
+
+    /** 新按钮应该插在第几个：数一数排在它前面的现有按钮。 */
+    private fun extensionButtonIndex(key: String): Int {
+        var index = 0
+        for (extension in sortedExtensions()) {
+            for (candidate in arrayOf("${extension.id}:browser", "${extension.id}:page")) {
+                if (candidate == key) return index
+                if (candidate in extensionActionViews) index++
+            }
+        }
+        return index
+    }
+
+    private fun updateExtensionBarVisibility() {
+        val wanted = if (extensionActionViews.isEmpty()) View.GONE else View.VISIBLE
+        if (extensionActionBar.visibility != wanted) extensionActionBar.visibility = wanted
     }
 
     private fun resolveExtensionAction(override: WebExtension.Action?, defaultAction: WebExtension.Action?): WebExtension.Action? = when {
@@ -3901,11 +3988,11 @@ class BrowserActivity : Activity() {
     private fun clickExtensionAction(anchor: View, extension: WebExtension, action: WebExtension.Action) {
         val tab = current
         if (tab == null || tab.session == null || tab.awaitingOpen) {
-            diagEvent("点击扩展图标 ${extension.id}：当前是起始页或会话未就绪，未触发")
+            if (diagOn) diagEvent("点击扩展图标 ${extension.id}：当前是起始页或会话未就绪，未触发")
             Toast.makeText(this, "请先打开一个网页，再使用扩展", Toast.LENGTH_SHORT).show()
             return
         }
-        diagEvent("点击扩展图标 ${extension.id}")
+        if (diagOn) diagEvent("点击扩展图标 ${extension.id}")
         extensionPopupAnchor = anchor
         action.click()
     }
@@ -4049,7 +4136,7 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "无法打开扩展弹出窗口", Toast.LENGTH_SHORT).show()
             return null
         }
-        diagEvent("弹窗已显示 ${extension.id}")
+        if (diagOn) diagEvent("弹窗已显示 ${extension.id}")
         // 从按钮位置向下缩放展开：一次性属性动画，播完就停
         val decor = view.rootView
         decor.pivotX = (loc[0] + anchor.width / 2f - left).coerceIn(0f, width.toFloat())
@@ -4069,6 +4156,7 @@ class BrowserActivity : Activity() {
      * 每次点开时按当前标签状态重新生成，选中后先收起再执行。没有定时器，只由点击触发。
      */
     private fun showBrowserMenu(anchor: View) {
+        collectExtensionMenuActions()
         val tab = current
         val topCells = listOf(
             MenuCell(MENU_BOOKMARKS, "书签", Icon.Kind.STAR_FILLED, BLUE),
@@ -4349,6 +4437,7 @@ class BrowserActivity : Activity() {
             .append(youtubeChatPorts.size).append(" 个，挂起命令 ").append(youtubeChatPending.size)
             .append(" 个，扩展").append(if (youtubeChatExtension?.metaData?.enabled == true) "启用中" else "未启用")
         sb.append("\n工具栏扩展按钮：").append(extensionActionViews.keys.joinToString(", ").ifEmpty { "无" })
+        collectExtensionMenuActions()
         sb.append("\n收进主菜单的扩展动作数：").append(extensionMenuActions.size)
         sb.append("\n扩展弹窗：").append(if (extensionPopup?.isShowing == true) "显示中" else "未显示")
         sb.append("，残留会话 ").append(if (extensionPopupSession != null) "有" else "无")

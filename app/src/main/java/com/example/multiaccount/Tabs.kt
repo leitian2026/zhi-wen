@@ -2,6 +2,7 @@ package com.example.multiaccount
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
@@ -11,7 +12,28 @@ import java.util.UUID
  * 一个标签。`session` 为空表示这个标签现在没有在内存里运行：
  * 要么是还没有打开过网页的新标签，要么是后台太多被回收了（网址还在，点到时重新加载）。
  */
-class Tab(val id: String, val envId: String, var url: String?) {
+class Tab(val id: String, val envId: String, url: String?) {
+    /** 要写盘的字段（url / title / desktop / pinned）值变了就置 true；TabStore 保存或读出后清掉。 */
+    var changed = false
+    var url: String? = url
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
+    private var hostSource: String? = null
+    private var hostValue: String? = null
+    /** 当前网址的域名（解析不出时是整条网址）。网址没变就直接用上次解析的结果。 */
+    val host: String?
+        get() {
+            val u = url ?: return null
+            if (u != hostSource) {
+                hostSource = u
+                hostValue = Uri.parse(u).host ?: u
+            }
+            return hostValue
+        }
     var session: GeckoSession? = null
     var canGoBack = false
     var canGoForward = false
@@ -29,6 +51,12 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var progress = 0
     /** 网页标题（GeckoView 回调给的），没有时界面显示域名。 */
     var title: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
     /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。不保存。 */
@@ -39,8 +67,20 @@ class Tab(val id: String, val envId: String, var url: String?) {
     var thumb: Bitmap? = null
     /** 这个标签用桌面版网站（桌面 UA + 桌面视口）。会话重建时照此创建；随标签列表保存。 */
     var desktop = false
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /** 锁定标签：禁止通过标签条、切换页或网页 window.close() 关闭；随标签状态保存。 */
     var pinned = false
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /** 这个标签里画出过网页内容（onFirstContentfulPaint 来过）。网页新开的标签只触发了下载、从没画过内容时，是“空白页”。不保存。 */
     var hadContent = false
     /**
@@ -62,6 +102,9 @@ class TabStore(context: Context) {
 
     private val prefs =
         context.applicationContext.getSharedPreferences("tabs", Context.MODE_PRIVATE)
+    /** 上次读出 / 写入时的标签顺序和当前标签；null = 还没有。 */
+    private var savedIds: List<String>? = null
+    private var savedCurrent = ""
 
     /** 从没保存过（第一次升级到多标签版本）返回 null。 */
     fun load(): Saved? {
@@ -77,15 +120,28 @@ class TabStore(context: Context) {
                 tab.title = o.optString("title", "").ifEmpty { null }
                 tab.desktop = o.optBoolean("desktop", false)
                 tab.pinned = o.optBoolean("pinned", false)
+                tab.changed = false
                 list.add(tab)
             }
-            Saved(list, root.optString("current", "").ifEmpty { null })
+            val currentId = root.optString("current", "")
+            savedIds = list.map { it.id }
+            savedCurrent = currentId
+            Saved(list, currentId.ifEmpty { null })
         } catch (e: Exception) {
             null
         }
     }
 
     fun save(tabs: List<Tab>, current: Tab?) {
+        val currentId = current?.id ?: ""
+        // 标签没增删、没换当前标签、要保存的字段也没变：不生成 JSON
+        val ids = savedIds
+        if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
+            tabs.indices.all { !tabs[it].changed && tabs[it].id == ids[it] }
+        ) return
+        savedIds = tabs.map { it.id }
+        savedCurrent = currentId
+        for (t in tabs) t.changed = false
         val arr = JSONArray()
         for (t in tabs) {
             val o = JSONObject()
@@ -99,7 +155,7 @@ class TabStore(context: Context) {
         }
         val root = JSONObject()
         root.put("tabs", arr)
-        root.put("current", current?.id ?: "")
+        root.put("current", currentId)
         val json = root.toString()
         // 和已存的完全一样就不写盘（读的是 SharedPreferences 内存里的值；备份恢复改了文件也不会读到旧值）
         if (prefs.getString(KEY, null) == json) return
