@@ -686,18 +686,20 @@ class BrowserActivity : Activity() {
     /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
     private fun requestIdleDataPreloads() {
         // 历史仍在低优先级空闲任务中读取；地址栏联想在它完成前只显示书签。
-        backgroundTaskScheduler.enqueue(
+        backgroundTaskScheduler.enqueueCancellable(
             "history-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
-        ) { done ->
+        ) { control, done ->
             Thread {
                 android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 try {
                     history.preload()
                 } catch (_: Exception) { }
                 runOnUiThread {
-                    invalidateSuggestionCache()
-                    if (!isDestroyed && ::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
+                    if (!control.isCancelled() && !isDestroyed) {
+                        invalidateSuggestionCache()
+                        if (::urlInput.isInitialized && urlInput.hasFocus()) updateSuggestions()
+                    }
                     done()
                 }
             }.start()
@@ -713,26 +715,26 @@ class BrowserActivity : Activity() {
         bookmarkPreloadStarted = true
         var snapshot: BookmarkStore.Snapshot? = null
         var data: BookmarkData? = null
-        backgroundTaskScheduler.enqueueSteps(
+        backgroundTaskScheduler.enqueueCancellableSteps(
             "bookmark-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE,
             listOf(
-                { done ->
+                { control, done ->
                     Thread {
                         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                        snapshot = try { bookmarkStore.readSnapshot() } catch (_: Exception) { null }
+                        snapshot = if (control.isCancelled()) null else try { bookmarkStore.readSnapshot() } catch (_: Exception) { null }
                         runOnUiThread { done() }
                     }.start()
                 },
-                { done ->
+                { control, done ->
                     Thread {
                         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                        data = try { snapshot?.let { bookmarkStore.parse(it) } } catch (_: Exception) { null }
+                        data = if (control.isCancelled()) null else try { snapshot?.let { bookmarkStore.parse(it) } } catch (_: Exception) { null }
                         runOnUiThread { done() }
                     }.start()
                 },
-                { done ->
-                    if (isDestroyed || bookmarkDataLoaded) {
+                { control, done ->
+                    if (control.isCancelled() || isDestroyed || bookmarkDataLoaded) {
                         done()
                     } else {
                         val loaded = data
@@ -766,10 +768,10 @@ class BrowserActivity : Activity() {
             .filter { it !== current && it.session == null && it.sessionState == null && !it.sessionStateJson.isNullOrEmpty() }
             .maxByOrNull { it.lastUsed } ?: return
         sessionStatePreloadRequested = true
-        backgroundTaskScheduler.enqueue(
+        backgroundTaskScheduler.enqueueCancellable(
             "session-state-preload",
             BackgroundTaskScheduler.Priority.MAINTENANCE
-        ) { done ->
+        ) { control, done ->
             tabStore.preloadSessionState(tab) {
                 runOnUiThread { done() }
             }
@@ -969,11 +971,14 @@ class BrowserActivity : Activity() {
         // 退后台后取消非必要图标请求；队列任务暂停，回前台后再继续。
         pauseIconFetchForPageLoad()
         pauseListIconFetchForPageLoad()
+        backgroundTaskScheduler.cancel("history-preload")
+        backgroundTaskScheduler.cancel("bookmark-preload")
+        backgroundTaskScheduler.cancel("session-state-preload")
         extensionPopup?.dismiss()
         syncSessionActivity()
         // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
         PasswordVault.activeAccountId = null
-        tabStore.save(tabs, current)
+        tabStore.saveAsync(tabs, current)
         history.saveIfDirty()
         super.onStop()
         // 离开界面时收掉下载提示条，不在后台留任务
