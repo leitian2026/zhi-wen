@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.TextWatcher
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -11,6 +14,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -29,120 +33,252 @@ class SettingsActivity : Activity() {
     private lateinit var backgroundMediaValue: TextView
     private lateinit var passkeyValue: TextView
     private var envs: List<Env> = emptyList()
+    private lateinit var headerTitle: TextView
+    private lateinit var backButton: TextView
+    private lateinit var searchInput: EditText
+    private lateinit var categoryList: LinearLayout
+    private lateinit var detailPanel: LinearLayout
+    private lateinit var navPanel: LinearLayout
+    private var tabletLayout = false
+    private var selectedCategory: String? = null
+    private data class SettingCategory(val title: String, val description: String, val keywords: String)
+    private val settingCategories = listOf(
+        SettingCategory("账号管理", "管理独立账号和网站数据", "账号 新建 重命名 删除 清除 网站数据"),
+        SettingCategory("浏览器设置", "搜索、起始页、下载和网页翻译", "搜索引擎 起始页 下载 翻译"),
+        SettingCategory("运行与安全", "后台媒体、通行密钥和诊断", "后台标签 媒体 播放 通行密钥 安全密钥 诊断"),
+        SettingCategory("数据与系统", "收藏夹导入、备份和默认浏览器", "Edge 收藏夹 书签 备份 恢复 默认浏览器"),
+        SettingCategory("隐私与隔离", "了解账号数据隔离和清理范围", "Cookie 存储 缓存 隔离 隐私"),
+        SettingCategory("关于", "浏览器内核和版本信息", "版本 GeckoView Firefox")
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = EnvStore(this)
+        tabletLayout = resources.configuration.screenWidthDp >= 600
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(245, 247, 250))
         }
         Ui.applyInsets(root)
-
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 12), Ui.dp(context, 18), Ui.dp(context, 12))
             setBackgroundColor(Color.WHITE)
         }
-        header.addView(itemText("‹", 26f, Color.rgb(35, 45, 58)).apply {
-            setPadding(0, 0, Ui.dp(context, 16), 0)
-            setOnClickListener { finish() }
-        })
-        header.addView(itemText("设置", 21f, Color.rgb(35, 45, 58), true))
-        root.addView(header)
-
-        val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 18), Ui.dp(context, 16), Ui.dp(context, 24))
+        backButton = itemText("‹", 28f, Color.rgb(35, 45, 58)).apply {
+            setPadding(0, 0, Ui.dp(context, 18), 0)
+            setOnClickListener { if (!tabletLayout && selectedCategory != null) showHome() else finish() }
         }
-        content.addView(sectionTitle("账号"))
-        accountsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        content.addView(accountsBox)
-        content.addView(sectionTitle("常规"))
-        searchValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow("默认搜索引擎", "选择在地址栏搜索时使用的服务", searchValue) {
-            chooseSearchEngine()
+        headerTitle = itemText("设置", 21f, Color.rgb(35, 45, 58), true)
+        header.addView(backButton)
+        header.addView(headerTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(header)
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        navPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 10), Ui.dp(context, 16))
+        }
+        detailPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(if (tabletLayout) Ui.dp(context, 18) else 0,
+                if (tabletLayout) Ui.dp(context, 16) else 0,
+                if (tabletLayout) Ui.dp(context, 18) else 0, Ui.dp(context, 12))
+        }
+        searchInput = EditText(this).apply {
+            singleLine = true
+            textSize = 14f
+            setTextColor(Color.rgb(35, 45, 58))
+            setHintTextColor(Color.rgb(145, 153, 164))
+            hint = "搜索设置分类或设置项"
+            setPadding(Ui.dp(context, 14), Ui.dp(context, 10), Ui.dp(context, 14), Ui.dp(context, 10))
+            background = cardBackground()
+        }
+        categoryList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { renderCategoryList() }
+            override fun afterTextChanged(s: Editable?) = Unit
         })
-        homeValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow("新标签的起始页", "新建标签时显示的页面", homeValue) {
-            chooseHome()
-        })
-        downloadValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) {
-            chooseDownloadAsk()
-        })
-        translateValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow("网页翻译接口", "菜单里“翻译”使用的免费接口；只在点翻译栏上的“翻译”时联网", translateValue) {
-            chooseTranslateEngine()
-        })
-        backgroundMediaValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow(
-            "后台标签继续播放媒体",
-            "切换到其他标签后，原标签的视频和音乐继续播放；开启后后台标签会保持运行，可能增加内存占用和耗电。",
-            backgroundMediaValue
-        ) { chooseBackgroundMedia() })
-        passkeyValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow(
-            "通行密钥",
-            "关闭时网站检测不到通行密钥功能（安全密钥同样停用），一般会改用密码或验证码登录。对所有账号生效，改完后刷新网页。",
-            passkeyValue
-        ) { choosePasskeys() })
-        diagValue = itemText("", 13f, Color.rgb(120, 130, 142))
-        content.addView(settingRow(
-            "诊断模式",
-            "开启后：可导出诊断日志，记录网页 DNS、TCP、TLS、服务器响应、下载和 DOM 加载阶段耗时；网页控制台信息也写入系统日志。关闭时不采集这些诊断信息。",
-            diagValue
-        ) { chooseDiagnostics() })
-        content.addView(sectionTitle("数据管理"))
-        content.addView(settingRow(
-            "导入 Edge 收藏夹",
-            "选择 Edge 导出的 HTML 收藏夹文件；合并到现有书签，自动跳过重复网址。",
-            itemText("选择 HTML 文件", 13f, Color.rgb(35, 105, 190))
-        ) { chooseEdgeBookmarks() })
-        content.addView(settingRow(
-            "本地备份与恢复",
-            "加密导出或恢复账号、设置、书签、历史记录和密码库；不包含网站登录状态。",
-            itemText("打开", 13f, Color.rgb(35, 105, 190))
-        ) {
-            startActivity(Intent(this, BackupActivity::class.java))
-        })
-        content.addView(settingRow(
-            "设为默认浏览器",
-            "设为默认后，其他应用里点开的链接会用本浏览器打开，并让你选择用哪个账号",
-            itemText("前往系统设置", 13f, Color.rgb(35, 105, 190))
-        ) { openDefaultAppsSettings() })
-        content.addView(sectionTitle("隐私与隔离"))
-        content.addView(infoCard(
-            "独立存储空间",
-            "每个账号使用独立的 GeckoView contextId，Cookie、网站存储和缓存互相隔离；同一个账号的多个标签共享登录状态。"
-        ))
-        content.addView(infoCard(
-            "删除账号",
-            "在上方“账号”里点按账号并选择“删除”，该账号的所有标签会关闭，登录状态和网站数据会一并清除。"
-        ))
-        content.addView(infoCard(
-            "清除网站数据",
-            "在上方“账号”里点按账号并选择“清除网站数据”，只清这一个账号的 Cookie、网站存储和缓存，账号、标签、历史记录都保留。"
-        ))
-        content.addView(sectionTitle("关于"))
-        content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
-        val appVersion = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "未知"
-        } catch (_: Exception) { "未知" }
-        content.addView(TextView(this).apply {
-            text = "版本 $appVersion"
-            textSize = 12f
-            setTextColor(Color.rgb(135, 145, 157))
-            setPadding(Ui.dp(context, 4), Ui.dp(context, 10), 0, 0)
-        })
-        scroll.addView(content)
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        if (tabletLayout) {
+            navPanel.addView(searchInput, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 14) })
+            navPanel.addView(categoryList, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            body.addView(navPanel, LinearLayout.LayoutParams(Ui.dp(this, 232), ViewGroup.LayoutParams.MATCH_PARENT))
+            body.addView(detailPanel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+        } else {
+            body.addView(detailPanel, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        root.addView(body)
         setContentView(root)
         Ui.lightSystemBarIcons(window)
-        refreshAccounts()
-        refreshValues()
+        renderCategoryList()
+        if (tabletLayout) showCategory("浏览器设置") else showHome()
+    }
+
+    override fun onBackPressed() {
+        if (!tabletLayout && selectedCategory != null) showHome() else super.onBackPressed()
+    }
+
+    private fun showHome() {
+        selectedCategory = null
+        headerTitle.text = "设置"
+        backButton.setOnClickListener { finish() }
+        detailPanel.removeAllViews()
+        if (!tabletLayout) {
+            detailPanel.setPadding(0, 0, 0, Ui.dp(this, 12))
+            detailPanel.addView(searchInput, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 16),
+                Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 12)) })
+            detailPanel.addView(categoryList, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(Ui.dp(this@SettingsActivity, 16), 0, Ui.dp(this@SettingsActivity, 16), 0) })
+        }
+        renderCategoryList()
+    }
+
+    private fun renderCategoryList() {
+        if (!::categoryList.isInitialized) return
+        categoryList.removeAllViews()
+        val query = searchInput.text?.toString()?.trim().orEmpty()
+        val matches = settingCategories.filter {
+            query.isBlank() || (it.title + " " + it.description + " " + it.keywords).contains(query, ignoreCase = true)
+        }
+        for (category in matches) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(context, 14), Ui.dp(context, 13), Ui.dp(context, 14), Ui.dp(context, 13))
+                background = if (tabletLayout && selectedCategory == category.title)
+                    selectedCategoryBackground() else cardBackground()
+                isClickable = true
+                isFocusable = true
+                addView(itemText(category.title, 15f, Color.rgb(35, 45, 58), true))
+                addView(itemText(category.description, 12f, Color.rgb(125, 135, 148)).apply {
+                    setPadding(0, Ui.dp(context, 4), 0, 0)
+                })
+                setOnClickListener { showCategory(category.title) }
+            }
+            categoryList.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 8) })
+        }
+        if (matches.isEmpty()) categoryList.addView(itemText("没有匹配的设置分类", 13f, Color.rgb(125, 135, 148)).apply {
+            setPadding(Ui.dp(context, 12), Ui.dp(context, 18), Ui.dp(context, 12), Ui.dp(context, 18))
+        })
+    }
+
+    private fun showCategory(category: String) {
+        selectedCategory = category
+        headerTitle.text = category
+        backButton.setOnClickListener { if (tabletLayout) finish() else showHome() }
+        renderCategoryList()
+        detailPanel.removeAllViews()
+        val scroll = ScrollView(this).apply { clipToPadding = false }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 8),
+                Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 24))
+        }
+        when (category) {
+            "账号管理" -> {
+                content.addView(sectionTitle("账号"))
+                accountsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                content.addView(accountsBox)
+                refreshAccounts()
+            }
+            "浏览器设置" -> {
+                content.addView(sectionTitle("常规"))
+                searchValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                homeValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                downloadValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                translateValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                addSettingGroup(content, listOf(
+                    settingRow("默认搜索引擎", "选择在地址栏搜索时使用的服务", searchValue) { chooseSearchEngine() },
+                    settingRow("新标签的起始页", "新建标签时显示的页面", homeValue) { chooseHome() },
+                    settingRow("下载前确认", "网页下载文件时是否先弹出确认窗口", downloadValue) { chooseDownloadAsk() },
+                    settingRow("网页翻译接口", "只在主动点击翻译按钮时联网", translateValue) { chooseTranslateEngine() }
+                ))
+                refreshValues()
+            }
+            "运行与安全" -> {
+                content.addView(sectionTitle("运行与安全"))
+                backgroundMediaValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                passkeyValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                diagValue = itemText("", 13f, Color.rgb(35, 105, 190))
+                addSettingGroup(content, listOf(
+                    settingRow("后台标签继续播放媒体",
+                        "切换到其他标签后，原标签的视频和音乐继续播放；开启后可能增加内存占用和耗电。",
+                        backgroundMediaValue) { chooseBackgroundMedia() },
+                    settingRow("通行密钥",
+                        "关闭时网站检测不到通行密钥功能（安全密钥同样停用）；对所有账号生效，改完后刷新网页。",
+                        passkeyValue) { choosePasskeys() },
+                    settingRow("诊断模式",
+                        "开启后可导出诊断日志并记录网页加载阶段耗时；关闭时不采集这些诊断信息。",
+                        diagValue) { chooseDiagnostics() }
+                ))
+                refreshValues()
+            }
+            "数据与系统" -> {
+                content.addView(sectionTitle("数据管理"))
+                addSettingGroup(content, listOf(
+                    settingRow("导入 Edge 收藏夹",
+                        "选择 Edge 导出的 HTML 收藏夹文件；合并到现有书签并跳过重复网址。",
+                        itemText("选择文件", 13f, Color.rgb(35, 105, 190))) { chooseEdgeBookmarks() },
+                    settingRow("本地备份与恢复",
+                        "加密导出或恢复账号、设置、书签、历史记录和密码库；不包含网站登录状态。",
+                        itemText("打开", 13f, Color.rgb(35, 105, 190))) {
+                        startActivity(Intent(this, BackupActivity::class.java))
+                    },
+                    settingRow("设为默认浏览器",
+                        "让其他应用打开的网页链接由本浏览器处理。",
+                        itemText("系统设置", 13f, Color.rgb(35, 105, 190))) { openDefaultAppsSettings() }
+                ))
+            }
+            "隐私与隔离" -> {
+                content.addView(sectionTitle("账号数据隔离"))
+                content.addView(infoCard("独立存储空间",
+                    "每个账号使用独立的 GeckoView contextId，Cookie、网站存储和缓存互相隔离；同一个账号的多个标签共享登录状态。"))
+                content.addView(infoCard("删除账号",
+                    "在账号管理里点按账号并选择“删除”，该账号的所有标签会关闭，登录状态和网站数据会一并清除。"))
+                content.addView(infoCard("清除网站数据",
+                    "在账号管理里点按账号并选择“清除网站数据”，只清这一个账号的 Cookie、网站存储和缓存；账号、标签、历史记录和书签保留。"))
+            }
+            "关于" -> {
+                content.addView(sectionTitle("关于浏览器"))
+                content.addView(infoCard("多账号浏览器", "基于 GeckoView（Firefox 内核）构建。"))
+                val appVersion = try {
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: "未知"
+                } catch (_: Exception) { "未知" }
+                content.addView(infoCard("版本", appVersion))
+            }
+        }
+        scroll.addView(content)
+        detailPanel.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    }
+
+    private fun addSettingGroup(parent: LinearLayout, rows: List<View>) {
+        val group = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBackground()
+            clipToOutline = true
+        }
+        rows.forEachIndexed { index, row ->
+            if (index > 0) {
+                group.addView(View(this).apply { setBackgroundColor(Color.rgb(235, 238, 242)) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)).apply {
+                        leftMargin = Ui.dp(this@SettingsActivity, 16)
+                        rightMargin = Ui.dp(this@SettingsActivity, 16)
+                    })
+            }
+            group.addView(row)
+        }
+        parent.addView(group, cardParams())
     }
 
     /** 重画“账号”区域（只在打开设置页和账号增删改之后调用）。 */
@@ -157,7 +293,7 @@ class SettingsActivity : Activity() {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(Color.WHITE)
+        background = cardBackground()
         isClickable = true
         isFocusable = true
         addView(itemText(env.name, 16f, Color.rgb(35, 45, 58), true).apply {
@@ -173,7 +309,7 @@ class SettingsActivity : Activity() {
     private fun addAccountRow() = LinearLayout(this).apply {
         gravity = Gravity.CENTER_VERTICAL
         setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(Color.WHITE)
+        background = cardBackground()
         isClickable = true
         isFocusable = true
         addView(itemText("＋ 新建账号", 16f, Color.rgb(35, 105, 190), true))
@@ -231,18 +367,19 @@ class SettingsActivity : Activity() {
     }
 
     private fun refreshValues() {
-        searchValue.text = when (BrowserPrefs.searchEngine(this)) {
+        if (::searchValue.isInitialized) searchValue.text = when (BrowserPrefs.searchEngine(this)) {
             "google" -> "Google"
             "duckduckgo" -> "DuckDuckGo"
             else -> "Bing"
         }
-        homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
-        downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
-        diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
-        translateValue.text =
+        if (::homeValue.isInitialized) homeValue.text = if (BrowserPrefs.openHome(this)) "搜索引擎首页" else "空白页"
+        if (::downloadValue.isInitialized) downloadValue.text = if (BrowserPrefs.askDownload(this)) "每次询问" else "直接下载"
+        if (::diagValue.isInitialized) diagValue.text = if (BrowserPrefs.diagnostics(this)) "已开启" else "已关闭"
+        if (::translateValue.isInitialized) translateValue.text =
             if (BrowserPrefs.translateEngine(this) == "google") "谷歌（免费接口）" else "微软 Edge（免费接口）"
-        backgroundMediaValue.text = if (BrowserPrefs.keepBackgroundMedia(this)) "已开启" else "已关闭"
-        passkeyValue.text = if (BrowserPrefs.passkeys(this)) "已开启" else "已关闭"
+        if (::backgroundMediaValue.isInitialized) backgroundMediaValue.text =
+            if (BrowserPrefs.keepBackgroundMedia(this)) "已开启" else "已关闭"
+        if (::passkeyValue.isInitialized) passkeyValue.text = if (BrowserPrefs.passkeys(this)) "已开启" else "已关闭"
     }
 
     private fun chooseTranslateEngine() {
@@ -417,28 +554,39 @@ class SettingsActivity : Activity() {
         textSize = 14f
         typeface = Typeface.DEFAULT_BOLD
         setTextColor(Color.rgb(90, 105, 122))
-        setPadding(Ui.dp(context, 4), Ui.dp(context, 18), 0, Ui.dp(context, 8))
+        setPadding(Ui.dp(context, 4), Ui.dp(context, 20), 0, Ui.dp(context, 10))
     }
 
     private fun settingRow(title: String, subtitle: String, value: TextView, action: () -> Unit) =
         LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-            setBackgroundColor(Color.WHITE)
             isClickable = true
             isFocusable = true
-            addView(itemText(title, 16f, Color.rgb(35, 45, 58), true))
-            addView(itemText(subtitle, 12f, Color.rgb(125, 135, 148)).apply {
-                setPadding(0, Ui.dp(context, 4), 0, Ui.dp(context, 6))
-            })
-            addView(value)
+            val labels = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(itemText(title, 15f, Color.rgb(35, 45, 58), true))
+                addView(itemText(subtitle, 12f, Color.rgb(125, 135, 148)).apply {
+                    setPadding(0, Ui.dp(context, 4), 0, 0)
+                })
+            }
+            addView(labels, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            value.gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            value.maxWidth = Ui.dp(context, 132)
+            value.textAlignment = TextView.TEXT_ALIGNMENT_VIEW_END
+            value.setPadding(Ui.dp(context, 8), 0, 0, 0)
+            addView(value, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            background = rowRipple()
             setOnClickListener { action() }
-        }.also { it.layoutParams = cardParams() }
+        }
 
     private fun infoCard(title: String, body: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(Color.WHITE)
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 15), Ui.dp(context, 16), Ui.dp(context, 15))
+        background = cardBackground()
         addView(itemText(title, 15f, Color.rgb(35, 45, 58), true))
         addView(itemText(body, 12f, Color.rgb(120, 130, 142)).apply {
             setPadding(0, Ui.dp(context, 6), 0, 0)
@@ -446,9 +594,27 @@ class SettingsActivity : Activity() {
         layoutParams = cardParams()
     }
 
+    private fun cardBackground() = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = Ui.dp(this@SettingsActivity, 14).toFloat()
+        setColor(Color.WHITE)
+    }
+
+    private fun selectedCategoryBackground() = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = Ui.dp(this@SettingsActivity, 12).toFloat()
+        setColor(Color.rgb(230, 239, 250))
+    }
+
+    private fun rowRipple(): android.graphics.drawable.Drawable {
+        val out = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+        return if (out.resourceId != 0) getDrawable(out.resourceId) ?: cardBackground() else cardBackground()
+    }
+
     private fun cardParams() = LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 10) }
+    ).apply { bottomMargin = Ui.dp(this@SettingsActivity, 12) }
 
     private fun itemText(value: String, size: Float, color: Int, bold: Boolean = false) =
         TextView(this).apply {
