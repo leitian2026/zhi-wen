@@ -7,6 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 /**
  * 一个标签。`session` 为空表示这个标签现在没有在内存里运行：
@@ -37,17 +39,24 @@ class Tab(val id: String, val envId: String, url: String?) {
     var session: GeckoSession? = null
     /** 最近一次 GeckoView 会话快照；只在导航/滚动/表单状态变化回调时替换。 */
     /** 只有快照本身变化时才重新序列化；普通标签字段变化不触碰大快照。 */
+    @Volatile
     var sessionStateDirty = false
+    @Volatile
+    var sessionStateVersion = 0L
+        private set
+    @Volatile
     var sessionState: GeckoSession.SessionState? = null
         set(value) {
             if (field !== value) {
                 field = value
+                sessionStateVersion++
                 sessionStateDirty = true
                 changed = true
                 sessionStateJson = null
             }
         }
     /** 磁盘中的序列化快照延迟到标签真正打开时才解析，避免冷启动解析所有后台标签。 */
+    @Volatile
     var sessionStateJson: String? = null
     /** 正在恢复快照；避免恢复动作本身触发的首次导航清掉快照。 */
     var restoringSessionState = false
@@ -125,6 +134,59 @@ class TabStore(context: Context) {
     private var savedCurrent = ""
     /** 上次落盘的快照 JSON；普通 onStop 不再对未变化的 Gecko SessionState 调用 toString()。 */
     private val savedSessionStates = HashMap<String, String>()
+    private val stateIo = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "tab-state-io").apply { priority = Thread.MIN_PRIORITY }
+    }
+    private val pendingStateVersions = ConcurrentHashMap<String, Long>()
+
+    /** Gecko SessionState 是不可变快照；JSON 转换放到低优先级线程，旧版本结果会被丢弃。 */
+    fun serializeSessionStateAsync(tab: Tab) {
+        val state: GeckoSession.SessionState
+        val version: Long
+        synchronized(tab) {
+            state = tab.sessionState ?: return
+            if (!tab.sessionStateDirty) return
+            version = tab.sessionStateVersion
+            pendingStateVersions[tab.id] = version
+        }
+        stateIo.execute {
+            if (pendingStateVersions[tab.id] != version) return@execute
+            val json = runCatching { state.toString() }.getOrNull() ?: return@execute
+            synchronized(tab) {
+                if (pendingStateVersions[tab.id] == version &&
+                    tab.sessionState === state && tab.sessionStateVersion == version
+                ) {
+                    tab.sessionStateJson = json
+                }
+            }
+            pendingStateVersions.remove(tab.id, version)
+        }
+    }
+
+    /** 只预解析一个最可能被切回的后台标签；由浏览器低优先级调度器调用。 */
+    fun preloadSessionState(tab: Tab, done: () -> Unit) {
+        val savedJson = synchronized(tab) {
+            if (tab.session != null || tab.sessionState != null) null else tab.sessionStateJson
+        }
+        if (savedJson.isNullOrEmpty()) {
+            done()
+            return
+        }
+        stateIo.execute {
+            val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
+            synchronized(tab) {
+                if (restored != null && tab.session == null &&
+                    tab.sessionState == null && tab.sessionStateJson == savedJson
+                ) {
+                    tab.sessionState = restored
+                    // 这是从已有 JSON 建立内存缓存，不代表快照内容发生变化。
+                    tab.sessionStateJson = savedJson
+                    tab.sessionStateDirty = false
+                }
+            }
+            done()
+        }
+    }
 
     /** 从没保存过（第一次升级到多标签版本）返回 null。 */
     fun load(): Saved? {
@@ -175,10 +237,13 @@ class TabStore(context: Context) {
             o.put("title", t.title ?: "")
             o.put("desktop", t.desktop)
             o.put("pinned", t.pinned)
-            val stateJson = if (t.sessionStateDirty) {
-                t.sessionState?.toString() ?: ""
-            } else {
-                t.sessionStateJson ?: savedSessionStates[t.id] ?: t.sessionState?.toString() ?: ""
+            val stateJson = synchronized(t) {
+                if (t.sessionStateDirty) {
+                    // 已经异步生成的 JSON 可直接复用；尚未完成时才走同步兜底，确保退后台保存不丢快照。
+                    t.sessionStateJson ?: t.sessionState?.toString() ?: ""
+                } else {
+                    t.sessionStateJson ?: savedSessionStates[t.id] ?: t.sessionState?.toString() ?: ""
+                }
             }
             o.put("sessionState", stateJson)
             if (stateJson.isNotEmpty()) nextSessionStates[t.id] = stateJson
