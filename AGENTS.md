@@ -155,10 +155,10 @@
 ## 本地备份与恢复约束
 
 - 本地备份由 `Backup.kt` 实现，使用系统 Storage Access Framework 选择单个文件；不申请存储权限、不使用云同步或后台任务。
-- 备份仅收集明确列出的 SharedPreferences（`envs`、`tabs`、`bookmarks`、`history`、`shortcuts`、`browser_settings`）和 `PasswordVault` 的登录记录；不要把 GeckoView 网站数据、Cookie、缓存或下载文件混入备份。
+- 备份收集明确列出的 SharedPreferences（`envs`、`tabs`、`bookmarks`、`history`、`shortcuts`、`browser_settings`）、`PasswordVault` 登录记录，以及 GeckoView 中普通浏览模式下按 `contextId` 隔离的 `PERMISSION_TRACKING` 允许例外（使用 `ContentPermission.toJson/fromJson`，不导出其他站点权限）；不要把 GeckoView Cookie、网站数据、缓存或下载文件混入备份。
 - 备份整体使用 PBKDF2-HMAC-SHA256 派生密钥和 AES-256-GCM 加密；新备份由 SecureRandom 自动生成 256-bit 随机密码，不要求用户设置或记忆。密码以独立 `.zwkey` 恢复密钥文件形式导出，备份 `.zwbackup` 与恢复密钥必须分开保存；恢复时先选备份文件，再选对应恢复密钥文件。任何人同时取得两份文件即可解密，因此界面必须明确提示分开保管。保留旧版手动密码备份的恢复入口。密码记录恢复时必须通过当前设备 Android Keystore 重新加密，禁止导出 Keystore 原始密钥。
-- 修改备份格式时递增版本并保留明确的版本校验；恢复前先验证文件格式、版本和认证标签，不能在密码错误或文件损坏时写入数据。
-- 恢复是覆盖操作，必须明确告知用户备份范围和不包含的网站登录态；恢复后重新打开浏览器。不要声称 Cookie 或网站登录态可以恢复。
+- 修改备份格式时递增版本并保留明确的版本校验；恢复时兼容旧版格式（旧备份没有网站防护例外时按空名单处理），先验证文件格式、版本、认证标签及权限对象归属，再写入数据，不能在密码错误或文件损坏时写入数据。
+- 恢复是覆盖操作，必须明确告知用户备份范围和不包含的网站登录态；站点防护例外按备份名单替换，失败时与 SharedPreferences / 密码库一起回滚；恢复成功后立即调用 `Gecko.applyTrackingProtection` 和 `Gecko.applyHttpsOnly`，然后重新载入浏览器数据。不要声称 Cookie 或网站登录态可以恢复。
 - 不增加自动备份、定时器、轮询、常驻服务或网络同步。
 
 ## WebExtensions 全局作用域约束
