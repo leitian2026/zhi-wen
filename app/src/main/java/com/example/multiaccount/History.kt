@@ -117,6 +117,14 @@ class History(context: Context) {
         return list
     }
 
+    /** 网页问“这些链接访问过没有”：只查这个账号；历史还没读进内存时返回 null，不为此读数据库。 */
+    fun visited(envId: String, urls: Array<out String>): BooleanArray? {
+        if (!loaded) return null
+        synchronized(this) {
+            return BooleanArray(urls.size) { index.containsKey(keyOf(envId, urls[it])) }
+        }
+    }
+
     /** 一次页面加载完成：首次读取尚未结束时只排队，不让网页完成回调等待磁盘操作。 */
     fun record(envId: String, url: String, title: String?) {
         val entry = Entry(envId, url, title?.takeIf { it.isNotBlank() } ?: "", System.currentTimeMillis())

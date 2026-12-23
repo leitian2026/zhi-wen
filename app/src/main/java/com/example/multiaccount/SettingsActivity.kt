@@ -140,6 +140,12 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.blockCspReports(this)) { on ->
                 BrowserPrefs.setBlockCspReports(this, on)
                 Gecko.applyCspReports(this)
+            },
+            switchRow("跳转跟踪防护",
+                "清除只靠中转跳转记录你的网站数据；开启后内核会定时检查清理。默认关闭。",
+                BrowserPrefs.bounceProtection(this)) { on ->
+                BrowserPrefs.setBounceProtection(this, on)
+                Gecko.applyBounceProtection(this)
             }
         ))
 
@@ -150,6 +156,11 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.httpsOnly(this)) { on ->
                 BrowserPrefs.setHttpsOnly(this, on)
                 Gecko.applyHttpsOnly(this)
+            },
+            switchRow("禁止自动播放",
+                "网页里的视频和声音要点一下才播放；改完后刷新网页。默认开启。",
+                BrowserPrefs.blockAutoplay(this)) { on ->
+                BrowserPrefs.setBlockAutoplay(this, on)
             },
             switchRow("后台标签继续播放媒体",
                 "切换到其他标签后，原标签的视频和音乐继续播放；开启后可能增加内存占用和耗电。",

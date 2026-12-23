@@ -448,6 +448,26 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 已访问链接变色：按账号查历史。记录历史仍走 recordHistory，这里不写任何东西。 */
+    private inner class VisitedDelegate(private val tab: Tab) : GeckoSession.HistoryDelegate {
+        override fun onVisited(
+            session: GeckoSession,
+            url: String,
+            lastVisitedURL: String?,
+            flags: Int
+        ): GeckoResult<Boolean>? {
+            val visited = (flags and GeckoSession.HistoryDelegate.VISIT_TOP_LEVEL) != 0 &&
+                (flags and GeckoSession.HistoryDelegate.VISIT_UNRECOVERABLE_ERROR) == 0 &&
+                (url.startsWith("http://") || url.startsWith("https://"))
+            return GeckoResult.fromValue(visited)
+        }
+
+        override fun getVisited(session: GeckoSession, urls: Array<out String>): GeckoResult<BooleanArray>? {
+            val result = history.visited(tab.envId, urls) ?: return null
+            return GeckoResult.fromValue(result)
+        }
+    }
+
     /** 网页权限委托：系统权限只在网页实际请求时申请，站点决定由用户逐次确认。 */
     private inner class SitePermissionDelegate(private val tab: Tab) : GeckoSession.PermissionDelegate {
         override fun onAndroidPermissionsRequest(
@@ -462,6 +482,16 @@ class BrowserActivity : Activity() {
             session: GeckoSession,
             perm: GeckoSession.PermissionDelegate.ContentPermission
         ): GeckoResult<Int>? {
+            if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
+                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE) {
+                return GeckoResult.fromValue(
+                    if (BrowserPrefs.blockAutoplay(this@BrowserActivity)) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    }
+                )
+            }
             if (perm.permission != GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION) {
                 return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
             }
@@ -1625,6 +1655,7 @@ class BrowserActivity : Activity() {
         if (tab.noJs) s.settings.setAllowJavascript(false)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setPermissionDelegate(SitePermissionDelegate(tab))
+        s.setHistoryDelegate(VisitedDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
         // 启用 GeckoView 的 ContentBlocking 模块；否则 getLog(session) 对应的 RequestLog 消息处理器不会注册。
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。

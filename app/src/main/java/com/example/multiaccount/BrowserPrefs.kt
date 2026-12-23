@@ -352,6 +352,27 @@ object BrowserPrefs {
     fun cspSwitchTouched(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("block_csp_reports")
 
+    /** 禁止网页视频 / 声音自动播放；默认开启。 */
+    fun blockAutoplay(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("block_autoplay", true)
+
+    fun setBlockAutoplay(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("block_autoplay", value).apply()
+    }
+
+    /** 跳转跟踪防护；默认关闭。 */
+    fun bounceProtection(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("bounce_protection", false)
+
+    fun setBounceProtection(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("bounce_protection", value).apply()
+    }
+
+    fun bounceSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("bounce_protection")
+
     /** 是否禁用 IPv6；默认关闭。 */
     fun disableIpv6(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

@@ -71,6 +71,7 @@ object Gecko {
             if (BrowserPrefs.blockRemoteFonts(context.applicationContext)) applyRemoteFonts(context)
             if (BrowserPrefs.prefetchSwitchTouched(context.applicationContext)) applyPrefetch(context)
             if (BrowserPrefs.cspSwitchTouched(context.applicationContext)) applyCspReports(context)
+            if (BrowserPrefs.bounceSwitchTouched(context.applicationContext)) applyBounceProtection(context)
             return created
         }
     }
@@ -158,6 +159,18 @@ object Gecko {
     fun applyCspReports(context: Context) {
         if (runtime == null) return
         setNetworkSwitch(CSP_REPORTS_OFF, BrowserPrefs.blockCspReports(context.applicationContext))
+    }
+
+    fun applyBounceProtection(context: Context) {
+        val target = runtime ?: return
+        target.settings.contentBlocking.setBounceTrackingProtectionMode(
+            if (BrowserPrefs.bounceProtection(context.applicationContext)) {
+                ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED
+            } else {
+                // 官方建议的“关闭”状态
+                ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED_STANDBY
+            }
+        )
     }
 
     /** 使用用户指定的 DoH URI；TRR-only 模式下失败不回退系统 DNS。 */
