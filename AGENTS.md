@@ -68,6 +68,7 @@
 - **内核拦截开关**：设置页“屏蔽远程字体 / 禁止预读取 / 屏蔽 CSP 报告”（全局，默认关，只在拨开关、启动内核、恢复备份时应用）；菜单“禁用 JS”按标签生效（`Tab.noJs`，随标签列表和最近关闭记录保存，`window.open` 的新标签继承）。
 - **自动播放 / 跳转跟踪 / 已访问链接**：设置“禁止自动播放”（默认开，关掉则放行，权限回调里读偏好）、“跳转跟踪防护”（默认关）；`VisitedDelegate` 按标签账号查内存里的历史给链接变色，历史未加载时不回答。
 - **网页分享 / 弹窗拦截提示**（`Prompts.kt`）：分享走系统分享面板（只支持文字和网址）；被内核拦下的弹窗只对当前标签弹确认框，一次一个，拒绝过的网址本会话不再问。
+- **局域网访问防护**：设置开关（默认关 = 不改内核默认值），开启时写 `network.lna.enabled/blocking/block_trackers`；权限请求由 `showLocalAccessRequest` 弹框，拒绝只在本次运行内记住。内核把 198.18.0.0/15 归为本地网络，fake-ip 代理下公网域名之间基本不会触发。
 - **接收外部链接**：Manifest 里 `BrowserActivity` 改成 `launchMode="singleTask"`（避免从别的应用点链接时开出第二个浏览器界面），并加了 `VIEW` + `BROWSABLE` + `DEFAULT`、`http` / `https` 的 intent-filter，系统才会把它列为浏览器。`onCreate`（只在 `savedInstanceState == null` 时）/ `onNewIntent` 用 `externalUrlOf` 取出链接（只认 http / https），记进 `pendingExternalUrl`；界面可见时（`isStarted`，onStart 置 true、onStop 置 false）在 `onNewIntent` 里、否则在 `onStart` 末尾调 `handleExternalUrl`：先收起切换页 / 书签历史页 / 下载页，再弹“用哪个账号打开 域名”（和新建标签同样的账号列表，含“＋ 新建账号”），选好后 `openTab(账号, 链接)`；取消什么都不做；没有账号时直接让用户新建。带外部链接冷启动时不先弹普通的“选择账号”。只由别的应用的点击触发，没有后台工作。没法编译验证，要实机测：冷启动点链接、已运行时点链接、从设置页上面点链接。
 
 - 标签切换页的卡片：左边是缩略图，右边是账号名、网页标题（没有时域名）和网址。缩略图只在内存里，不保存：每次打开切换页时给**当前标签**用 `GeckoView.capturePixels()` 截一张（缩到 240px 宽），其他标签用它们上一次被截的图；从没截过的显示账号色底。重启应用后缩略图都没有。

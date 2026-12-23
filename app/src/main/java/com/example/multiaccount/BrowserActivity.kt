@@ -492,6 +492,10 @@ class BrowserActivity : Activity() {
                     }
                 )
             }
+            if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS ||
+                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS) {
+                return showLocalAccessRequest(tab, session, perm)
+            }
             if (perm.permission != GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION) {
                 return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
             }
@@ -5829,6 +5833,64 @@ class BrowserActivity : Activity() {
             pendingAndroidPermissionRequest = null
             callback.reject()
         }
+    }
+
+    /** 正在等用户回答的局域网访问请求：同一个请求只弹一个框。 */
+    private val localAccessPending = HashMap<String, GeckoResult<Int>>()
+    /** 本次运行里拒绝过的请求，不再重复弹框。不写盘。 */
+    private val localAccessDenied = HashSet<String>()
+
+    /** 内核开了局域网访问防护、网站要访问局域网或本机时才会走到这里。 */
+    private fun showLocalAccessRequest(
+        tab: Tab,
+        session: GeckoSession,
+        permission: GeckoSession.PermissionDelegate.ContentPermission
+    ): GeckoResult<Int> {
+        val prompt = GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+        val origin = SiteMediaPermissionStore.originOf(permission.uri)
+            ?: return GeckoResult.fromValue(prompt)
+        if (!isSitePermissionRequestActive(tab, session) ||
+            permission.contextId != tab.envId || permission.privateMode) {
+            return GeckoResult.fromValue(prompt)
+        }
+        if (permission.value != prompt) return GeckoResult.fromValue(permission.value)
+        val key = tab.envId + " " + origin + " " + permission.permission
+        if (key in localAccessDenied) return GeckoResult.fromValue(prompt)
+        localAccessPending[key]?.let { return it }
+        val device =
+            permission.permission == GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS
+        val result = GeckoResult<Int>()
+        var resolved = false
+        fun answer(value: Int) {
+            if (resolved) return
+            resolved = true
+            localAccessPending.remove(key)
+            result.complete(value)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(if (device) "访问本机服务" else "访问局域网")
+            .setMessage(
+                origin + if (device) " 请求访问这台手机上运行的其他服务。"
+                else " 请求访问你局域网里的设备（比如路由器、打印机）。"
+            )
+            .setPositiveButton("允许") { _, _ ->
+                answer(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+            }
+            .setNegativeButton("拒绝") { _, _ ->
+                localAccessDenied.add(key)
+                // 回“待询问”：内核不会保存成永久拒绝
+                answer(prompt)
+            }
+            .create()
+        dialog.setOnShowListener { permission.notifyShown() }
+        dialog.setOnDismissListener {
+            sitePermissionDialogs.remove(dialog)
+            answer(prompt)
+        }
+        localAccessPending[key] = result
+        sitePermissionDialogs.add(dialog)
+        dialog.show()
+        return result
     }
 
     private fun showLocationPermissionRequest(

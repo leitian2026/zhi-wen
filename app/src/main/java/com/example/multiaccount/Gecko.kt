@@ -36,6 +36,12 @@ object Gecko {
         "network.predictor.enabled" to false
     )
 
+    private val LNA_ON = listOf(
+        "network.lna.enabled" to true,
+        "network.lna.blocking" to true,
+        "network.lna.block_trackers" to true
+    )
+
     private val CSP_REPORTS_OFF = listOf("security.csp.reporting.enabled" to false)
 
     private const val SPECULATIVE_LIMIT = "network.http.speculative-parallel-limit"
@@ -72,6 +78,7 @@ object Gecko {
             if (BrowserPrefs.prefetchSwitchTouched(context.applicationContext)) applyPrefetch(context)
             if (BrowserPrefs.cspSwitchTouched(context.applicationContext)) applyCspReports(context)
             if (BrowserPrefs.bounceSwitchTouched(context.applicationContext)) applyBounceProtection(context)
+            if (BrowserPrefs.localAccessSwitchTouched(context.applicationContext)) applyLocalAccessProtection(context)
             return created
         }
     }
@@ -171,6 +178,12 @@ object Gecko {
                 ContentBlocking.BounceTrackingProtectionMode.BOUNCE_TRACKING_PROTECTION_MODE_ENABLED_STANDBY
             }
         )
+    }
+
+    /** 开：写入三个开关；关：清掉用户值，回到内核默认。 */
+    fun applyLocalAccessProtection(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(LNA_ON, BrowserPrefs.localAccessProtection(context.applicationContext))
     }
 
     /** 使用用户指定的 DoH URI；TRR-only 模式下失败不回退系统 DNS。 */

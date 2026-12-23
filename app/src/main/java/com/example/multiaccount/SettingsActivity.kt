@@ -146,6 +146,12 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.bounceProtection(this)) { on ->
                 BrowserPrefs.setBounceProtection(this, on)
                 Gecko.applyBounceProtection(this)
+            },
+            switchRow("局域网访问防护",
+                "网站要访问局域网或本机服务时先问你，跟踪器直接拦。使用 fake-ip 代理时对走代理的网站基本不起作用。默认关闭（沿用内核默认）。",
+                BrowserPrefs.localAccessProtection(this)) { on ->
+                BrowserPrefs.setLocalAccessProtection(this, on)
+                Gecko.applyLocalAccessProtection(this)
             }
         ))
 

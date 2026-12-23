@@ -373,6 +373,18 @@ object BrowserPrefs {
     fun bounceSwitchTouched(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("bounce_protection")
 
+    /** 局域网访问防护；默认关闭（沿用内核默认值）。 */
+    fun localAccessProtection(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("local_access_protection", false)
+
+    fun setLocalAccessProtection(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("local_access_protection", value).apply()
+    }
+
+    fun localAccessSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("local_access_protection")
+
     /** 是否禁用 IPv6；默认关闭。 */
     fun disableIpv6(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
