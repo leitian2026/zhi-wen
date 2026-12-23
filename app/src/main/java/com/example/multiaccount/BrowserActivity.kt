@@ -69,6 +69,7 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.PictureInPictureController
 import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
@@ -1250,7 +1251,7 @@ class BrowserActivity : Activity() {
         for (tab in tabs) releaseTabThumb(tab)
         if (!BrowserPrefs.keepBackgroundMedia(this)) {
             for (tab in tabs) {
-                if (tab !== current && tab.session != null) discardSession(tab)
+                if (tab !== current && tab.session != null && !PictureInPictureHost.isSource(tab.session!!)) discardSession(tab)
             }
         }
         // 系统确实报告内存压力时，先把最近的会话快照落盘，避免进程随后被杀而丢失恢复点。
@@ -1641,6 +1642,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 建一个会话并装好各种回调，但不打开。 */
+    @Suppress("UnsafeOptInUsageError")
     private fun newSession(tab: Tab): GeckoSession {
         val settings = GeckoSessionSettings.Builder()
             .contextId(tab.envId)
@@ -1667,6 +1669,14 @@ class BrowserActivity : Activity() {
         s.setContentDelegate(ContentDel(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
+        s.setPictureInPictureDelegate(object : PictureInPictureController.SessionPictureInPicture.Delegate {
+            override fun onEnterPictureInPicture(session: GeckoSession, placementToken: String) {
+                openPictureInPicture(tab, session, placementToken)
+            }
+            override fun onExitPictureInPicture(session: GeckoSession) {
+                PictureInPictureHost.closeFromGecko(session)
+            }
+        })
         s.setPromptDelegate(prompts.delegate(
             { tab.url?.let { hostOf(it) } ?: "网页提示" },
             { tab === current && tab.session === it }
@@ -1830,6 +1840,7 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        tab.session?.let { PictureInPictureHost.closeForSource(it) }
         SiteMediaPermissionStore.originOf(tab.url)?.let { origin ->
             resetTemporaryLocationPermission(tab.envId, origin)
         }
@@ -1881,9 +1892,9 @@ class BrowserActivity : Activity() {
         val keepBackground = BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
             val session = tab.session ?: continue
-            if (tab !== current) holdActive(session, keepBackground)
-            // 默认退后台后停用全部网页；开启后台媒体时保留媒体会话的活动状态。
-            session.setActive((isStarted && tab === current) || keepBackground)
+            val pipActive = PictureInPictureHost.isSource(session)
+            if (tab !== current) holdActive(session, keepBackground || pipActive)
+            session.setActive((isStarted && tab === current) || keepBackground || pipActive)
         }
     }
 
@@ -1904,11 +1915,67 @@ class BrowserActivity : Activity() {
         session.sessionPictureInPicture.setKeepActive(false)
     }
 
+    @Suppress("UnsafeOptInUsageError")
+    private fun requestPictureInPicture() {
+        val tab = current ?: return
+        val session = tab.session ?: run {
+            Toast.makeText(this, "当前网页还没有可播放的视频", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            Toast.makeText(this, "此设备不支持系统画中画", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (PictureInPictureHost.hasActiveWindow()) {
+            Toast.makeText(this, "已有画中画窗口正在播放", Toast.LENGTH_SHORT).show()
+            return
+        }
+        session.sessionPictureInPicture.request().accept(
+            { _ -> },
+            { error ->
+                runOnUiThread {
+                    Toast.makeText(this, "无法开启画中画：${error.message ?: "当前没有可用视频"}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    @Suppress("UnsafeOptInUsageError")
+    private fun openPictureInPicture(tab: Tab, session: GeckoSession, token: String) {
+        if (token.isBlank() || tab.session !== session || !tabs.contains(tab)) return
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            session.sessionPictureInPicture.exit()
+            Toast.makeText(this, "此设备不支持系统画中画", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (PictureInPictureHost.hasActiveWindow()) {
+            session.sessionPictureInPicture.exit()
+            Toast.makeText(this, "已有画中画窗口正在播放，请先关闭它", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var clone: GeckoSession? = null
+        try {
+            session.sessionPictureInPicture.setKeepActive(true)
+            session.setActive(true)
+            // placement token 只在当前请求处理期间有效，必须在 delegate 回调返回前创建并 open 克隆会话。
+            clone = GeckoSession(GeckoSessionSettings.Builder().pictureInPictureToken(token).build())
+            clone.open(Gecko.runtime(this))
+            PictureInPictureHost.prepare(session, tab.id, clone)
+            startActivity(Intent(this, PictureInPictureActivity::class.java))
+        } catch (error: Exception) {
+            clone?.let { runCatching { it.close() } }
+            PictureInPictureHost.cancelPrepare(session)
+            session.sessionPictureInPicture.setKeepActive(false)
+            session.setActive((isStarted && tab === current) || BrowserPrefs.keepBackgroundMedia(this))
+            Toast.makeText(this, "无法开启画中画：${error.message ?: "启动失败"}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** 默认后台最多保留 MAX_BACKGROUND 个会话；开启后台媒体播放时不回收标签会话。 */
     private fun trimBackground() {
         if (BrowserPrefs.keepBackgroundMedia(this)) return
         while (true) {
-            val live = tabs.filter { it.session != null && it !== current }
+            val live = tabs.filter { it.session != null && it !== current && !PictureInPictureHost.isSource(it.session!!) }
             if (live.size <= MAX_BACKGROUND) return
             val victim = live.minByOrNull { it.lastUsed } ?: return
             discardSession(victim)
@@ -3657,6 +3724,7 @@ class BrowserActivity : Activity() {
             return
         }
         if (rememberClosed) rememberClosedTab(tab)
+        tab.session?.let { PictureInPictureHost.closeForSource(it) }
         val wasCurrent = tab === current
         val index = tabs.indexOf(tab)
         val opener = tabs.firstOrNull { it.id == tab.openerId }
@@ -5436,6 +5504,7 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_JAVASCRIPT, if (tab.noJs) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab.noJs) BLUE else INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
+            if (tab.session != null) cells.add(MenuCell(MENU_PIP, "画中画播放", Icon.Kind.DESKTOP, INK))
             if (!tab.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null) {
                 cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
                 cells.add(
@@ -6351,6 +6420,7 @@ class BrowserActivity : Activity() {
             MENU_JAVASCRIPT -> toggleJavascript()
             MENU_FIND -> openFind()
             MENU_TRANSLATE -> openTranslateBar()
+            MENU_PIP -> requestPictureInPicture()
             MENU_YOUTUBE_CHAT -> current?.let { tab ->
                 val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
                 if (chatUrl != null) openTab(tab.envId, chatUrl)
@@ -8012,6 +8082,7 @@ class BrowserActivity : Activity() {
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
         private const val MENU_EXT_RECOVER = 16
         private const val MENU_JAVASCRIPT = 17
+        private const val MENU_PIP = 18
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
