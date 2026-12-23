@@ -255,22 +255,31 @@ object LocalBackup {
         }
         val oldLogins = PasswordVault.listAll(context)
 
+        var step = "写入设置"
         try {
-            for ((name, values) in replacements) writePreferences(context, name, values)
+            for ((name, values) in replacements) {
+                step = "写入设置 $name"
+                writePreferences(context, name, values)
+            }
+            step = "写入密码库"
             PasswordVault.replaceAll(context, logins)
+            step = "写入网站防护例外"
             replaceTrackingPermissions(context, currentTrackingPermissions, trackingExceptions)
         } catch (failure: Throwable) {
             var rollbackFailure: Throwable? = null
+            val rollbackErrors = ArrayList<String>()
             for ((name, values) in oldPreferences) {
                 try {
                     writePreferences(context, name, values)
                 } catch (e: Throwable) {
+                    rollbackErrors.add("设置 $name：${describe(e)}")
                     if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
                 }
             }
             try {
                 PasswordVault.replaceAll(context, oldLogins)
             } catch (e: Throwable) {
+                rollbackErrors.add("密码库：${describe(e)}")
                 if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
             }
             try {
@@ -283,15 +292,23 @@ object LocalBackup {
                     }
                 )
             } catch (e: Throwable) {
+                rollbackErrors.add("网站防护例外：${describe(e)}")
                 if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
             }
             if (rollbackFailure != null) {
                 failure.addSuppressed(rollbackFailure)
-                throw IllegalStateException("恢复失败，且原数据回滚也未能完整完成；请勿清除应用数据。", failure)
+                throw IllegalStateException(
+                    "原数据回滚未能完整完成，请勿清除应用数据。\n\n出错步骤：$step\n${describe(failure)}\n\n回滚失败：\n" +
+                        rollbackErrors.joinToString("\n"),
+                    failure
+                )
             }
-            throw failure
+            throw IllegalStateException("原数据已回滚。\n\n出错步骤：$step\n${describe(failure)}", failure)
         }
     }
+
+    private fun describe(e: Throwable): String =
+        e.javaClass.simpleName + "：" + (e.message ?: "无说明").take(300)
 
     private fun replaceTrackingPermissions(
         context: android.content.Context,
@@ -671,7 +688,10 @@ class BackupActivity : Activity() {
                         BrowserActivity.markRestoreApplied()
                         Toast.makeText(this, "恢复完成，防护设置和网站例外已应用，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
                     }.onFailure { error ->
-                        Toast.makeText(this, "恢复失败：" + (error.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
+                        // 用对话框显示：Toast 会截断，也没法停留着截图
+                        AlertDialog.Builder(this).setTitle("恢复失败")
+                            .setMessage(error.message ?: "备份文件无效或恢复密钥不匹配")
+                            .setPositiveButton("关闭", null).show()
                     }
                     password.fill('\u0000')
                     clearPending()
