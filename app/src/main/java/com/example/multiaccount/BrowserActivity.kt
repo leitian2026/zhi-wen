@@ -1212,6 +1212,10 @@ class BrowserActivity : Activity() {
 
     override fun onStop() {
         isStarted = false
+        // 回前台时画面重建前，SurfaceView 挖空处会透出别的应用：先盖纯色，内核画出首帧后自动撤掉
+        if (::geckoView.isInitialized && geckoView.session != null) {
+            geckoView.coverUntilFirstPaint(if (webFullScreen) Color.BLACK else Color.WHITE)
+        }
         extensionProcessRecoveryDialog?.dismiss()
         extensionProcessRecoveryDialog = null
         backgroundTaskScheduler.setAppInForeground(false)
