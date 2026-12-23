@@ -8,14 +8,16 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 
 /**
- * 摄像头 / 麦克风的站点决定。GeckoView 没有对应的 ContentPermission 存储接口，
+ * 摄像头 / 麦克风 / 定位的站点选择。摄像头和麦克风在 GeckoView 里没有 ContentPermission 存储接口，
  * 因此按账号 ID + 标准化网站 origin + 权限类型保存在独立的本地偏好文件中。
  * 该文件不在 LocalBackup 的偏好白名单内。
  */
 object SiteMediaPermissionStore {
     enum class Kind(val key: String, val title: String) {
         CAMERA("camera", "摄像头"),
-        MICROPHONE("microphone", "麦克风")
+        MICROPHONE("microphone", "麦克风"),
+        /** 用户固定的定位选择；内核里另有一份决定，应用的选择优先。 */
+        LOCATION("location", "位置信息")
     }
 
     private const val FILE = "site_media_permissions"

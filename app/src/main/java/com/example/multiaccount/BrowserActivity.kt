@@ -5583,7 +5583,7 @@ class BrowserActivity : Activity() {
             setPadding(0, dp(10), 0, dp(4))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(TextView(this).apply {
-            text = "只显示已记住的决定；临时允许不会保留。撤销后会刷新当前网页。"
+            text = "只对当前账号的当前网站生效；更改后刷新当前网页。"
             textSize = 11f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         val siteOrigin = if (hasSite) SiteMediaPermissionStore.originOf(url) else null
@@ -5591,20 +5591,15 @@ class BrowserActivity : Activity() {
         val permissionBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(permissionBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         if (tab != null && siteOrigin != null) {
-            val savedMedia = SiteMediaPermissionStore.forSite(this, tab.envId, siteOrigin)
-            for ((kind, allowed) in savedMedia) {
-                addAction(
-                    "${kind.title} · ${if (allowed) "已允许" else "已拒绝"}",
-                    "已记住；点击撤销并刷新当前网页",
-                    parent = permissionBox
-                ) {
-                    SiteMediaPermissionStore.remove(this, tab.envId, siteOrigin, kind)
-                    tab.session?.reload()
-                    trackingPopup?.dismiss()
-                    trackingPopup = null
-                    Toast.makeText(this, "已撤销${kind.title}权限，正在刷新网页", Toast.LENGTH_SHORT).show()
+            for (kind in listOf(SiteMediaPermissionStore.Kind.CAMERA, SiteMediaPermissionStore.Kind.MICROPHONE)) {
+                val saved = SiteMediaPermissionStore.get(this, tab.envId, siteOrigin, kind)
+                addAction("${kind.title} · ${permissionLabel(saved)}", "点击更改", parent = permissionBox) {
+                    trackingPopup?.dismiss(); trackingPopup = null
+                    chooseSitePermission(tab, siteOrigin, kind, saved, emptyList())
                 }
             }
+        } else {
+            addAction("打开网站后可设置", "摄像头、麦克风、位置信息", false, permissionBox) {}
         }
         addAction("本网站防护报告", "查看拦截统计、事件分类和来源域名", hasSite) {
             trackingPopup?.dismiss(); trackingPopup = null; showCurrentSiteTrackingReport()
@@ -5642,22 +5637,21 @@ class BrowserActivity : Activity() {
                             runOnUiThread {
                                 if (trackingPopup !== p || !p.isShowing || current !== tab || tab.session == null ||
                                     SiteMediaPermissionStore.originOf(tab.url) != siteOrigin) return@runOnUiThread
-                                val location = permissions.orEmpty().firstOrNull {
+                                val records = permissions.orEmpty().filter {
                                     it.permission == GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION &&
                                         it.contextId == tab.envId && !it.privateMode &&
-                                        SiteMediaPermissionStore.originOf(it.uri) == siteOrigin &&
-                                        it.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT &&
-                                        !temporaryLocationPermissions.containsKey(locationPermissionKey(tab.envId, it.uri))
-                                } ?: return@runOnUiThread
-                                val value = if (location.value == GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW) "已允许" else "已拒绝"
-                                addAction("位置信息 · $value", "由 Gecko 内核保存；点击撤销并刷新当前网页", parent = permissionBox) {
-                                    Gecko.runtime(this@BrowserActivity).storageController.setPermission(
-                                        location,
-                                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
-                                    )
-                                    tab.session?.reload()
+                                        SiteMediaPermissionStore.originOf(it.uri) == siteOrigin
+                                }
+                                val kind = SiteMediaPermissionStore.Kind.LOCATION
+                                val temporary = temporaryLocationPermissions.containsKey("${tab.envId}|$siteOrigin")
+                                // 应用里固定的选择优先；没有时显示内核里以前记住的决定
+                                val saved = SiteMediaPermissionStore.get(this@BrowserActivity, tab.envId, siteOrigin, kind)
+                                    ?: records.firstOrNull {
+                                        !temporary && it.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                                    }?.let { it.value == GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW }
+                                addAction("${kind.title} · ${permissionLabel(saved)}", "点击更改", parent = permissionBox) {
                                     p.dismiss()
-                                    Toast.makeText(this@BrowserActivity, "已撤销位置信息权限，正在刷新网页", Toast.LENGTH_SHORT).show()
+                                    chooseSitePermission(tab, siteOrigin, kind, saved, records)
                                 }
                             }
                             queryThread.quitSafely()
@@ -5667,6 +5661,49 @@ class BrowserActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun permissionLabel(allowed: Boolean?): String = when (allowed) {
+        true -> "允许"
+        false -> "拒绝"
+        null -> "每次询问"
+    }
+
+    /** 盾牌面板里改某一项权限；records 是内核里这个网站已有的定位记录。 */
+    private fun chooseSitePermission(
+        tab: Tab,
+        origin: String,
+        kind: SiteMediaPermissionStore.Kind,
+        saved: Boolean?,
+        records: List<GeckoSession.PermissionDelegate.ContentPermission>
+    ) {
+        val values = arrayOf<Boolean?>(null, true, false)
+        val labels = Array(values.size) { permissionLabel(values[it]) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(kind.title)
+            .setSingleChoiceItems(labels, values.indexOf(saved)) { d, which ->
+                d.dismiss()
+                val chosen = values[which]
+                if (chosen == saved || current !== tab ||
+                    SiteMediaPermissionStore.originOf(tab.url) != origin) return@setSingleChoiceItems
+                if (chosen == null) SiteMediaPermissionStore.remove(this, tab.envId, origin, kind)
+                else SiteMediaPermissionStore.set(this, tab.envId, origin, kind, chosen)
+                if (kind == SiteMediaPermissionStore.Kind.LOCATION) {
+                    forgetTemporaryLocation("${tab.envId}|$origin")
+                    // 清掉内核里的旧决定，下次网页请求时按这里的选择回答
+                    val storage = Gecko.runtime(this).storageController
+                    for (record in records) {
+                        storage.setPermission(record, GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
+                    }
+                }
+                tab.session?.reload()
+                Toast.makeText(this, "${kind.title}：${labels[which]}，正在刷新网页", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.setOnDismissListener { sitePermissionDialogs.remove(dialog) }
+        sitePermissionDialogs.add(dialog)
+        dialog.show()
     }
 
     private fun locationPermissionKey(accountId: String, uri: String): String =
@@ -5755,6 +5792,18 @@ class BrowserActivity : Activity() {
             SiteMediaPermissionStore.originOf(tab.url) != origin) {
             return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
         }
+        val choice = SiteMediaPermissionStore.get(this, tab.envId, origin, SiteMediaPermissionStore.Kind.LOCATION)
+        if (choice == false) return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+        if (choice == true) {
+            if (!hasAndroidLocationPermission()) {
+                // 系统授权还没给：先按临时记录，系统授权失败时内核里的拒绝会在离开页面时撤销
+                val key = locationPermissionKey(tab.envId, permission.uri)
+                temporaryLocationPermissions[key] = permission
+                TemporaryLocationStore.put(this, key, permission)
+                locationKeyAwaitingSystem = key
+            }
+            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+        }
         if (permission.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT) {
             return GeckoResult.fromValue(permission.value)
         }
@@ -5786,6 +5835,9 @@ class BrowserActivity : Activity() {
                     // 内核先问网站权限，返回允许后才申请系统定位权限
                     val key = locationPermissionKey(tab.envId, permission.uri)
                     val systemGranted = hasAndroidLocationPermission()
+                    if (remember.isChecked) {
+                        SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.LOCATION, true)
+                    }
                     if (remember.isChecked && systemGranted) {
                         forgetTemporaryLocation(key)
                     } else {
@@ -5801,6 +5853,7 @@ class BrowserActivity : Activity() {
                 resolved = true
                 if (remember.isChecked && SiteMediaPermissionStore.originOf(tab.url) == origin) {
                     forgetTemporaryLocation(locationPermissionKey(tab.envId, permission.uri))
+                    SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.LOCATION, false)
                     result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                 } else {
                     // 只拒绝这一次：内核不会保存成“已拒绝”
