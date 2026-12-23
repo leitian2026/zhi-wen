@@ -257,3 +257,13 @@
 - 设置页三个开关，默认关闭：清除网址跟踪参数、全局隐私控制、限制 WebRTC 暴露本地地址。前两项只在开着时于内核启动时应用；WebRTC 沿用“拨过才处理”的做法。备份恢复后同步应用。
 - `privacy.query_stripping.strip_list` 按空格分隔；GeckoView 的 `setQueryParameterStrippingStripList` 用逗号拼接，不要用它。
 - 安全浏览使用内核默认设置；被拦截时显示 `safe_browsing_error.html`，不提供继续访问按钮。
+
+
+## 阅读模式与正文提取（0.21.0）
+
+- 菜单“阅读模式”和“提取正文”均由用户主动触发；仅对当前 HTTP(S) 网页调用 GeckoView 162 的 `PageExtractionController.SessionPageExtractor`，不在页面加载、切换标签或后台时扫描。
+- 先读取 `PageMetadata.isReaderable` / `wordCount`，再调用 `getPageContent(ContentParams(true, true))`，优先使用 Reader Mode 去除导航、侧栏等 boilerplate，并返回纯文本；结果为空或提取失败时才以 `ContentParams(false, true)` 回退到普通正文提取。
+- 阅读模式使用独立的原生 `ReaderActivity` 展示提取文本，支持字号调整、文本选择和复制；不导航原标签、不改原网页 URL / Session / 历史记录。返回时原网页仍在原标签。
+- “提取正文”把提取文本复制到系统剪贴板；不保存正文、不上传正文、不写入日志。
+- 异步结果返回前校验当前标签、会话和 URL；用户切换标签或原网页发生导航时丢弃过期结果。
+- 不注入网页脚本、不创建 WebExtension、不增加定时器、轮询、后台服务或网络请求。GeckoView Reader Mode 不适用或提取失败时，使用普通正文提取回退；仍无正文则提示用户。

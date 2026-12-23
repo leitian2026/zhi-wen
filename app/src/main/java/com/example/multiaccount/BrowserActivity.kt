@@ -70,6 +70,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.PictureInPictureController
+import org.mozilla.geckoview.PageExtractionController
 import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
@@ -1913,6 +1914,70 @@ class BrowserActivity : Activity() {
     @Suppress("UnsafeOptInUsageError")
     private fun clearHold(session: GeckoSession) {
         session.sessionPictureInPicture.setKeepActive(false)
+    }
+
+    /** 用户主动触发内核正文提取；提取期间不注入脚本，也不改变原网页会话。 */
+    @Suppress("UnsafeOptInUsageError")
+    private fun extractCurrentPage(openReader: Boolean) {
+        val tab = current ?: return
+        val session = tab.session ?: return
+        val sourceUrl = tab.url ?: return
+        if (!sourceUrl.startsWith("http://") && !sourceUrl.startsWith("https://")) {
+            Toast.makeText(this, "当前页面不支持正文提取", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sourceTitle = tab.title.orEmpty()
+        val extractor = PageExtractionController.SessionPageExtractor(session)
+        Toast.makeText(this, if (openReader) "正在整理文章…" else "正在提取正文…", Toast.LENGTH_SHORT).show()
+
+        fun deliver(text: String, readerable: Boolean, wordCount: Int) {
+            runOnUiThread {
+                if (isFinishing || current !== tab || tab.session !== session || tab.url != sourceUrl) {
+                    Toast.makeText(this, "网页已切换或发生变化，提取结果已取消", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                val content = text.trim()
+                if (content.isBlank()) {
+                    Toast.makeText(this, "没有提取到可阅读的正文", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                if (openReader) {
+                    startActivity(Intent(this, ReaderActivity::class.java)
+                        .putExtra(ReaderActivity.EXTRA_TITLE, sourceTitle)
+                        .putExtra(ReaderActivity.EXTRA_URL, sourceUrl)
+                        .putExtra(ReaderActivity.EXTRA_CONTENT, content)
+                        .putExtra(ReaderActivity.EXTRA_WORD_COUNT, wordCount)
+                        .putExtra(ReaderActivity.EXTRA_READERABLE, readerable))
+                } else {
+                    val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(sourceTitle.ifBlank { "网页正文" }, content))
+                    Toast.makeText(this, "正文已复制（${content.length} 字符）", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        fun extract(readerable: Boolean, wordCount: Int) {
+            extractor.getPageContent(PageExtractionController.ContentParams(true, true)).accept(
+                { content ->
+                    if (!content.isNullOrBlank()) deliver(content, readerable, wordCount)
+                    else extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
+                        { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
+                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
+                    )
+                },
+                { _ ->
+                    extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
+                        { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
+                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
+                    )
+                }
+            )
+        }
+
+        extractor.getPageMetadata().accept(
+            { metadata -> extract(metadata.isReaderable, metadata.wordCount) },
+            { _ -> extract(false, -1) }
+        )
     }
 
     @Suppress("UnsafeOptInUsageError")
@@ -5504,7 +5569,11 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_JAVASCRIPT, if (tab.noJs) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab.noJs) BLUE else INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
-            if (tab.session != null) cells.add(MenuCell(MENU_PIP, "画中画播放", Icon.Kind.DESKTOP, INK))
+            if (tab.session != null) {
+                cells.add(MenuCell(MENU_READER, "阅读模式", Icon.Kind.FILE, INK))
+                cells.add(MenuCell(MENU_EXTRACT, "提取正文", Icon.Kind.FILE, INK))
+                cells.add(MenuCell(MENU_PIP, "画中画播放", Icon.Kind.DESKTOP, INK))
+            }
             if (!tab.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null) {
                 cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
                 cells.add(
@@ -6420,6 +6489,8 @@ class BrowserActivity : Activity() {
             MENU_JAVASCRIPT -> toggleJavascript()
             MENU_FIND -> openFind()
             MENU_TRANSLATE -> openTranslateBar()
+            MENU_READER -> extractCurrentPage(openReader = true)
+            MENU_EXTRACT -> extractCurrentPage(openReader = false)
             MENU_PIP -> requestPictureInPicture()
             MENU_YOUTUBE_CHAT -> current?.let { tab ->
                 val chatUrl = tab.url?.let { youtubeLiveChatUrl(it) }
@@ -8083,6 +8154,8 @@ class BrowserActivity : Activity() {
         private const val MENU_EXT_RECOVER = 16
         private const val MENU_JAVASCRIPT = 17
         private const val MENU_PIP = 18
+        private const val MENU_READER = 19
+        private const val MENU_EXTRACT = 20
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
