@@ -1962,20 +1962,20 @@ class BrowserActivity : Activity() {
                     if (!content.isNullOrBlank()) deliver(content, readerable, wordCount)
                     else extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
                         { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
-                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
+                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error?.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
                     )
                 },
                 { _ ->
                     extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
                         { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
-                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
+                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error?.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
                     )
                 }
             )
         }
 
         extractor.getPageMetadata().accept(
-            { metadata -> extract(metadata.isReaderable, metadata.wordCount) },
+            { metadata -> extract(metadata?.isReaderable == true, metadata?.wordCount ?: -1) },
             { _ -> extract(false, -1) }
         )
     }
@@ -1999,7 +1999,7 @@ class BrowserActivity : Activity() {
             { _ -> },
             { error ->
                 runOnUiThread {
-                    Toast.makeText(this, "无法开启画中画：${error.message ?: "当前没有可用视频"}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "无法开启画中画：${error?.message ?: "当前没有可用视频"}", Toast.LENGTH_SHORT).show()
                 }
             }
         )
