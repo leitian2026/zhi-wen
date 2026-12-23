@@ -474,7 +474,7 @@ class BrowserActivity : Activity() {
                 return
             }
             // 本地网络错误页在新标签中没有历史记录时，返回会导航到 about:blank。
-            if (url == BLANK && tab.dohErrorPage && tab === current) {
+            if (url == BLANK && tab.dohErrorPage && tab.started && tab === current) {
                 goHome(viaBack = true)
                 return
             }
