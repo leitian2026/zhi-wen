@@ -451,7 +451,9 @@ class BrowserActivity : Activity() {
                 tab.title = "安全 DNS"
                 updateStripLabel(tab)
                 if (tab === current) updateLocation(tab, true)
-                return GeckoResult.fromValue(DOH_ERROR_PAGE)
+                val errorPage = DOH_ERROR_PAGE + "?server=" +
+                    Uri.encode(BrowserPrefs.dohServer(this@BrowserActivity))
+                return GeckoResult.fromValue(errorPage)
             }
             return null
         }
@@ -464,7 +466,8 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (url == HTTPS_ONLY_ERROR_PAGE || url == DOH_ERROR_PAGE) {
+            if (url == HTTPS_ONLY_ERROR_PAGE || url == DOH_ERROR_PAGE ||
+                url?.startsWith("$DOH_ERROR_PAGE?") == true) {
                 if (tab === current) updateLocation(tab, false)
                 return
             }

@@ -118,9 +118,10 @@
 ## 连接设置
 
 - 设置页“连接设置”包含禁用 HTTP/3、禁用 IPv6 DNS 查询、禁用 HTTPS 记录和 ECH、安全 DNS（DoH），均默认关闭。
-- 安全 DNS 使用 `network.trr.mode=3`（TRR-only）和 `https://mozilla.cloudflare-dns.com/dns-query`；不设置 `network.trr.bootstrapAddress`，DoH 服务器域名首次解析仍使用系统 DNS。保持 Gecko 内置排除规则（如 localhost、.local、系统 hosts 等），这些例外不走 TRR。DoH 请求超时仅设置 `network.trr.request_timeout_mode_trronly_ms=5000`，不修改网页连接、响应等待或正文读取超时。
-- DoH 开启时，仅主页面域名解析失败（`WebRequestError.ERROR_UNKNOWN_HOST`）显示本地 `doh_error.html`；连接失败、连接超时、TLS 错误等其他错误保持原行为。HTTPS-only 错误页和处理逻辑不变。构建后必须实测 DoH 解析超时是否进入中文错误页。
-- 网络偏好只在用户操作开关或启动内核时应用；从未操作的开关不改 Gecko 默认值。关闭 DoH 清除三个相关 user prefs，恢复内核默认值。
+- 安全 DNS 完全由 GeckoView 内核执行 DNS 请求、解析和缓存；应用只保存启用状态与服务器 URI，并通过 `network.trr.mode=3`（TRR-only）和 `network.trr.uri` 配置内核。默认服务器为 `https://mozilla.cloudflare-dns.com/dns-query`，用户可在设置页修改；只接受有效 HTTPS URI，清空恢复默认。服务器地址存入 `browser_settings`，由现有备份白名单自动导出；恢复备份后调用 `Gecko.applyDoh` 同步到内核。
+- 不设置 `network.trr.bootstrapAddress`，DoH 服务器域名首次解析仍使用系统 DNS。保持 Gecko 内置排除规则（如 localhost、.local、系统 hosts 等），这些例外不走 TRR。DoH 请求超时仅设置 `network.trr.request_timeout_mode_trronly_ms=5000`，不修改网页连接、响应等待或正文读取超时。
+- DoH 开启时，仅主页面域名解析失败（`WebRequestError.ERROR_UNKNOWN_HOST`）显示本地 `doh_error.html`；错误页安全显示当前服务器 URI，不把用户输入当 HTML 解析。连接失败、连接超时、TLS 错误等其他错误保持原行为。HTTPS-only 错误页和处理逻辑不变。构建后必须实测 DoH 解析超时是否进入中文错误页。
+- 服务器地址只在用户保存时写入设置并应用一次；DoH 开关仍由用户主动切换时应用。Runtime 创建时仅在用户操作过 DoH 开关后同步已保存配置；普通网页加载不触发 DoH 初始化或额外任务。关闭 DoH 清除三个相关 user prefs，恢复内核默认值。
 
 ## 通行密钥开关
 

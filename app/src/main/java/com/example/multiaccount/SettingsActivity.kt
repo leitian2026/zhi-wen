@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -38,6 +39,7 @@ class SettingsActivity : Activity() {
     private lateinit var searchValue: TextView
     private lateinit var translateValue: TextView
     private lateinit var trackingBox: LinearLayout
+    private lateinit var dohServerValue: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,6 +132,8 @@ class SettingsActivity : Activity() {
         ))
 
         content.addView(sectionTitle("连接设置"))
+        dohServerValue = itemText(Uri.parse(BrowserPrefs.dohServer(this)).host ?: BrowserPrefs.dohServer(this),
+            13f, Color.rgb(35, 105, 190))
         addSettingGroup(content, listOf(
             switchRow("禁用 HTTP/3",
                 "不用 QUIC/UDP，只走 TCP。好网络下可能略慢。",
@@ -150,11 +154,14 @@ class SettingsActivity : Activity() {
                 Gecko.applyHttpsRr(this)
             },
             switchRow("安全 DNS（DoH）",
-                "网站域名只用 Cloudflare 解析，失败不退回系统 DNS（DoH 服务器自身的地址除外）。",
+                "使用下方指定的 HTTPS DNS 服务器解析网站域名；失败不回退系统 DNS（内核例外除外）。",
                 BrowserPrefs.dohEnabled(this)) { on ->
                 BrowserPrefs.setDohEnabled(this, on)
                 Gecko.applyDoh(this)
             },
+            settingRow("DoH 服务器地址",
+                "默认 Cloudflare；只接受 HTTPS 地址，清空后恢复默认。",
+                dohServerValue) { editDohServer() },
             TextView(this).apply {
                 text = "改完后划掉应用重新打开，效果最完整。"
                 textSize = 11f
@@ -825,6 +832,39 @@ class SettingsActivity : Activity() {
         } catch (e: ActivityNotFoundException) {
             Toast.makeText(this, "请在系统设置的“默认应用”里选择浏览器", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun editDohServer() {
+        val field = EditText(this).apply {
+            setText(BrowserPrefs.dohServer(this@SettingsActivity))
+            hint = "https://example.com/dns-query"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("DoH 服务器地址")
+            .setMessage("填写 HTTPS DoH 服务地址。留空会恢复默认 Cloudflare 地址。保存后立即应用；DoH 关闭时只保存，开启后生效。")
+            .setView(field)
+            .setPositiveButton("保存", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val server = try {
+                    BrowserPrefs.normalizeDohServer(field.text.toString())
+                } catch (error: IllegalArgumentException) {
+                    field.error = error.message ?: "服务器地址无效"
+                    return@setOnClickListener
+                }
+                BrowserPrefs.setDohServer(this, server)
+                Gecko.applyDoh(this)
+                dohServerValue.text = Uri.parse(server).host ?: server
+                Toast.makeText(this, "DoH 服务器地址已保存", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     private fun chooseSearchEngine() {

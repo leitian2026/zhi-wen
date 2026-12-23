@@ -4,6 +4,7 @@ import android.content.Context
 
 /** 用户主动选择的浏览器偏好；仅在读取/保存设置时访问本地 SharedPreferences。 */
 object BrowserPrefs {
+    const val DEFAULT_DOH_SERVER = "https://mozilla.cloudflare-dns.com/dns-query"
     private const val FILE = "browser_settings"
     private const val KEY_SEARCH = "search_engine"
     private const val KEY_HOME = "open_home"
@@ -22,6 +23,7 @@ object BrowserPrefs {
     private const val KEY_DISABLE_IPV6 = "disable_ipv6"
     private const val KEY_DISABLE_HTTPS_RR = "disable_https_rr"
     private const val KEY_DOH_ENABLED = "doh_enabled"
+    private const val KEY_DOH_SERVER = "doh_server"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
@@ -307,7 +309,7 @@ object BrowserPrefs {
             .edit().putBoolean(KEY_DISABLE_HTTPS_RR, value).apply()
     }
 
-    /** 是否启用强制 Cloudflare DoH；默认关闭。 */
+    /** 是否启用安全 DNS（DoH）；默认关闭。 */
     fun dohEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .getBoolean(KEY_DOH_ENABLED, false)
@@ -315,6 +317,38 @@ object BrowserPrefs {
     fun setDohEnabled(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DOH_ENABLED, value).apply()
+    }
+
+    /** DoH 服务器地址；未设置或恢复到空值时使用默认 Cloudflare 地址。 */
+    fun dohServer(context: Context): String {
+        val stored = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_DOH_SERVER, DEFAULT_DOH_SERVER).orEmpty()
+        return runCatching { normalizeDohServer(stored) }.getOrDefault(DEFAULT_DOH_SERVER)
+    }
+
+    fun setDohServer(context: Context, value: String) {
+        val normalized = normalizeDohServer(value)
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_DOH_SERVER, normalized).apply()
+    }
+
+    fun normalizeDohServer(value: String): String {
+        val address = value.trim()
+        if (address.isEmpty()) return DEFAULT_DOH_SERVER
+        require(address.startsWith("https://", ignoreCase = true)) {
+            "服务器地址必须以 https:// 开头"
+        }
+        val uri = try {
+            java.net.URI(address)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("服务器地址格式无效")
+        }
+        require(uri.scheme.equals("https", ignoreCase = true) &&
+            !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawFragment == null &&
+            address.none { it.isWhitespace() }) {
+            "请输入有效的 HTTPS DoH 服务器地址"
+        }
+        return address
     }
 
     /** 网络设置有没有被拨过：从没拨过的，启动内核时不碰对应配置。 */

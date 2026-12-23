@@ -659,6 +659,7 @@ class BackupActivity : Activity() {
                         Gecko.applyHttp3(applicationContext)
                         Gecko.applyIpv6(applicationContext)
                         Gecko.applyHttpsRr(applicationContext)
+                        Gecko.applyDoh(applicationContext)
                         BrowserActivity.markRestoreApplied()
                         Toast.makeText(this, "恢复完成，防护设置和网站例外已应用，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
                     }.onFailure { error ->

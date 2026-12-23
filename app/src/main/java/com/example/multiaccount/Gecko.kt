@@ -81,7 +81,7 @@ object Gecko {
         setNetworkSwitch(HTTPS_RR_OFF, BrowserPrefs.disableHttpsRr(context.applicationContext))
     }
 
-    /** 强制使用 Cloudflare DoH；TRR-only 模式下失败不回退系统 DNS。 */
+    /** 使用用户指定的 DoH URI；TRR-only 模式下失败不回退系统 DNS。 */
     fun applyDoh(context: Context) {
         if (runtime == null) return
         val enabled = BrowserPrefs.dohEnabled(context.applicationContext)
@@ -92,13 +92,13 @@ object Gecko {
                     "network.trr.mode", 3, branch
                 ),
                 GeckoPreferenceController.SetGeckoPreference.setStringPref(
-                    "network.trr.uri", "https://mozilla.cloudflare-dns.com/dns-query", branch
+                    "network.trr.uri", BrowserPrefs.dohServer(context.applicationContext), branch
                 ),
                 GeckoPreferenceController.SetGeckoPreference.setIntPref(
                     "network.trr.request_timeout_mode_trronly_ms", 5000, branch
                 )
             )).accept({ results ->
-                results.filterValues { !it }.keys.forEach { name ->
+                results.orEmpty().filterValues { !it }.keys.forEach { name ->
                     Log.w("Gecko", "设置 $name 失败")
                 }
             }, { error -> Log.w("Gecko", "设置安全 DNS 失败", error) })
