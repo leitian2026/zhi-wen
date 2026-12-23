@@ -5644,7 +5644,7 @@ class BrowserActivity : Activity() {
             val name = entry.first.metaData.name ?: entry.first.id
             cells.add(MenuCell(MENU_EXT_BASE + i,
                 if (badgeText != null) "$name（$badgeText）" else name,
-                Icon.Kind.PUZZLE, INK, entry.second.enabled))
+                Icon.Kind.PUZZLE, INK, entry.second.enabled == true))
         }
 
         var popup: PopupWindow? = null
