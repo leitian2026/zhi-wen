@@ -3,6 +3,9 @@ package com.example.multiaccount
 import android.content.Context
 import android.net.Uri
 import java.util.Locale
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
 
 /**
  * 摄像头 / 麦克风的站点决定。GeckoView 没有对应的 ContentPermission 存储接口，
@@ -65,4 +68,43 @@ object SiteMediaPermissionStore {
 
     private fun key(accountId: String, origin: String, kind: Kind): String =
         "$accountId|$origin|${kind.key}"
+}
+
+/**
+ * 内核会长期保存定位决定。“不记住”的决定在这里落盘，正常情况下离开页面就撤销；
+ * 应用进程提前结束时，下次创建内核、打开任何网页之前补撤销。
+ */
+object TemporaryLocationStore {
+    private const val FILE = "site_temp_location"
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun put(context: Context, key: String, permission: GeckoSession.PermissionDelegate.ContentPermission) {
+        val json = runCatching { permission.toJson().toString() }.getOrNull() ?: return
+        // 只在用户点击授权弹窗时写一次；同步落盘，避免随后进程结束时丢失记录
+        prefs(context).edit().putString(key, json).commit()
+    }
+
+    fun remove(context: Context, key: String) {
+        prefs(context).edit().remove(key).apply()
+    }
+
+    /** 每个进程只在创建内核时调用一次；没有残留记录时只读一次空文件。 */
+    fun revokeLeftovers(context: Context, runtime: GeckoRuntime) {
+        val prefs = prefs(context)
+        val all = prefs.all
+        if (all.isEmpty()) return
+        for (value in all.values) {
+            val json = value as? String ?: continue
+            val permission = runCatching {
+                GeckoSession.PermissionDelegate.ContentPermission.fromJson(JSONObject(json))
+            }.getOrNull() ?: continue
+            runtime.storageController.setPermission(
+                permission,
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            )
+        }
+        prefs.edit().clear().apply()
+    }
 }

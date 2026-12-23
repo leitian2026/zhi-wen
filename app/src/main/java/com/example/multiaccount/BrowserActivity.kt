@@ -127,6 +127,8 @@ class BrowserActivity : Activity() {
     private var trackingPopup: PopupWindow? = null
     private val temporaryLocationPermissions = HashMap<String, GeckoSession.PermissionDelegate.ContentPermission>()
     private val sitePermissionDialogs = HashSet<AlertDialog>()
+    /** 勾了“记住”但系统定位权限还没给：系统授权成功后才转为长期保存。 */
+    private var locationKeyAwaitingSystem: String? = null
     private var pendingAndroidPermissionRequest: PendingAndroidPermissionRequest? = null
     private val sitePermissionRequestCode = 4862
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
@@ -1251,6 +1253,12 @@ class BrowserActivity : Activity() {
                 }
                 // Gecko 的后续媒体/内容回调会再按每种权限检查；Android 层允许部分授权继续。
                 val granted = locationGranted || mediaGranted
+                if (locationRequested) {
+                    val key = locationKeyAwaitingSystem
+                    locationKeyAwaitingSystem = null
+                    // 系统授权成功才保留“记住”的决定；失败则仍按临时记录，离开页面时撤销
+                    if (locationGranted && key != null) forgetTemporaryLocation(key)
+                }
                 if (granted && isSitePermissionRequestActive(pending.session) &&
                     SiteMediaPermissionStore.originOf(current?.url) == pending.origin) pending.callback.grant()
                 else pending.callback.reject()
@@ -1533,6 +1541,7 @@ class BrowserActivity : Activity() {
      */
     private fun handleContentProcessDeath(tab: Tab, session: GeckoSession, reason: String) {
         if (tab.session !== session) return
+        if (fullScreenSession === session) setWebFullScreen(session, false)
         val wasLoading = tab.loading || tab.pendingUri != null
         if (wasLoading) {
             tab.sessionState = null
@@ -1795,6 +1804,7 @@ class BrowserActivity : Activity() {
         tab.homeTitle = null
         tab.homeViaBack = false
         val s = tab.session ?: return
+        if (fullScreenSession === s) setWebFullScreen(s, false)
         extensionSessionActions.remove(s)
         tab.session = null
         tab.awaitingOpen = false
@@ -4848,10 +4858,8 @@ class BrowserActivity : Activity() {
                 extensionProcessRecoveryDialog = null
             }
             .setPositiveButton("恢复扩展") { _, _ ->
-                BrowserExtensions.recoveryRequested()
-                extensionController.enableExtensionProcessSpawning()
                 extensionProcessRecoveryDialog = null
-                Toast.makeText(this, "已请求恢复扩展进程", Toast.LENGTH_SHORT).show()
+                recoverExtensionProcess()
             }
             .create()
         dialog.setCancelable(false)
@@ -4861,6 +4869,13 @@ class BrowserActivity : Activity() {
             if (extensionProcessRecoveryDialog === dialog) extensionProcessRecoveryDialog = null
         }
         dialog.show()
+    }
+
+    /** 只由用户点击触发：恢复弹窗里的按钮，或主菜单里的“恢复扩展进程”。 */
+    private fun recoverExtensionProcess() {
+        BrowserExtensions.recoveryRequested()
+        extensionController.enableExtensionProcessSpawning()
+        Toast.makeText(this, "已请求恢复扩展进程", Toast.LENGTH_SHORT).show()
     }
 
     /** 扩展枚举不是当前网页运行所必需；当前标签导航期间先延后，后台标签不抢占前台优先级。 */
@@ -5386,6 +5401,9 @@ class BrowserActivity : Activity() {
             cells.add(MenuCell(MENU_EXT_BASE + i, if (badgeText != null) "$name（$badgeText）" else name, Icon.Kind.PUZZLE, INK))
         }
         cells.add(MenuCell(MENU_EXTENSIONS, "扩展管理", Icon.Kind.PUZZLE, INK))
+        if (BrowserExtensions.canRecover()) {
+            cells.add(MenuCell(MENU_EXT_RECOVER, "恢复扩展进程", Icon.Kind.REFRESH, INK))
+        }
         if (diagOn) cells.add(MenuCell(MENU_DIAG, "导出诊断日志", Icon.Kind.FILE, INK))
 
         var popup: PopupWindow? = null
@@ -5545,7 +5563,7 @@ class BrowserActivity : Activity() {
             }
         }
         addDivider()
-        fun addAction(title: String, detail: String, active: Boolean = true, action: () -> Unit) {
+        fun addAction(title: String, detail: String, active: Boolean = true, parent: LinearLayout = box, action: () -> Unit) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(10), 0, dp(10)); alpha = if (active) 1f else 0.45f
@@ -5557,7 +5575,7 @@ class BrowserActivity : Activity() {
             row.addView(TextView(this).apply {
                 text = detail; textSize = 11f; setTextColor(MUTED); setPadding(0, dp(2), 0, 0)
             })
-            box.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            parent.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         addDivider()
         box.addView(TextView(this).apply {
@@ -5569,12 +5587,16 @@ class BrowserActivity : Activity() {
             textSize = 11f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         val siteOrigin = if (hasSite) SiteMediaPermissionStore.originOf(url) else null
+        // 权限行固定放在“网站权限”标题下面；定位结果是异步返回的，也加到这里
+        val permissionBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(permissionBox, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         if (tab != null && siteOrigin != null) {
             val savedMedia = SiteMediaPermissionStore.forSite(this, tab.envId, siteOrigin)
             for ((kind, allowed) in savedMedia) {
                 addAction(
                     "${kind.title} · ${if (allowed) "已允许" else "已拒绝"}",
-                    "已记住；点击撤销并刷新当前网页"
+                    "已记住；点击撤销并刷新当前网页",
+                    parent = permissionBox
                 ) {
                     SiteMediaPermissionStore.remove(this, tab.envId, siteOrigin, kind)
                     tab.session?.reload()
@@ -5592,8 +5614,19 @@ class BrowserActivity : Activity() {
             needEnvRefresh = true; needExtensionRefresh = true
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-        val p = PopupWindow(box, minOf(dp(340), resources.displayMetrics.widthPixels - dp(24)),
+        var maxPopupHeight = resources.displayMetrics.heightPixels - dp(120)
+        val popupScroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(
+                    widthMeasureSpec,
+                    View.MeasureSpec.makeMeasureSpec(maxPopupHeight, View.MeasureSpec.AT_MOST)
+                )
+            }
+        }
+        popupScroll.addView(box)
+        val p = PopupWindow(popupScroll, minOf(dp(340), resources.displayMetrics.widthPixels - dp(24)),
             ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        maxPopupHeight = p.getMaxAvailableHeight(anchor, dp(4))
         p.setBackgroundDrawable(rounded(Color.WHITE, 18)); p.elevation = dp(12).toFloat()
         p.isOutsideTouchable = true; trackingPopup = p
         p.setOnDismissListener { if (trackingPopup === p) trackingPopup = null }
@@ -5617,7 +5650,7 @@ class BrowserActivity : Activity() {
                                         !temporaryLocationPermissions.containsKey(locationPermissionKey(tab.envId, it.uri))
                                 } ?: return@runOnUiThread
                                 val value = if (location.value == GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW) "已允许" else "已拒绝"
-                                addAction("位置信息 · $value", "由 Gecko 内核保存；点击撤销并刷新当前网页") {
+                                addAction("位置信息 · $value", "由 Gecko 内核保存；点击撤销并刷新当前网页", parent = permissionBox) {
                                     Gecko.runtime(this@BrowserActivity).storageController.setPermission(
                                         location,
                                         GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
@@ -5716,14 +5749,11 @@ class BrowserActivity : Activity() {
         permission: GeckoSession.PermissionDelegate.ContentPermission
     ): GeckoResult<Int> {
         val origin = SiteMediaPermissionStore.originOf(permission.uri)
-            ?: return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
-        if (!hasAndroidLocationPermission()) {
-            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
-        }
+            ?: return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
         if (!isSitePermissionRequestActive(tab, session) ||
             permission.contextId != tab.envId || permission.privateMode ||
             SiteMediaPermissionStore.originOf(tab.url) != origin) {
-            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
         }
         if (permission.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT) {
             return GeckoResult.fromValue(permission.value)
@@ -5749,23 +5779,33 @@ class BrowserActivity : Activity() {
             .setView(content)
             .setPositiveButton("允许") { _, _ ->
                 if (!isSitePermissionRequestActive(tab, session) ||
-                    SiteMediaPermissionStore.originOf(tab.url) != origin || !hasAndroidLocationPermission()) {
+                    SiteMediaPermissionStore.originOf(tab.url) != origin) {
                     resolved = true
-                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
                 } else {
-                    if (!remember.isChecked) {
-                        temporaryLocationPermissions[locationPermissionKey(tab.envId, permission.uri)] = permission
+                    // 内核先问网站权限，返回允许后才申请系统定位权限
+                    val key = locationPermissionKey(tab.envId, permission.uri)
+                    val systemGranted = hasAndroidLocationPermission()
+                    if (remember.isChecked && systemGranted) {
+                        forgetTemporaryLocation(key)
+                    } else {
+                        temporaryLocationPermissions[key] = permission
+                        TemporaryLocationStore.put(this, key, permission)
+                        locationKeyAwaitingSystem = if (remember.isChecked) key else null
                     }
                     resolved = true
                     result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
                 }
             }
             .setNegativeButton("拒绝") { _, _ ->
-                if (!remember.isChecked && SiteMediaPermissionStore.originOf(tab.url) == origin) {
-                    temporaryLocationPermissions[locationPermissionKey(tab.envId, permission.uri)] = permission
-                }
                 resolved = true
-                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                if (remember.isChecked && SiteMediaPermissionStore.originOf(tab.url) == origin) {
+                    forgetTemporaryLocation(locationPermissionKey(tab.envId, permission.uri))
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                } else {
+                    // 只拒绝这一次：内核不会保存成“已拒绝”
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
+                }
             }
             .create()
         dialog.setOnShowListener { permission.notifyShown() }
@@ -5773,7 +5813,7 @@ class BrowserActivity : Activity() {
             sitePermissionDialogs.remove(dialog)
             if (!resolved) {
                 resolved = true
-                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
             }
         }
         sitePermissionDialogs.add(dialog)
@@ -5936,17 +5976,24 @@ class BrowserActivity : Activity() {
     }
 
     private fun resetTemporaryLocationPermission(accountId: String, origin: String) {
-        val permission = temporaryLocationPermissions.remove("$accountId|$origin") ?: return
+        val key = "$accountId|$origin"
+        val permission = temporaryLocationPermissions.remove(key) ?: return
+        TemporaryLocationStore.remove(this, key)
         Gecko.runtime(this).storageController.setPermission(
             permission,
             GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
         )
     }
 
+    private fun forgetTemporaryLocation(key: String) {
+        if (temporaryLocationPermissions.remove(key) != null) TemporaryLocationStore.remove(this, key)
+    }
+
     private fun clearTemporaryLocationPermissions() {
         if (temporaryLocationPermissions.isEmpty()) return
         val storage = Gecko.runtime(this).storageController
-        for (permission in temporaryLocationPermissions.values) {
+        for ((key, permission) in temporaryLocationPermissions) {
+            TemporaryLocationStore.remove(this, key)
             storage.setPermission(
                 permission,
                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
@@ -6155,6 +6202,7 @@ class BrowserActivity : Activity() {
                 startActivity(Intent(this, ExtensionsActivity::class.java))
             }
             MENU_DIAG -> exportDiagnosticLog()
+            MENU_EXT_RECOVER -> recoverExtensionProcess()
             MENU_SETTINGS -> {
                 needEnvRefresh = true
                 needExtensionRefresh = true
@@ -7778,6 +7826,7 @@ class BrowserActivity : Activity() {
         private const val MENU_RECENT_CLOSED = 13
         private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
+        private const val MENU_EXT_RECOVER = 16
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"

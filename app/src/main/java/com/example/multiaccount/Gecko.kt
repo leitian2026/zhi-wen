@@ -42,6 +42,8 @@ object Gecko {
                 created.settings.setConsoleOutputEnabled(true)
             }
             runtime = created
+            // 在任何网页会话打开之前，撤销上个进程遗留的临时定位许可
+            TemporaryLocationStore.revokeLeftovers(context.applicationContext, created)
             applyPasskeys(context)
             applyTouchedNetworkSwitches(context.applicationContext)
             return created
@@ -263,6 +265,9 @@ object BrowserExtensions {
 
     fun needsRecoveryPrompt(): Boolean =
         processSpawningDisabled && !recoveryPromptHandled
+
+    /** 扩展进程仍处于被禁用状态（即使用户点过“暂不恢复”）。 */
+    fun canRecover(): Boolean = processSpawningDisabled
 
     fun deferRecoveryPrompt() {
         recoveryPromptHandled = true
