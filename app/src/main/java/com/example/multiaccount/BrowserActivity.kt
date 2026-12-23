@@ -2059,10 +2059,15 @@ class BrowserActivity : Activity() {
             session.sessionPictureInPicture.setKeepActive(true)
             session.setActive(true)
             // placement token 只在当前请求处理期间有效，必须在 delegate 回调返回前创建并 open 克隆会话。
-            clone = GeckoSession(GeckoSessionSettings.Builder().pictureInPictureToken(token).build())
+            // 账号必须和来源会话一致，复制视频才能落在同一个账号的内容进程里
+            clone = GeckoSession(GeckoSessionSettings.Builder()
+                .contextId(tab.envId)
+                .pictureInPictureToken(token)
+                .build())
             clone.open(Gecko.runtime(this))
             PictureInPictureHost.prepare(session, clone, pipListener)
-            startActivity(Intent(this, PictureInPictureActivity::class.java))
+            startActivity(Intent(this, PictureInPictureActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (error: Exception) {
             clone?.let { runCatching { it.close() } }
             PictureInPictureHost.cancelPrepare(session)

@@ -20,6 +20,7 @@ class PictureInPictureActivity : Activity() {
     private var notifySourceOnClose = true
     private var cleaned = false
     private var stopped = false
+    private var returnOnResume = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,6 +41,8 @@ class PictureInPictureActivity : Activity() {
         try {
             geckoView.setSession(session)
             session.setActive(true)
+            // 不加载空白页，视图收不到首帧，小窗会一直是白底（官方示例同样处理）
+            session.loadUri("about:blank")
         } catch (error: Exception) {
             Toast.makeText(this, "无法显示画中画视频", Toast.LENGTH_SHORT).show()
             finish()
@@ -62,9 +65,18 @@ class PictureInPictureActivity : Activity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (!isInPictureInPictureMode && enteredPictureInPicture) {
             // 点“放大”时界面仍在显示；点关闭时系统会先走 onStop
-            if (!stopped && !isFinishing) returnToSource()
-            finish()
+            if (stopped || isFinishing) finish()
+            // 放大：等界面回到前台后再跳回浏览器
+            else returnOnResume = true
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!returnOnResume) return
+        returnOnResume = false
+        returnToSource()
+        finish()
     }
 
     private fun returnToSource() {

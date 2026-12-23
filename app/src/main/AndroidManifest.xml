@@ -44,8 +44,9 @@
             android:name=".PictureInPictureActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale"
             android:exported="false"
-            android:launchMode="singleTop"
-            android:supportsPictureInPicture="true" />
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
+            android:taskAffinity="${applicationId}.PictureInPicture" />
 
         <activity
             android:name=".ReaderActivity"
