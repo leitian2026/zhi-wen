@@ -21,12 +21,13 @@ class PictureInPictureActivity : Activity() {
     private var cleaned = false
     private var stopped = false
     private var returnOnResume = false
+    private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val session = PictureInPictureHost.attachActivity(this)
         if (session == null) {
-            finish()
+            finishAndRemoveTask()
             return
         }
         pipSession = session
@@ -45,7 +46,7 @@ class PictureInPictureActivity : Activity() {
             session.loadUri("about:blank")
         } catch (error: Exception) {
             Toast.makeText(this, "无法显示画中画视频", Toast.LENGTH_SHORT).show()
-            finish()
+            finishAndRemoveTask()
         }
     }
 
@@ -57,7 +58,7 @@ class PictureInPictureActivity : Activity() {
         if (entered) enteredPictureInPicture = true
         else {
             Toast.makeText(this, "系统未能开启画中画模式", Toast.LENGTH_SHORT).show()
-            finish()
+            finishAndRemoveTask()
         }
     }
 
@@ -65,24 +66,33 @@ class PictureInPictureActivity : Activity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         if (!isInPictureInPictureMode && enteredPictureInPicture) {
             // 点“放大”时界面仍在显示；点关闭时系统会先走 onStop
-            if (stopped || isFinishing) finish()
-            // 放大：等界面回到前台后再跳回浏览器
+            if (stopped || isFinishing) finishAndRemoveTask()
+            // 放大：onResume 可能比本回调先到，已在前台就直接跳回，否则等 onResume
+            else if (resumed) returnToSource()
             else returnOnResume = true
         }
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         if (!returnOnResume) return
         returnOnResume = false
         returnToSource()
-        finish()
     }
 
+    override fun onPause() {
+        resumed = false
+        super.onPause()
+    }
+
+    /** 切回来源标签、把浏览器带到前台，并移除画中画自己的任务。 */
     private fun returnToSource() {
-        if (!PictureInPictureHost.expand(this)) return
-        startActivity(Intent(this, BrowserActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        if (PictureInPictureHost.expand(this)) {
+            startActivity(Intent(this, BrowserActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+        finishAndRemoveTask()
     }
 
     override fun onStart() {
@@ -93,12 +103,12 @@ class PictureInPictureActivity : Activity() {
     override fun onStop() {
         super.onStop()
         stopped = true
-        if (!isInPictureInPictureMode && !isFinishing) finish()
+        if (!isInPictureInPictureMode && !isFinishing) finishAndRemoveTask()
     }
 
     internal fun closeFromGecko() {
         notifySourceOnClose = false
-        finish()
+        finishAndRemoveTask()
     }
 
     override fun onDestroy() {
