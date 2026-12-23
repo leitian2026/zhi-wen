@@ -464,39 +464,48 @@ class BackupActivity : Activity() {
     private fun startAutomaticExport(toCloud: Boolean = false) {
         if (processingDialog != null) return
         showProcessing("正在读取浏览器数据并创建加密备份…")
-        Thread {
-            var generatedPassword: CharArray? = null
-            val result = runCatching {
-                val password = LocalBackup.generatePassword().also { generatedPassword = it }
-                val key = LocalBackup.createRecoveryKey(password)
-                val backup = LocalBackup.export(applicationContext, password)
-                Triple(password, key, backup)
-            }
-            runOnUiThread {
-                dismissProcessing()
-                if (isFinishing || isDestroyed) {
-                    generatedPassword?.fill('\u0000')
-                    return@runOnUiThread
+        Gecko.runtime(applicationContext).storageController.getAllPermissions().accept({ permissions ->
+            Thread {
+                var generatedPassword: CharArray? = null
+                val result = runCatching {
+                    val password = LocalBackup.generatePassword().also { generatedPassword = it }
+                    val key = LocalBackup.createRecoveryKey(password)
+                    val backup = LocalBackup.export(applicationContext, password, permissions.orEmpty())
+                    Triple(password, key, backup)
                 }
-                result.onSuccess { (password, key, backup) ->
-                    pendingPassword = password
-                    pendingRecoveryKey = key
-                    pendingBackup = backup
-                    cloudUpload = toCloud
-                    if (toCloud) uploadToCloud()
-                    else openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
-                        java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
-                }.onFailure { error ->
-                    generatedPassword?.fill('\u0000')
-                    clearPending()
-                    Toast.makeText(this, "创建备份失败：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
-                    if (restoreAfterSafetyBackup) {
-                        restoreAfterSafetyBackup = false
-                        clearRestorePending()
+                runOnUiThread {
+                    dismissProcessing()
+                    if (isFinishing || isDestroyed) {
+                        generatedPassword?.fill('\u0000')
+                        return@runOnUiThread
+                    }
+                    result.onSuccess { (password, key, backup) ->
+                        pendingPassword = password
+                        pendingRecoveryKey = key
+                        pendingBackup = backup
+                        cloudUpload = toCloud
+                        if (toCloud) uploadToCloud()
+                        else openCreatePicker(REQUEST_SAVE_KEY, "zhi-wen-recovery-" +
+                            java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwkey")
+                    }.onFailure { error ->
+                        generatedPassword?.fill('\u0000')
+                        clearPending()
+                        Toast.makeText(this, "创建备份失败：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+                        if (restoreAfterSafetyBackup) {
+                            restoreAfterSafetyBackup = false
+                            clearRestorePending()
+                        }
                     }
                 }
+            }.start()
+        }, { error ->
+            dismissProcessing()
+            Toast.makeText(this, "读取网站防护例外失败，未创建备份：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+            if (restoreAfterSafetyBackup) {
+                restoreAfterSafetyBackup = false
+                clearRestorePending()
             }
-        }.start()
+        })
     }
 
     private fun askLegacyPassword() {
@@ -632,25 +641,38 @@ class BackupActivity : Activity() {
         if (processingDialog != null) return
         cloudNote = null
         showProcessing("正在校验备份并恢复数据…")
-        Thread {
-            val result = runCatching { LocalBackup.restore(applicationContext, bytes, password) }
-            runOnUiThread {
-                dismissProcessing()
-                if (isFinishing || isDestroyed) {
+        Gecko.runtime(applicationContext).storageController.getAllPermissions().accept({ currentPermissions ->
+            Thread {
+                val result = runCatching {
+                    LocalBackup.restore(applicationContext, bytes, password, currentPermissions.orEmpty())
+                }
+                runOnUiThread {
+                    dismissProcessing()
+                    if (isFinishing || isDestroyed) {
+                        password.fill('\u0000')
+                        return@runOnUiThread
+                    }
+                    result.onSuccess {
+                        // SharedPreferences 已替换；把正在运行的 GeckoRuntime 同步到恢复后的策略。
+                        Gecko.applyTrackingProtection(applicationContext)
+                        Gecko.applyHttpsOnly(applicationContext)
+                        BrowserActivity.markRestoreApplied()
+                        Toast.makeText(this, "恢复完成，防护设置和网站例外已应用，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
+                    }.onFailure { error ->
+                        Toast.makeText(this, "恢复失败：" + (error.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
+                    }
                     password.fill('\u0000')
-                    return@runOnUiThread
+                    clearPending()
+                    if (pendingRestorePassword === password) clearRestorePending()
                 }
-                result.onSuccess {
-                    BrowserActivity.markRestoreApplied()
-                    Toast.makeText(this, "恢复完成，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
-                }.onFailure { error ->
-                    Toast.makeText(this, "恢复失败：" + (error.message ?: "备份文件无效或恢复密钥不匹配"), Toast.LENGTH_LONG).show()
-                }
-                password.fill('\u0000')
-                clearPending()
-                if (pendingRestorePassword === password) clearRestorePending()
-            }
-        }.start()
+            }.start()
+        }, { error ->
+            dismissProcessing()
+            password.fill('\u0000')
+            Toast.makeText(this, "读取当前网站防护例外失败，未执行恢复：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+            clearPending()
+            if (pendingRestorePassword === password) clearRestorePending()
+        })
     }
 
     private fun showProcessing(message: String) {
