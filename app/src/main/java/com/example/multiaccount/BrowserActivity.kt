@@ -1663,7 +1663,10 @@ class BrowserActivity : Activity() {
         s.setContentDelegate(ContentDel(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
-        s.setPromptDelegate(prompts.delegate({ tab.url?.let { hostOf(it) } ?: "网页提示" }) { tab.envId })
+        s.setPromptDelegate(prompts.delegate(
+            { tab.url?.let { hostOf(it) } ?: "网页提示" },
+            { tab === current && tab.session === it }
+        ) { tab.envId })
         return s
     }
 

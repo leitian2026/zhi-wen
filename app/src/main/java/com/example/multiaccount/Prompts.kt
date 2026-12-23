@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 网页的 alert / confirm / prompt、下拉选择框、文件选择、离开页面确认、
- * 日期时间选择、颜色选择、HTTP 认证（用户名密码）、POST 重新提交确认。
+ * 日期时间选择、颜色选择、HTTP 认证（用户名密码）、POST 重新提交确认、
+ * 网页分享、被拦截弹窗的放行确认。
  * 全部由网页触发，弹出系统对话框；没有后台工作。每个提示只回答一次。
  */
 class Prompts(private val activity: Activity) {
@@ -62,6 +63,8 @@ class Prompts(private val activity: Activity) {
     private class Leaf(val choice: GeckoSession.PromptDelegate.ChoicePrompt.Choice, val label: String)
 
     private var pendingFile: PendingFile? = null
+    /** 同一时间只显示一个弹窗放行确认框，防止网页连续弹。 */
+    private var popupAsking = false
 
     /** Activity 销毁或上传流程失效时，尽快停止临时文件复制并回收已生成文件。 */
     fun cancelPendingFile(session: GeckoSession? = null) {
@@ -84,8 +87,73 @@ class Prompts(private val activity: Activity) {
         prompt.title?.takeIf { it.isNotBlank() } ?: fallback
 
     /** titleOf：没有标题时对话框用的标题（一般是当前网站的域名）。 */
-    fun delegate(fallbackTitle: () -> String, accountId: () -> String): GeckoSession.PromptDelegate =
+    fun delegate(
+        fallbackTitle: () -> String,
+        isCurrent: (GeckoSession) -> Boolean,
+        accountId: () -> String
+    ): GeckoSession.PromptDelegate =
         object : GeckoSession.PromptDelegate {
+
+            /** 本会话里用户拒绝过的弹窗网址，不再重复问。 */
+            private val deniedPopups = HashSet<String>()
+
+            override fun onSharePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.SharePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                if (!usable() || !isCurrent(session)) return null
+                val body = listOfNotNull(prompt.text, prompt.uri)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString("\n")
+                    .ifBlank { prompt.title.orEmpty() }
+                if (body.isBlank()) {
+                    return GeckoResult.fromValue(
+                        prompt.confirm(GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE)
+                    )
+                }
+                val send = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, body)
+                prompt.title?.takeIf { it.isNotBlank() }?.let { send.putExtra(Intent.EXTRA_SUBJECT, it) }
+                // 系统分享面板不回报用户最后有没有发出去，能打开就算成功
+                val code = try {
+                    activity.startActivity(Intent.createChooser(send, "分享"))
+                    GeckoSession.PromptDelegate.SharePrompt.Result.SUCCESS
+                } catch (e: Exception) {
+                    GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE
+                }
+                return GeckoResult.fromValue(prompt.confirm(code))
+            }
+
+            override fun onPopupPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.PopupPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
+                val target = prompt.targetUri.orEmpty()
+                if (!usable() || !isCurrent(session) || popupAsking || target in deniedPopups) {
+                    return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+                }
+                val result = newResult()
+                val reply = Reply(result)
+                popupAsking = true
+                val deny = {
+                    deniedPopups.add(target)
+                    reply.send { prompt.confirm(AllowOrDeny.DENY) }
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle("已拦截弹出窗口")
+                    .setMessage(
+                        "${fallbackTitle()} 想打开新窗口" +
+                            if (target.isBlank()) "。" else "：\n${target.take(200)}"
+                    )
+                    .setPositiveButton("允许打开") { _, _ -> reply.send { prompt.confirm(AllowOrDeny.ALLOW) } }
+                    .setNegativeButton("拦截") { _, _ -> deny() }
+                    .setOnCancelListener { deny() }
+                    .setOnDismissListener { popupAsking = false }
+                    .show()
+                return result
+            }
 
             override fun onAlertPrompt(
                 session: GeckoSession,
