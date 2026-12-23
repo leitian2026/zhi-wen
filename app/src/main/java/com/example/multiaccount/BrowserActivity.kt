@@ -1010,6 +1010,8 @@ class BrowserActivity : Activity() {
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
         }
         updateDiagnosticStatus()
+        // 设置页可修改全局跟踪防护；返回前台时同步刷新地址栏盾牌状态。
+        updateTrackingShield()
         if (consumeRestoreRefresh()) {
             reloadAfterRestore()
         } else if (needEnvRefresh) {
