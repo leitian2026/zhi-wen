@@ -5327,8 +5327,9 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "当前页面暂时没有可管理的防护权限记录", Toast.LENGTH_SHORT).show()
             return
         }
-        val wasExcluded = permission.value ==
-            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        // ContentPermission 是导航回调时的快照；setPermission() 后其 value 不会即时更新。
+        // 使用标签内同步状态，才能在不刷新页面时连续暂停 / 恢复。
+        val wasExcluded = tab.trackingProtectionExcluded
         Gecko.runtime(this).storageController.setPermission(
             permission,
             if (wasExcluded) {
