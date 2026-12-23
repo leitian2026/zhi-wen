@@ -22,7 +22,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** 可迁移的本地备份：白名单 SharedPreferences + 账号密码库；不包含 Cookie / 网站缓存。 */
+/** 可迁移的本地备份：白名单 SharedPreferences、账号密码库和网站跟踪防护例外；不包含 Cookie / 网站缓存。 */
 object LocalBackup {
     private const val FORMAT = "zhi-wen-local-backup"
     private const val VERSION = 2
@@ -621,7 +621,7 @@ class BackupActivity : Activity() {
 
     private fun confirmRestore(bytes: ByteArray, password: CharArray) {
         AlertDialog.Builder(this).setTitle("确认恢复")
-            .setMessage((cloudNote?.let { "云端备份时间：$it\n\n" } ?: "") + "恢复会替换本机当前的账号、设置、书签、历史记录和密码库。可以先创建当前数据的加密备份；备份完成后会返回此确认步骤。")
+            .setMessage((cloudNote?.let { "云端备份时间：$it\n\n" } ?: "") + "恢复会替换本机当前的账号、设置、书签、历史记录、密码库和网站跟踪防护例外，并立即应用跟踪防护与 HTTPS-only 策略。可以先创建当前数据的加密备份；备份完成后会返回此确认步骤。")
             .setPositiveButton("替换并恢复") { _, _ -> restoreInBackground(bytes, password) }
             .setNeutralButton("先备份当前数据") { _, _ ->
                 pendingRestoreBackup = bytes
