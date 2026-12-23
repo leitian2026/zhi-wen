@@ -5661,7 +5661,7 @@ class BrowserActivity : Activity() {
             isEnabled = c.enabled
             isClickable = c.enabled
             if (c.enabled) setOnClickListener { pick(c.id) }
-            val color = if (c.enabled) c.tint else MUTED
+            val color = if (c.enabled) c.tint else Color.rgb(180, 185, 193)
             addView(ImageView(this@BrowserActivity).apply {
                 setImageDrawable(Icon(c.icon, color, dp(24)))
             }, LinearLayout.LayoutParams(dp(24), dp(24)))
