@@ -451,6 +451,12 @@ class BrowserActivity : Activity() {
                 if (tab === current) updateLocation(tab, false)
                 return
             }
+            // HTTPS-only 错误页在新标签中没有历史记录时，会把自身导航到 about:blank；
+            // 将这次明确的“返回”交给浏览器起始页路径，避免只显示空白页且地址栏仍停留在 HTTP 网址。
+            if (url == BLANK && tab.title == "HTTPS-only 模式" && tab === current) {
+                goHome(viaBack = true)
+                return
+            }
             val old = tab.url
             val next = if (url == null || url == BLANK) null else url
             // 会话刚打开时 Gecko 会先报一个空白页：那不是用户要看的页面，
@@ -5268,7 +5274,7 @@ class BrowserActivity : Activity() {
             box.addView(View(this).apply { setBackgroundColor(Color.rgb(232, 234, 238)) },
                 LinearLayout.LayoutParams(MATCH, dp(1)))
         }
-        addSwitch("全局跟踪防护", "控制所有网站和所有账号环境", enabled) { checked ->
+        addSwitch("全局跟踪防护", "控制所有网站和所有账号环境；切换后刷新当前网页生效", enabled) { checked ->
             BrowserPrefs.setTrackingEnabled(this, checked)
             Gecko.applyTrackingProtection(this)
             updateTrackingShield()
