@@ -68,9 +68,10 @@ class VideoDiag(
             )
         } else {
             controller.disable(found, WebExtensionController.EnableSource.APP).accept(
-                GeckoResult.Consumer<WebExtension> { changed ->
+                GeckoResult.Consumer<WebExtension?> { changed ->
                     if (released) return@Consumer
-                    if (changed.metaData.enabled) fail("状态没有改变")
+                    if (changed == null) fail("未返回扩展信息")
+                    else if (changed.metaData.enabled) fail("状态没有改变")
                     else finish(app, changed, false, controller)
                 },
                 failed
