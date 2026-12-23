@@ -62,7 +62,6 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.Image
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
@@ -159,7 +158,6 @@ class BrowserActivity : Activity() {
     private lateinit var phoneAddTabButton: View
     private lateinit var phoneRefreshButton: ImageView
     private var accountPickerPopup: PopupWindow? = null
-    private var lastPreconnectOrigin: String? = null
 
     // 页内查找条、地址栏联想、书签 / 历史页（都由用户操作触发，没有后台工作）
     private lateinit var findBar: LinearLayout
@@ -1514,8 +1512,6 @@ class BrowserActivity : Activity() {
      * 会话真正打开之后（第一个回调来了，见 sessionOpened）才挂到 GeckoView 上。
      */
     private fun openWindowTab(opener: Tab, uri: String): GeckoSession {
-        // window.open / target=_blank 由 Gecko 创建会话，不经过 load()；在新窗口导航前预连接。
-        maybePreconnect(uri, force = true)
         val shown = uri.takeIf { it.isNotBlank() && !it.startsWith("about:") }
         val tab = Tab(TabStore.newId(), opener.envId, shown)
         tab.openerId = opener.id
@@ -2762,7 +2758,6 @@ class BrowserActivity : Activity() {
             }
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus) lastPreconnectOrigin = null
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
                 if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
                 if (!hasFocus) hideSuggestions()
@@ -2781,9 +2776,6 @@ class BrowserActivity : Activity() {
                     }
                     updateSuggestions()
                     val typed = s?.toString().orEmpty().trim()
-                    if (urlInput.hasFocus()) {
-                        maybePreconnect(typed)
-                    }
                 }
             })
         }
@@ -3757,8 +3749,6 @@ class BrowserActivity : Activity() {
         tab.sessionStateDirty = true
         tab.restoringSessionState = false
         tab.changed = true
-        // 所有导航入口共用预连接：地址栏、书签、起始页快捷方式等都在正式加载前尝试连接目标站点。
-        maybePreconnect(uri, force = true)
         // 每次导航都以用户发起加载的时刻作为诊断零点，覆盖地址栏输入、书签和快捷方式等入口。
         diagLoadBegin(tab, "开始导航", uri)
         iconAfterLoad.remove(tab.id)
@@ -3850,35 +3840,6 @@ class BrowserActivity : Activity() {
         if (!geckoView.requestFocus()) pageFrame.requestFocus()
     }
 
-    /** 用户输入有效 HTTP(S) 主机时提前建立站点连接；同一来源只触发一次，未使用的连接由 Gecko 自行清理。 */
-    private fun maybePreconnect(input: String, force: Boolean = false) {
-        val value = input.trim()
-        if (value.isEmpty() || value.any { it.isWhitespace() }) return
-        val candidate = if (value.contains("://")) value else if (value.contains('.')) "https://$value" else return
-        val uri = try { Uri.parse(candidate) } catch (_: Exception) { return }
-        val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        val host = uri.host?.lowercase(Locale.ROOT) ?: return
-        if ((scheme != "http" && scheme != "https") || host.isBlank()) return
-
-        // 无路径时，等域名后缀至少输入 3 个字符，避免在 .co / .ne 等半截后缀上预连接。
-        // 两字符后缀域名则在用户输入路径、查询或锚点时触发。
-        val addressPart = value.substringAfter("://", value)
-        val hasAddressSuffix = addressPart.contains('/') || addressPart.contains('?') || addressPart.contains('#')
-        val suffix = host.substringAfterLast('.', "")
-        val isIpAddress = IPV4_ADDRESS.matches(host)
-        if (!force && !hasAddressSuffix && host != "localhost" && !isIpAddress && suffix.length < 3) return
-
-        val origin = "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}"
-        if (origin == lastPreconnectOrigin) return
-        try {
-            GeckoWebExecutor(Gecko.runtime(this)).speculativeConnect(origin)
-            // 只有预连接调用成功提交后才记录；同步失败时允许后续导航再次尝试。
-            lastPreconnectOrigin = origin
-        } catch (_: Exception) {
-            // 预连接失败不影响正常导航；页面加载仍由 GeckoSession 处理。
-        }
-    }
-
     private fun loadFromInput() {
         val tab = current ?: return
         val text = urlInput.text.toString().trim()
@@ -3886,7 +3847,6 @@ class BrowserActivity : Activity() {
         // 地址栏隐藏协议头；用户未改动当前地址时沿用原协议，避免把 HTTP 页面误改为 HTTPS。
         val currentDisplayUrl = (tab.url ?: "").replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
         val target = if (text == currentDisplayUrl) tab.url!! else normalize(text)
-        maybePreconnect(target, force = true)
         hideSuggestions()
         load(tab, target)
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
@@ -7217,7 +7177,6 @@ class BrowserActivity : Activity() {
         private const val DIAG_EVENT_MAX = 200
         private const val REQ_DIAG_EXPORT = 4712
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
-        private val IPV4_ADDRESS = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
         private const val LIST_HISTORY = 2
