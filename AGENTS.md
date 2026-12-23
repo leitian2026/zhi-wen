@@ -246,3 +246,9 @@
 
 
 - 网站防护报告与暂停/恢复此站防护仅从地址栏盾牌面板进入；右上角菜单不再重复提供这两个入口，底层操作逻辑保留。
+
+## 隐私与安全开关（0.19.3）
+
+- 设置页三个开关，默认关闭：清除网址跟踪参数、全局隐私控制、限制 WebRTC 暴露本地地址。前两项只在开着时于内核启动时应用；WebRTC 沿用“拨过才处理”的做法。备份恢复后同步应用。
+- `privacy.query_stripping.strip_list` 按空格分隔；GeckoView 的 `setQueryParameterStrippingStripList` 用逗号拼接，不要用它。
+- 安全浏览使用内核默认设置；被拦截时显示 `safe_browsing_error.html`，不提供继续访问按钮。

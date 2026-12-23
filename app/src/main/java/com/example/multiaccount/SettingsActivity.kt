@@ -104,6 +104,26 @@ class SettingsActivity : Activity() {
         trackingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(trackingBox)
         refreshTrackingSettings()
+        addSettingGroup(content, listOf(
+            switchRow("清除网址跟踪参数",
+                "点击跨网站链接时去掉 fbclid、gclid 等跟踪参数。默认关闭；改完后对新的跳转生效。",
+                BrowserPrefs.stripTrackingParams(this)) { on ->
+                BrowserPrefs.setStripTrackingParams(this, on)
+                Gecko.applyStripTrackingParams(this)
+            },
+            switchRow("全局隐私控制（GPC）",
+                "告诉网站不要出售或共享你的数据，网站不一定遵守。默认关闭；改完后刷新网页。",
+                BrowserPrefs.globalPrivacyControl(this)) { on ->
+                BrowserPrefs.setGlobalPrivacyControl(this, on)
+                Gecko.applyGlobalPrivacyControl(this)
+            },
+            switchRow("限制 WebRTC 暴露本地地址",
+                "网页通话只使用默认网络线路，不提供本机地址；部分语音、视频通话可能连不上。默认关闭；改完后刷新网页。",
+                BrowserPrefs.limitWebRtcAddresses(this)) { on ->
+                BrowserPrefs.setLimitWebRtcAddresses(this, on)
+                Gecko.applyWebRtcLimit(this)
+            }
+        ))
 
         content.addView(sectionTitle("运行与安全"))
         addSettingGroup(content, listOf(

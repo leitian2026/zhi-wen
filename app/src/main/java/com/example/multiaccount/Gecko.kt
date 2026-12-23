@@ -25,6 +25,14 @@ object Gecko {
         "network.dns.http3_echconfig.enabled" to false
     )
 
+    private val WEBRTC_LIMITED = listOf(
+        "media.peerconnection.ice.no_host" to true,
+        "media.peerconnection.ice.default_address_only" to true
+    )
+
+    /** 常见的点击跟踪参数。内核按空格分隔读取；GeckoView 自带的列表接口用逗号拼接，这里不能用它。 */
+    private const val TRACKING_PARAMS = "fbclid gclid dclid gbraid wbraid msclkid yclid twclid igshid mc_eid _hsenc"
+
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         synchronized(this) {
@@ -46,6 +54,10 @@ object Gecko {
             TemporaryLocationStore.revokeLeftovers(context.applicationContext, created)
             applyPasskeys(context)
             applyTouchedNetworkSwitches(context.applicationContext)
+            // 两项默认关闭；没开时启动不增加任何调用
+            if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
+            if (BrowserPrefs.globalPrivacyControl(context.applicationContext)) applyGlobalPrivacyControl(context)
+            if (BrowserPrefs.webRtcSwitchTouched(context.applicationContext)) applyWebRtcLimit(context)
             return created
         }
     }
@@ -81,6 +93,30 @@ object Gecko {
     fun applyHttpsRr(context: Context) {
         if (runtime == null) return
         setNetworkSwitch(HTTPS_RR_OFF, BrowserPrefs.disableHttpsRr(context.applicationContext))
+    }
+
+    /** 清除网址跟踪参数。内核没启动时什么都不做；须在主线程。 */
+    fun applyStripTrackingParams(context: Context) {
+        val target = runtime ?: return
+        val enabled = BrowserPrefs.stripTrackingParams(context.applicationContext)
+        target.settings.contentBlocking.setQueryParameterStrippingEnabled(enabled)
+        target.settings.contentBlocking.setQueryParameterStrippingPrivateBrowsingEnabled(enabled)
+        if (!enabled) return
+        GeckoPreferenceController.setGeckoPref(
+            "privacy.query_stripping.strip_list",
+            TRACKING_PARAMS,
+            GeckoPreferenceController.PREF_BRANCH_USER
+        ).accept({ _ -> }, { error -> Log.w("Gecko", "设置跟踪参数列表失败", error) })
+    }
+
+    fun applyGlobalPrivacyControl(context: Context) {
+        val target = runtime ?: return
+        target.settings.setGlobalPrivacyControl(BrowserPrefs.globalPrivacyControl(context.applicationContext))
+    }
+
+    fun applyWebRtcLimit(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(WEBRTC_LIMITED, BrowserPrefs.limitWebRtcAddresses(context.applicationContext))
     }
 
     /** 使用用户指定的 DoH URI；TRR-only 模式下失败不回退系统 DNS。 */

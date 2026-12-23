@@ -289,6 +289,36 @@ object BrowserPrefs {
             .edit().putBoolean(KEY_DISABLE_HTTP3, value).apply()
     }
 
+    /** 清除网址跟踪参数；默认关闭。 */
+    fun stripTrackingParams(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("strip_tracking_params", false)
+
+    fun setStripTrackingParams(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("strip_tracking_params", value).apply()
+    }
+
+    /** 全局隐私控制（GPC）；默认关闭。 */
+    fun globalPrivacyControl(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("global_privacy_control", false)
+
+    fun setGlobalPrivacyControl(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("global_privacy_control", value).apply()
+    }
+
+    /** 限制 WebRTC 暴露本地网络地址；默认关闭。 */
+    fun limitWebRtcAddresses(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("limit_webrtc_addresses", false)
+
+    fun setLimitWebRtcAddresses(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("limit_webrtc_addresses", value).apply()
+    }
+
+    fun webRtcSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("limit_webrtc_addresses")
+
     /** 是否禁用 IPv6；默认关闭。 */
     fun disableIpv6(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

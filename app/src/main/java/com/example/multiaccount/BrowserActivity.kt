@@ -495,6 +495,19 @@ class BrowserActivity : Activity() {
                 }
                 return GeckoResult.fromValue(HTTPS_ONLY_ERROR_PAGE)
             }
+            // 内核安全浏览拦下的钓鱼 / 恶意网站：显示本地中文提示页
+            if (error.code == WebRequestError.ERROR_SAFEBROWSING_PHISHING_URI ||
+                error.code == WebRequestError.ERROR_SAFEBROWSING_MALWARE_URI ||
+                error.code == WebRequestError.ERROR_SAFEBROWSING_UNWANTED_URI ||
+                error.code == WebRequestError.ERROR_SAFEBROWSING_HARMFUL_URI) {
+                if (!uri.isNullOrBlank()) {
+                    tab.url = uri
+                    tab.title = "已拦截危险网站"
+                    updateStripLabel(tab)
+                    if (tab === current) updateLocation(tab, true)
+                }
+                return GeckoResult.fromValue(SAFE_BROWSING_ERROR_PAGE)
+            }
             // 仅在强制 DoH 开启时，把主页面域名解析失败转换为本地中文错误页；
             // 连接超时、连接拒绝、TLS 错误及其他网络错误保持 Gecko 原有处理。
             if (BrowserPrefs.dohEnabled(this@BrowserActivity) &&
@@ -7844,6 +7857,7 @@ class BrowserActivity : Activity() {
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
+        private const val SAFE_BROWSING_ERROR_PAGE = "resource://android/assets/safe_browsing_error.html"
         private const val DOH_ERROR_PAGE = "resource://android/assets/doh_error.html"
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
