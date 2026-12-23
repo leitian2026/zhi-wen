@@ -237,6 +237,39 @@ object Gecko {
 
 /** 全浏览器共用的 WebExtension 管理器；不要按账号创建独立 controller。 */
 object BrowserExtensions {
-    fun controller(context: Context): WebExtensionController =
-        Gecko.runtime(context.applicationContext).webExtensionController
+    private var processSpawningDisabled = false
+    private var recoveryPromptHandled = false
+    @Volatile private var processStateListener: (() -> Unit)? = null
+
+    private val processDelegate = object : WebExtensionController.ExtensionProcessDelegate {
+        override fun onDisabledProcessSpawning() {
+            // GeckoView 在一次禁用事件中可能重复通知；只为新的禁用周期提示一次。
+            if (processSpawningDisabled) return
+            processSpawningDisabled = true
+            recoveryPromptHandled = false
+            processStateListener?.invoke()
+        }
+    }
+
+    fun controller(context: Context): WebExtensionController {
+        val controller = Gecko.runtime(context.applicationContext).webExtensionController
+        controller.setExtensionProcessDelegate(processDelegate)
+        return controller
+    }
+
+    fun setProcessStateListener(listener: (() -> Unit)?) {
+        processStateListener = listener
+    }
+
+    fun needsRecoveryPrompt(): Boolean =
+        processSpawningDisabled && !recoveryPromptHandled
+
+    fun deferRecoveryPrompt() {
+        recoveryPromptHandled = true
+    }
+
+    fun recoveryRequested() {
+        processSpawningDisabled = false
+        recoveryPromptHandled = true
+    }
 }

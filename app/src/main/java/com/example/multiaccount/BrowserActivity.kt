@@ -338,6 +338,8 @@ class BrowserActivity : Activity() {
     // 用户主动刷新期间，扩展可能短暂回报空角标；保留原数字直到刷新结束。
     private val refreshingTabs = HashSet<String>()
     private var extensionPopup: PopupWindow? = null
+    /** 扩展进程被 GeckoView 禁用后的单次人工恢复提示。 */
+    private var extensionProcessRecoveryDialog: AlertDialog? = null
     private var extensionPopupSession: GeckoSession? = null
     private var extensionPopupId: String? = null
     private var extensionPopupAnchor: View? = null
@@ -804,6 +806,9 @@ class BrowserActivity : Activity() {
         setContentView(buildUi())
         Ui.darkSystemBarIcons(window)
 
+        BrowserExtensions.setProcessStateListener {
+            if (isStarted) showExtensionProcessRecoveryPrompt()
+        }
         extensionController = BrowserExtensions.controller(this)
         geckoActivityResultDelegate = GeckoActivityResultDelegate(this)
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
@@ -1099,6 +1104,7 @@ class BrowserActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isStarted = true
+        showExtensionProcessRecoveryPrompt()
         // 先恢复当前标签和生命周期状态；非必要任务暂不派发，避免抢占网页恢复资源。
         // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
         PasswordVault.activeAccountId = current?.envId
@@ -1153,6 +1159,8 @@ class BrowserActivity : Activity() {
 
     override fun onStop() {
         isStarted = false
+        extensionProcessRecoveryDialog?.dismiss()
+        extensionProcessRecoveryDialog = null
         backgroundTaskScheduler.setAppInForeground(false)
         // 退后台后取消非必要图标请求；队列任务暂停，回前台后再继续。
         pauseIconFetchForPageLoad()
@@ -1261,6 +1269,9 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        BrowserExtensions.setProcessStateListener(null)
+        extensionProcessRecoveryDialog?.dismiss()
+        extensionProcessRecoveryDialog = null
         translationWorkers.keys.toList().forEach { cancelTranslationRequests(it) }
         prompts.cancelPendingFile()
         hideDownloadsPage()
@@ -4818,6 +4829,38 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
             false
         }
+    }
+
+    /** 只在 GeckoView 报告扩展进程启动已被禁用时提示；用户选择后不自动重复弹出。 */
+    private fun showExtensionProcessRecoveryPrompt() {
+        if (!isStarted || isFinishing || isDestroyed ||
+            !BrowserExtensions.needsRecoveryPrompt() ||
+            extensionProcessRecoveryDialog?.isShowing == true) return
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("扩展进程已停止")
+            .setMessage(
+                "GeckoView 检测到扩展进程多次崩溃或被系统终止，已暂时禁止继续启动。扩展功能可能无法使用。\n\n" +
+                    "你可以手动恢复；浏览器不会自动重试。"
+            )
+            .setNegativeButton("暂不恢复") { _, _ ->
+                BrowserExtensions.deferRecoveryPrompt()
+                extensionProcessRecoveryDialog = null
+            }
+            .setPositiveButton("恢复扩展") { _, _ ->
+                BrowserExtensions.recoveryRequested()
+                extensionController.enableExtensionProcessSpawning()
+                extensionProcessRecoveryDialog = null
+                Toast.makeText(this, "已请求恢复扩展进程", Toast.LENGTH_SHORT).show()
+            }
+            .create()
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        extensionProcessRecoveryDialog = dialog
+        dialog.setOnDismissListener {
+            if (extensionProcessRecoveryDialog === dialog) extensionProcessRecoveryDialog = null
+        }
+        dialog.show()
     }
 
     /** 扩展枚举不是当前网页运行所必需；当前标签导航期间先延后，后台标签不抢占前台优先级。 */
