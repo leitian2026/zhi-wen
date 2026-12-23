@@ -23,7 +23,7 @@ button:focus-visible { outline: 3px solid #60a5fa; outline-offset: 3px; }
   <div class="mark" aria-hidden="true">!</div>
   <h1>无法建立安全连接</h1>
   <p>HTTPS-only 模式已开启。当前网站无法通过 HTTPS 连接，浏览器因此阻止了不安全的 HTTP 访问。</p>
-  <button type="button" onclick="history.back()">返回上一页</button>
+  <button type="button" onclick="if (history.length > 1) { history.back(); } else { location.replace('about:blank'); }">返回上一页</button>
   <p class="note">如需访问此网站，请在设置中关闭 HTTPS-only 模式后重新打开。</p>
 </main>
 </body>
