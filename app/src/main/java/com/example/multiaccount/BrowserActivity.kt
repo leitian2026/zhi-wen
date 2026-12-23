@@ -4273,6 +4273,8 @@ class BrowserActivity : Activity() {
         if (tab === current) {
             attach(s)
             diagLoadEvent(tab, "GeckoSession 已挂载到 GeckoView")
+            // 新会话要挂上扩展动作回调，否则收不到按标签的角标数字（如广告拦截数量）
+            if (!hadSession) activateSessionExtensionActions(s)
             // 从起始页第一次加载网页时才创建会话：这里也要告诉扩展“这是活动标签”，否则扩展弹窗打不开
             if (installedExtensions.isNotEmpty()) {
                 extensionController.setTabActive(s, true)
