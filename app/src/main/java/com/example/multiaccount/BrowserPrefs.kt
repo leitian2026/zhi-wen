@@ -375,6 +375,15 @@ object BrowserPrefs {
             .edit().putBoolean("block_autoplay", value).apply()
     }
 
+    /** 自动播放严格模式：每个视频都要用户点击才播；默认关闭，只在“禁止自动播放”开着时生效。 */
+    fun strictAutoplay(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("strict_autoplay", false)
+
+    fun setStrictAutoplay(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("strict_autoplay", value).apply()
+    }
+
     /** 跳转跟踪防护；默认关闭。 */
     fun bounceProtection(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("bounce_protection", false)

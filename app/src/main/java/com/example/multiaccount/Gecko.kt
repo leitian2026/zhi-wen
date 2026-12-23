@@ -63,6 +63,7 @@ object Gecko {
             // 在任何网页会话打开之前，撤销上个进程遗留的临时定位许可
             TemporaryLocationStore.revokeLeftovers(context.applicationContext, created)
             applyPasskeys(context)
+            applyAutoplay(context)
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
@@ -169,6 +170,32 @@ object Gecko {
         } else {
             GeckoPreferenceController.clearGeckoUserPref(SPECULATIVE_LIMIT).accept(
                 { _ -> }, { error -> Log.w("Gecko", "恢复 $SPECULATIVE_LIMIT 失败", error) }
+            )
+        }
+    }
+
+    /**
+     * 自动播放的内核参数：开关开着时有声、静音都拦（default=5）；严格模式再要求每个视频单独点击
+     * （blocking_policy=2）。关掉时清掉用户值回到内核默认。只在启动内核、拨开关、恢复备份后调用；须在主线程。
+     */
+    fun applyAutoplay(context: Context) {
+        if (runtime == null) return
+        val block = BrowserPrefs.blockAutoplay(context.applicationContext)
+        setIntOrClear("media.autoplay.default", block, 5)
+        setIntOrClear("media.autoplay.blocking_policy",
+            block && BrowserPrefs.strictAutoplay(context.applicationContext), 2)
+    }
+
+    private fun setIntOrClear(name: String, set: Boolean, value: Int) {
+        if (set) {
+            GeckoPreferenceController.setGeckoPrefs(listOf(
+                GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                    name, value, GeckoPreferenceController.PREF_BRANCH_USER
+                )
+            )).accept({ _ -> }, { error -> Log.w("Gecko", "设置 $name 失败", error) })
+        } else {
+            GeckoPreferenceController.clearGeckoUserPref(name).accept(
+                { _ -> }, { error -> Log.w("Gecko", "恢复 $name 失败", error) }
             )
         }
     }

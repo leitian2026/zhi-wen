@@ -437,45 +437,55 @@ class BackupActivity : Activity() {
             legacyRestore = it.legacy
             cloudUpload = it.cloud
         }
-        val root = LinearLayout(this).apply {
+        val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(context, 20), Ui.dp(context, 16), Ui.dp(context, 20), Ui.dp(context, 24))
             setBackgroundColor(android.graphics.Color.rgb(245, 247, 250))
         }
-        root.addView(TextView(this).apply {
-            text = "‹    本地备份与恢复"; textSize = 20f
+        Ui.applyInsets(page)
+        page.addView(TextView(this).apply {
+            text = "‹    备份与恢复"; textSize = 20f
             setTextColor(android.graphics.Color.rgb(35, 45, 58))
-            setPadding(0, Ui.dp(context, 8), 0, Ui.dp(context, 20))
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setPadding(Ui.dp(context, 18), Ui.dp(context, 14), Ui.dp(context, 18), Ui.dp(context, 14))
             setOnClickListener { finish() }
         })
-        root.addView(info("备份内容", "浏览器账号、设置、快捷方式、书签、文件夹、历史记录、按账号隔离的网站防护例外，以及各账号保存的网站账号和密码。"))
-        root.addView(info("自动加密", "浏览器自动生成高强度随机密钥，不需要设置或记忆密码。创建备份时会分别保存 .zwbackup 备份文件和 .zwkey 恢复密钥文件；两份文件都必须保留，换设备恢复时需要同时选择。"))
-        root.addView(info("重要安全提示", "不要把恢复密钥文件与备份文件放在同一个不受保护的位置。任何人同时取得这两个文件，都可以解密备份。恢复密钥丢失后无法恢复。"))
-        root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。网站防护例外会随备份恢复；其他网站数据不会迁移。恢复后可能需要重新登录网站。"))
-        root.addView(info("坚果云同步", "只在你点下面的按钮时联网：上传加密的 .zwbackup 和对应的 .zwkey 到坚果云，恢复时两份数据会直接从云端读入内存，不保存到手机文件。注意：恢复密钥也存放在同一坚果云账号中，云端账号同时泄露时，备份可被解密。旧版只上传备份文件的云端数据需重新上传一次，才能使用直接恢复。"))
-        root.addView(action("创建加密备份") { startAutomaticExport() })
-        root.addView(action("从备份恢复") {
-            legacyRestore = false
-            cloudNote = null
-            openDocumentPicker(REQUEST_OPEN_BACKUP)
-        })
-        root.addView(action("上传备份到坚果云") { withCloudConfig { startAutomaticExport(true) } })
-        root.addView(action("从坚果云恢复") { withCloudConfig { startCloudRestore() } })
-        root.addView(action("坚果云设置") { showCloudSettings() })
-        root.addView(action("恢复旧版密码备份") {
-            legacyRestore = true
-            askLegacyPassword()
-        })
-        // 内容铺满整个屏幕宽度。系统栏边距加在外层，root 自己的左右留白才不会被覆盖。
-        val scroll = android.widget.ScrollView(this).apply {
-            isFillViewport = true
-            setBackgroundColor(android.graphics.Color.rgb(245, 247, 250))
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 16), Ui.dp(context, 24))
         }
-        Ui.applyInsets(scroll)
+        root.addView(groupTitle("本地文件"))
+        root.addView(card(
+            action("创建加密备份", "分别保存备份文件和恢复密钥") { startAutomaticExport() },
+            action("从备份恢复", "依次选择备份文件和恢复密钥") {
+                legacyRestore = false
+                cloudNote = null
+                openDocumentPicker(REQUEST_OPEN_BACKUP)
+            },
+            action("恢复旧版密码备份", "用于手动设过密码的旧备份") {
+                legacyRestore = true
+                askLegacyPassword()
+            }
+        ))
+        root.addView(groupTitle("坚果云"))
+        root.addView(card(
+            action("上传备份到坚果云", "备份和密钥一起上传") { withCloudConfig { startAutomaticExport(true) } },
+            action("从坚果云恢复", "恢复最近一次上传的备份") { withCloudConfig { startCloudRestore() } },
+            action("坚果云设置", "地址、账号和应用密码") { showCloudSettings() }
+        ))
+        root.addView(groupTitle("说明"))
+        root.addView(card(
+            info("备份包含", "账号、设置、快捷方式、书签、历史记录、网站防护例外、保存的网站账号和密码。"),
+            info("备份不包含", "Cookie、网站登录状态、缓存、下载文件、扩展本体。恢复后可能需要重新登录网站。"),
+            info("安全提示", "恢复密钥丢失就无法恢复。同时拿到备份和密钥的人可以解密；上传坚果云时两者在同一账号里。")
+        ))
+        // 内容铺满整个屏幕宽度
+        val scroll = android.widget.ScrollView(this)
         scroll.addView(root, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
-        setContentView(scroll)
+        page.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        setContentView(page)
         Ui.lightSystemBarIcons(window)
     }
 
@@ -703,6 +713,7 @@ class BackupActivity : Activity() {
                         Gecko.applyRemoteFonts(applicationContext)
                         Gecko.applyPrefetch(applicationContext)
                         Gecko.applyCspReports(applicationContext)
+                        Gecko.applyAutoplay(applicationContext)
                         Gecko.applyBounceProtection(applicationContext)
                         Gecko.applyLocalAccessProtection(applicationContext)
                         BrowserActivity.markRestoreApplied()
@@ -863,30 +874,60 @@ class BackupActivity : Activity() {
         }.start()
     }
 
+    private fun groupTitle(title: String) = TextView(this).apply {
+        text = title; textSize = 14f
+        setTextColor(android.graphics.Color.rgb(35, 105, 190))
+        setTypeface(null, android.graphics.Typeface.BOLD)
+        setPadding(Ui.dp(context, 4), Ui.dp(context, 20), 0, Ui.dp(context, 8))
+    }
+
+    /** 白色圆角卡片，行之间一条分隔线。 */
+    private fun card(vararg rows: android.view.View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = android.graphics.drawable.GradientDrawable().apply {
+            cornerRadius = Ui.dp(this@BackupActivity, 14).toFloat()
+            setColor(android.graphics.Color.WHITE)
+        }
+        clipToOutline = true
+        rows.forEachIndexed { index, row ->
+            if (index > 0) addView(android.view.View(context).apply {
+                setBackgroundColor(android.graphics.Color.rgb(235, 238, 242))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(context, 1)).apply {
+                leftMargin = Ui.dp(this@BackupActivity, 16)
+                rightMargin = Ui.dp(this@BackupActivity, 16)
+            })
+            addView(row)
+        }
+    }
+
     private fun info(title: String, body: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(Ui.dp(context, 16), Ui.dp(context, 14), Ui.dp(context, 16), Ui.dp(context, 14))
-        setBackgroundColor(android.graphics.Color.WHITE)
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
         addView(TextView(context).apply {
-            text = title; textSize = 15f; setTextColor(android.graphics.Color.rgb(35, 45, 58))
+            text = title; textSize = 14f; setTextColor(android.graphics.Color.rgb(35, 45, 58))
             setTypeface(null, android.graphics.Typeface.BOLD)
         })
         addView(TextView(context).apply {
-            text = body; textSize = 13f; setTextColor(android.graphics.Color.rgb(115, 125, 138))
-            setPadding(0, Ui.dp(context, 6), 0, 0)
+            text = body; textSize = 12f; setTextColor(android.graphics.Color.rgb(125, 135, 148))
+            setPadding(0, Ui.dp(context, 4), 0, 0)
         })
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { bottomMargin = Ui.dp(this@BackupActivity, 10) }
     }
 
-    private fun action(label: String, run: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 16f; gravity = Gravity.CENTER
-        setTextColor(android.graphics.Color.rgb(35, 105, 190))
-        setPadding(Ui.dp(context, 16), Ui.dp(context, 17), Ui.dp(context, 16), Ui.dp(context, 17))
-        setBackgroundColor(android.graphics.Color.WHITE)
-        isClickable = true; isFocusable = true; setOnClickListener { run() }
-        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            .apply { topMargin = Ui.dp(this@BackupActivity, 8) }
+    private fun action(label: String, hint: String, run: () -> Unit) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+        addView(info(label, hint).apply { setPadding(0, 0, 0, 0) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addView(TextView(context).apply {
+            text = "›"; textSize = 20f; setTextColor(android.graphics.Color.rgb(150, 160, 172))
+        })
+        val out = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, out, true)
+        if (out.resourceId != 0) background = getDrawable(out.resourceId)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { run() }
     }
 
     companion object {

@@ -275,3 +275,9 @@
 
 - 修复 GeckoView 162 正文提取和画中画异步回调中的可空类型处理：对可空 `Throwable` 使用安全调用；`PageMetadata` 为空时按不可阅读处理并使用通用正文提取回退。
 - 不改变阅读模式、正文提取和画中画的既有交互、会话行为或触发时机。
+
+
+## 自动播放与设置页分组（0.21.11）
+
+- 自动播放：`Gecko.applyAutoplay` 按“禁止自动播放”写 `media.autoplay.default=5`，按“严格模式”（`BrowserPrefs.strictAutoplay`，默认关）写 `media.autoplay.blocking_policy=2`，关掉时清掉用户值。权限回调逻辑不变。
+- 设置页分组（以此为准）：账号 / 常用 / 视频和声音 / 跟踪防护 / 隐私增强 / 安全 / 省流量和省电 / 连接 / 数据与系统。备份页分组：本地文件 / 坚果云 / 说明。

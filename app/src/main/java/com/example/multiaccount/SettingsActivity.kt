@@ -40,6 +40,7 @@ class SettingsActivity : Activity() {
     private lateinit var translateValue: TextView
     private lateinit var trackingBox: LinearLayout
     private lateinit var dohServerValue: TextView
+    private lateinit var autoplayBox: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,183 +81,123 @@ class SettingsActivity : Activity() {
     private fun buildContent() {
         content.removeAllViews()
 
-        content.addView(sectionTitle("账号"))
+        content.addView(sectionTitle("账号", "点账号可重命名、清除数据或删除"))
         accountsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(accountsBox)
         refreshAccounts()
 
-        content.addView(sectionTitle("浏览器"))
-        searchValue = itemText("", 13f, Color.rgb(35, 105, 190))
-        translateValue = itemText("", 13f, Color.rgb(35, 105, 190))
+        content.addView(sectionTitle("常用"))
+        searchValue = valueText("")
+        translateValue = valueText("")
         addSettingGroup(content, listOf(
-            settingRow("默认搜索引擎", "选择在地址栏搜索时使用的服务", searchValue) { chooseSearchEngine() },
-            settingRow("网页翻译接口", "只在主动点击翻译按钮时联网", translateValue) { chooseTranslateEngine() },
-            switchRow("新标签打开搜索引擎首页", "关闭时新标签是空白页", BrowserPrefs.openHome(this)) { on ->
+            settingRow("默认搜索引擎", "", searchValue) { chooseSearchEngine() },
+            settingRow("网页翻译接口", "点翻译按钮时才联网", translateValue) { chooseTranslateEngine() },
+            switchRow("新标签打开搜索首页", "关闭时是空白页", BrowserPrefs.openHome(this)) { on ->
                 BrowserPrefs.setOpenHome(this, on)
             },
-            switchRow("下载前确认", "网页下载文件前先弹出确认窗口", BrowserPrefs.askDownload(this)) { on ->
+            switchRow("下载前确认", "", BrowserPrefs.askDownload(this)) { on ->
                 BrowserPrefs.setAskDownload(this, on)
             }
         ))
         refreshValues()
 
-        content.addView(sectionTitle("隐私与跟踪防护"))
+        content.addView(sectionTitle("视频和声音", "改完后刷新网页"))
+        autoplayBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(autoplayBox)
+        refreshAutoplaySettings()
+
+        content.addView(sectionTitle("跟踪防护"))
         trackingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(trackingBox)
         refreshTrackingSettings()
+
+        content.addView(sectionTitle("隐私增强"))
         addSettingGroup(content, listOf(
-            switchRow("清除网址跟踪参数",
-                "点击跨网站链接时去掉 fbclid、gclid 等跟踪参数。默认关闭；改完后对新的跳转生效。",
-                BrowserPrefs.stripTrackingParams(this)) { on ->
+            switchRow("清除网址跟踪参数", "去掉链接里的 fbclid、gclid 等", BrowserPrefs.stripTrackingParams(this)) { on ->
                 BrowserPrefs.setStripTrackingParams(this, on)
                 Gecko.applyStripTrackingParams(this)
             },
-            switchRow("全局隐私控制（GPC）",
-                "告诉网站不要出售或共享你的数据，网站不一定遵守。默认关闭；改完后刷新网页。",
-                BrowserPrefs.globalPrivacyControl(this)) { on ->
+            switchRow("全局隐私控制（GPC）", "要求网站不出售你的数据，网站不一定遵守", BrowserPrefs.globalPrivacyControl(this)) { on ->
                 BrowserPrefs.setGlobalPrivacyControl(this, on)
                 Gecko.applyGlobalPrivacyControl(this)
             },
-            switchRow("限制 WebRTC 暴露本地地址",
-                "网页通话只使用默认网络线路，不提供本机地址；部分语音、视频通话可能连不上。默认关闭；改完后刷新网页。",
-                BrowserPrefs.limitWebRtcAddresses(this)) { on ->
-                BrowserPrefs.setLimitWebRtcAddresses(this, on)
-                Gecko.applyWebRtcLimit(this)
-            },
-            switchRow("屏蔽远程字体",
-                "网页改用手机自带字体，部分网站的图标可能显示异常。默认关闭；改完后刷新网页。",
-                BrowserPrefs.blockRemoteFonts(this)) { on ->
-                BrowserPrefs.setBlockRemoteFonts(this, on)
-                Gecko.applyRemoteFonts(this)
-            },
-            switchRow("禁止预取下一页",
-                "不提前下载网页指定的下一页文件。默认关闭。",
-                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.NEXT_PAGE)) { on ->
-                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.NEXT_PAGE, on)
-                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.NEXT_PAGE)
-            },
-            switchRow("禁止 DNS 预解析",
-                "不提前查询网页里链接的域名地址。默认关闭。",
-                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.DNS)) { on ->
-                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.DNS, on)
-                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.DNS)
-            },
-            switchRow("禁止访问预测",
-                "不根据以往访问记录提前准备连接。默认关闭。",
-                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.PREDICTOR)) { on ->
-                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.PREDICTOR, on)
-                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.PREDICTOR)
-            },
-            switchRow("禁止预连接",
-                "点开网页前不提前建立连接；打开新页面可能略慢。默认关闭。",
-                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.PRECONNECT)) { on ->
-                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.PRECONNECT, on)
-                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.PRECONNECT)
-            },
-            switchRow("屏蔽 CSP 报告",
-                "网页违反它自己的安全策略时，不向网站指定的服务器发送报告。默认关闭；改完后刷新网页。",
-                BrowserPrefs.blockCspReports(this)) { on ->
-                BrowserPrefs.setBlockCspReports(this, on)
-                Gecko.applyCspReports(this)
-            },
-            switchRow("跳转跟踪防护",
-                "清除只靠中转跳转记录你的网站数据；开启后内核会定时检查清理。默认关闭。",
-                BrowserPrefs.bounceProtection(this)) { on ->
+            switchRow("跳转跟踪防护", "清除中转跳转网站的数据；内核会定时清理", BrowserPrefs.bounceProtection(this)) { on ->
                 BrowserPrefs.setBounceProtection(this, on)
                 Gecko.applyBounceProtection(this)
             },
-            switchRow("局域网访问防护",
-                "网站要访问局域网或本机服务时先问你，跟踪器直接拦。使用 fake-ip 代理时对走代理的网站基本不起作用。默认关闭（沿用内核默认）。",
-                BrowserPrefs.localAccessProtection(this)) { on ->
-                BrowserPrefs.setLocalAccessProtection(this, on)
-                Gecko.applyLocalAccessProtection(this)
+            switchRow("限制 WebRTC 暴露本地地址", "部分语音、视频通话可能连不上", BrowserPrefs.limitWebRtcAddresses(this)) { on ->
+                BrowserPrefs.setLimitWebRtcAddresses(this, on)
+                Gecko.applyWebRtcLimit(this)
+            },
+            switchRow("屏蔽远程字体", "部分网站图标可能显示异常", BrowserPrefs.blockRemoteFonts(this)) { on ->
+                BrowserPrefs.setBlockRemoteFonts(this, on)
+                Gecko.applyRemoteFonts(this)
+            },
+            switchRow("屏蔽 CSP 报告", "不向网站发送安全策略违规报告", BrowserPrefs.blockCspReports(this)) { on ->
+                BrowserPrefs.setBlockCspReports(this, on)
+                Gecko.applyCspReports(this)
             }
         ))
 
-        content.addView(sectionTitle("运行与安全"))
+        content.addView(sectionTitle("安全"))
         addSettingGroup(content, listOf(
-            switchRow("HTTPS-only 模式",
-                "自动将 HTTP 升级为 HTTPS；不支持 HTTPS 的网站会被阻止。默认关闭。",
-                BrowserPrefs.httpsOnly(this)) { on ->
+            switchRow("HTTPS-only 模式", "不支持 HTTPS 的网站会被阻止", BrowserPrefs.httpsOnly(this)) { on ->
                 BrowserPrefs.setHttpsOnly(this, on)
                 Gecko.applyHttpsOnly(this)
             },
-            switchRow("禁止自动播放",
-                "网页里的视频和声音要点一下才播放；改完后刷新网页。默认开启。",
-                BrowserPrefs.blockAutoplay(this)) { on ->
-                BrowserPrefs.setBlockAutoplay(this, on)
+            switchRow("局域网访问防护", "访问局域网或本机前先问你；fake-ip 代理下基本无效", BrowserPrefs.localAccessProtection(this)) { on ->
+                BrowserPrefs.setLocalAccessProtection(this, on)
+                Gecko.applyLocalAccessProtection(this)
             },
-            switchRow("后台标签继续播放媒体",
-                "切换到其他标签后，原标签的视频和音乐继续播放；开启后可能增加内存占用和耗电。",
-                BrowserPrefs.keepBackgroundMedia(this)) { on ->
-                BrowserPrefs.setKeepBackgroundMedia(this, on)
-            },
-            switchRow("通行密钥",
-                "关闭时网站检测不到通行密钥功能（安全密钥同样停用）；对所有账号生效，改完后刷新网页。",
-                BrowserPrefs.passkeys(this)) { on ->
+            switchRow("通行密钥", "关闭时安全密钥也停用；改完后刷新网页", BrowserPrefs.passkeys(this)) { on ->
                 BrowserPrefs.setPasskeys(this, on)
                 Gecko.applyPasskeys(this)
-            },
-            switchRow("诊断模式",
-                "开启后可导出诊断日志并记录网页加载阶段耗时；关闭时不采集这些诊断信息。",
-                BrowserPrefs.diagnostics(this)) { on ->
-                BrowserPrefs.setDiagnostics(this, on)
             }
         ))
 
-        content.addView(sectionTitle("连接设置"))
-        dohServerValue = itemText(Uri.parse(BrowserPrefs.dohServer(this)).host ?: BrowserPrefs.dohServer(this),
-            13f, Color.rgb(35, 105, 190))
+        content.addView(sectionTitle("省流量和省电"))
         addSettingGroup(content, listOf(
-            switchRow("禁用 HTTP/3",
-                "不用 QUIC/UDP，只走 TCP。好网络下可能略慢。",
-                BrowserPrefs.disableHttp3(this)) { on ->
-                BrowserPrefs.setDisableHttp3(this, on)
-                Gecko.applyHttp3(this)
+            switchRow("后台标签继续播放媒体", "开启后可能增加内存占用和耗电", BrowserPrefs.keepBackgroundMedia(this)) { on ->
+                BrowserPrefs.setKeepBackgroundMedia(this, on)
             },
-            switchRow("禁用 IPv6 DNS 查询",
-                "域名只解析 IPv4；只支持 IPv6 的网站打不开。",
-                BrowserPrefs.disableIpv6(this)) { on ->
-                BrowserPrefs.setDisableIpv6(this, on)
-                Gecko.applyIpv6(this)
-            },
-            switchRow("禁用 HTTPS 记录和 ECH",
-                "减少额外的 DNS 查询；访问的域名少一层加密保护。",
-                BrowserPrefs.disableHttpsRr(this)) { on ->
-                BrowserPrefs.setDisableHttpsRr(this, on)
-                Gecko.applyHttpsRr(this)
-            },
-            switchRow("安全 DNS（DoH）",
-                "使用下方指定的 HTTPS DNS 服务器解析网站域名；失败不回退系统 DNS（内核例外除外）。",
-                BrowserPrefs.dohEnabled(this)) { on ->
+            prefetchRow("禁止预取下一页", "不提前下载下一页", BrowserPrefs.Prefetch.NEXT_PAGE),
+            prefetchRow("禁止 DNS 预解析", "不提前查询链接的域名", BrowserPrefs.Prefetch.DNS),
+            prefetchRow("禁止访问预测", "不按访问记录提前连接", BrowserPrefs.Prefetch.PREDICTOR),
+            prefetchRow("禁止预连接", "打开新页面可能略慢", BrowserPrefs.Prefetch.PRECONNECT)
+        ))
+
+        content.addView(sectionTitle("连接", "改完后划掉应用重新打开，效果最完整"))
+        dohServerValue = valueText(Uri.parse(BrowserPrefs.dohServer(this)).host ?: BrowserPrefs.dohServer(this))
+        addSettingGroup(content, listOf(
+            switchRow("安全 DNS（DoH）", "失败时不回退系统 DNS", BrowserPrefs.dohEnabled(this)) { on ->
                 BrowserPrefs.setDohEnabled(this, on)
                 Gecko.applyDoh(this)
             },
-            settingRow("DoH 服务器地址",
-                "默认 Cloudflare；只接受 HTTPS 地址，清空后恢复默认。",
-                dohServerValue) { editDohServer() },
-            TextView(this).apply {
-                text = "改完后划掉应用重新打开，效果最完整。"
-                textSize = 11f
-                setTextColor(Color.rgb(125, 135, 148))
-                setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 10),
-                    Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 12))
+            settingRow("DoH 服务器地址", "默认 Cloudflare", dohServerValue) { editDohServer() },
+            switchRow("禁用 HTTP/3", "只走 TCP", BrowserPrefs.disableHttp3(this)) { on ->
+                BrowserPrefs.setDisableHttp3(this, on)
+                Gecko.applyHttp3(this)
+            },
+            switchRow("禁用 IPv6 DNS 查询", "只支持 IPv6 的网站会打不开", BrowserPrefs.disableIpv6(this)) { on ->
+                BrowserPrefs.setDisableIpv6(this, on)
+                Gecko.applyIpv6(this)
+            },
+            switchRow("禁用 HTTPS 记录和 ECH", "访问的域名少一层加密保护", BrowserPrefs.disableHttpsRr(this)) { on ->
+                BrowserPrefs.setDisableHttpsRr(this, on)
+                Gecko.applyHttpsRr(this)
             }
         ))
 
         content.addView(sectionTitle("数据与系统"))
         addSettingGroup(content, listOf(
-            settingRow("导入 Edge 收藏夹",
-                "选择 Edge 导出的 HTML 收藏夹文件；合并到现有书签并跳过重复网址。",
-                itemText("选择文件", 13f, Color.rgb(35, 105, 190))) { chooseEdgeBookmarks() },
-            settingRow("本地备份与恢复",
-                "加密导出或恢复账号、设置、书签、历史记录和密码库；不包含网站登录状态。",
-                itemText("打开", 13f, Color.rgb(35, 105, 190))) {
+            settingRow("备份与恢复", "本地文件或坚果云", valueText("")) {
                 startActivityForResult(Intent(this, BackupActivity::class.java), REQ_BACKUP)
             },
-            settingRow("设为默认浏览器",
-                "让其他应用打开的网页链接由本浏览器处理。",
-                itemText("系统设置", 13f, Color.rgb(35, 105, 190))) { openDefaultAppsSettings() }
+            settingRow("导入 Edge 收藏夹", "选择 HTML 文件，跳过重复网址", valueText("")) { chooseEdgeBookmarks() },
+            settingRow("设为默认浏览器", "打开系统设置", valueText("")) { openDefaultAppsSettings() },
+            switchRow("诊断模式", "开启后菜单里可导出诊断日志", BrowserPrefs.diagnostics(this)) { on ->
+                BrowserPrefs.setDiagnostics(this, on)
+            }
         ))
 
         val appVersion = try {
@@ -279,6 +220,30 @@ class SettingsActivity : Activity() {
             setOnClickListener { checkKernelUpdate(this) }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
+
+    /** 严格模式依赖“禁止自动播放”，总开关变化时只重画这一组。 */
+    private fun refreshAutoplaySettings() {
+        autoplayBox.removeAllViews()
+        val block = BrowserPrefs.blockAutoplay(this)
+        addSettingGroup(autoplayBox, listOf(
+            switchRow("禁止自动播放", "有声和静音视频都拦；点过页面后仍可能自动播放", block) { on ->
+                BrowserPrefs.setBlockAutoplay(this, on)
+                Gecko.applyAutoplay(this)
+                refreshAutoplaySettings()
+            },
+            switchRow("严格模式", "每个视频都要点一下才播；个别网站可能要多点一次",
+                block && BrowserPrefs.strictAutoplay(this), enabled = block) { on ->
+                BrowserPrefs.setStrictAutoplay(this, on)
+                Gecko.applyAutoplay(this)
+            }
+        ))
+    }
+
+    private fun prefetchRow(title: String, subtitle: String, item: BrowserPrefs.Prefetch) =
+        switchRow(title, subtitle, BrowserPrefs.prefetchBlocked(this, item)) { on ->
+            BrowserPrefs.setPrefetchBlocked(this, item, on)
+            Gecko.applyPrefetch(this, item)
+        }
 
     /**
      * 只在点击时联网：读版本清单和打包进来的内核版本比较，再读一份更新说明（有新版读新版的，
@@ -952,13 +917,17 @@ class SettingsActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun sectionTitle(title: String) = TextView(this).apply {
-        text = title
-        textSize = 14f
-        typeface = Typeface.DEFAULT_BOLD
-        setTextColor(Color.rgb(90, 105, 122))
-        setPadding(Ui.dp(context, 4), Ui.dp(context, 20), 0, Ui.dp(context, 10))
+    private fun sectionTitle(title: String, hint: String = "") = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(Ui.dp(context, 4), Ui.dp(context, 20), 0, Ui.dp(context, 8))
+        addView(itemText(title, 14f, Color.rgb(35, 105, 190), true))
+        if (hint.isNotEmpty()) addView(itemText(hint, 12f, Color.rgb(125, 135, 148)).apply {
+            setPadding(0, Ui.dp(context, 2), 0, 0)
+        })
     }
+
+    /** 行右侧的当前值。 */
+    private fun valueText(value: String) = itemText(value, 13f, Color.rgb(35, 105, 190))
 
     private fun settingRow(title: String, subtitle: String, value: TextView, action: () -> Unit) =
         LinearLayout(this).apply {
@@ -976,6 +945,9 @@ class SettingsActivity : Activity() {
             addView(value, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
+            addView(itemText("›", 20f, Color.rgb(150, 160, 172)).apply {
+                setPadding(Ui.dp(context, 8), 0, 0, 0)
+            })
             background = rowRipple()
             setOnClickListener { action() }
         }
@@ -1012,7 +984,7 @@ class SettingsActivity : Activity() {
     private fun rowLabels(title: String, subtitle: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         addView(itemText(title, 15f, Color.rgb(35, 45, 58), true))
-        addView(itemText(subtitle, 12f, Color.rgb(125, 135, 148)).apply {
+        if (subtitle.isNotEmpty()) addView(itemText(subtitle, 12f, Color.rgb(125, 135, 148)).apply {
             setPadding(0, Ui.dp(context, 4), 0, 0)
         })
     }
