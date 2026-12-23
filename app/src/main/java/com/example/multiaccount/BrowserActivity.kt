@@ -1251,7 +1251,7 @@ class BrowserActivity : Activity() {
             for (tab in tabs) releaseTabThumb(tab)
             // 即使系统只报告进入后台，也确保非当前会话不超过既定保留上限；
             // 不关闭当前标签，也不改变后台媒体开关的行为。
-            trimBackground()
+            trimBackground(MAX_BACKGROUND_HIDDEN)
             return
         }
         if (level < TRIM_MEMORY_RUNNING_LOW) return
@@ -1469,6 +1469,7 @@ class BrowserActivity : Activity() {
             val prevActive = prevIsPipSource || (keepBg && isStarted)
             prev.session?.let { holdActive(it, prevActive) }
             prev.session?.setActive(prevActive)
+            prev.session?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
             if (diagOn) {
                 diagEvent("切走标签 ${prev.id.take(8)}：后台媒体开关=$keepBg，isStarted=$isStarted，旧会话${if (prev.session != null) "有" else "无"}")
                 try {
@@ -1844,9 +1845,11 @@ class BrowserActivity : Activity() {
     private fun attach(s: GeckoSession) {
         if (geckoView.session !== s) {
             selectionBar.hide()
-            geckoView.releaseSession()
+            geckoView.releaseSession()?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
             geckoView.setSession(s)
         }
+        // 告诉内核当前标签最重要，退后台后尽量晚回收
+        s.setPriorityHint(GeckoSession.PRIORITY_HIGH)
         s.setActive(true)
     }
 
@@ -2081,12 +2084,12 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 默认后台最多保留 MAX_BACKGROUND 个会话；开启后台媒体播放时不回收标签会话。 */
-    private fun trimBackground() {
+    /** 默认后台最多保留 limit 个会话；开启后台媒体播放时不回收标签会话。 */
+    private fun trimBackground(limit: Int = MAX_BACKGROUND) {
         if (BrowserPrefs.keepBackgroundMedia(this)) return
         while (true) {
             val live = tabs.filter { it.session != null && it !== current && !PictureInPictureHost.isSource(it.session!!) }
-            if (live.size <= MAX_BACKGROUND) return
+            if (live.size <= limit) return
             val victim = live.minByOrNull { it.lastUsed } ?: return
             discardSession(victim)
         }
@@ -8160,6 +8163,8 @@ class BrowserActivity : Activity() {
 
         /** 后台最多保留几个还活着的会话（不含当前标签）。 */
         private const val MAX_BACKGROUND = 4
+        /** 应用退到后台时保留的后台会话数（不含当前标签）。 */
+        private const val MAX_BACKGROUND_HIDDEN = 2
         private const val BLANK = "about:blank"
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
         private const val SAFE_BROWSING_ERROR_PAGE = "resource://android/assets/safe_browsing_error.html"
