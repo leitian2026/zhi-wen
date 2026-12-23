@@ -450,8 +450,13 @@ class SettingsActivity : Activity() {
                     Gecko.applyTrackingProtection(this)
                     refreshTrackingSettings()
                 },
-                switchRow("严格社交跟踪拦截", "需要同时开启社交媒体跟踪；启用后会拦截社交跟踪内容。", BrowserPrefs.trackingStrictSocial(this)) { on ->
-                    BrowserPrefs.setTrackingStrictSocial(this, on)
+                switchRow(
+                    "严格社交跟踪拦截",
+                    "需要同时开启社交媒体跟踪；关闭基础社交跟踪时，此项会自动关闭并禁用。",
+                    BrowserPrefs.trackingStrictSocial(this) && BrowserPrefs.trackingSocial(this),
+                    enabled = BrowserPrefs.trackingSocial(this)
+                ) { on ->
+                    BrowserPrefs.setTrackingStrictSocial(this, on && BrowserPrefs.trackingSocial(this))
                     Gecko.applyTrackingProtection(this)
                     refreshTrackingSettings()
                 },
@@ -828,27 +833,33 @@ class SettingsActivity : Activity() {
         }
 
     /** 开关项：点整行或点开关都直接切换并保存。 */
-    private fun switchRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
-            isClickable = true
-            isFocusable = true
-            addView(rowLabels(title, subtitle),
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val toggle = Switch(context).apply {
-                contentDescription = title
-                isChecked = checked
-                setPadding(Ui.dp(context, 8), 0, 0, 0)
-                setOnCheckedChangeListener { _, on -> onChange(on) }
-            }
-            addView(toggle, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
-            background = rowRipple()
-            setOnClickListener { toggle.toggle() }
+    private fun switchRow(
+        title: String,
+        subtitle: String,
+        checked: Boolean,
+        enabled: Boolean = true,
+        onChange: (Boolean) -> Unit
+    ) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(Ui.dp(context, 16), Ui.dp(context, 12), Ui.dp(context, 16), Ui.dp(context, 12))
+        isClickable = enabled
+        isFocusable = enabled
+        addView(rowLabels(title, subtitle),
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val toggle = Switch(context).apply {
+            contentDescription = title
+            isChecked = checked
+            isEnabled = enabled
+            setPadding(Ui.dp(context, 8), 0, 0, 0)
+            setOnCheckedChangeListener { _, on -> onChange(on) }
         }
+        addView(toggle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ))
+        background = rowRipple()
+        setOnClickListener { if (enabled) toggle.toggle() }
+    }
 
     private fun rowLabels(title: String, subtitle: String) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
