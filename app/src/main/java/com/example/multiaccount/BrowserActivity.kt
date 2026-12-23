@@ -5597,59 +5597,55 @@ class BrowserActivity : Activity() {
         return GeckoResult.fromValue(session)
     }
 
-    /** 主菜单里的一个格子：图标 + 文字。 */
-    private class MenuCell(val id: Int, val label: String, val icon: Icon.Kind, val tint: Int)
+    /** 主菜单里的一个格子：图标 + 文字；不可用时保留固定位置并禁用点击。 */
+    private class MenuCell(
+        val id: Int, val label: String, val icon: Icon.Kind, val tint: Int,
+        val enabled: Boolean = true
+    )
 
     /**
-     * 菜单：锚定在三个点按钮上的面板（平板在右上角向下展开，手机在底栏向上展开）。
-     * 第一排四个常用入口（书签 / 历史 / 下载 / 设置），分隔线下面是四列网格，每个格子图标在上、文字在下。
-     * 每次点开时按当前标签状态重新生成，选中后先收起再执行。没有定时器，只由点击触发。
+     * 菜单：固定显示全部内置功能，按当前状态启用或置灰，不因功能可用性改变排列。
+     * 第一排四个常用入口；下面固定四列网格。扩展动作统一追加在内置功能之后。
      */
     private fun showBrowserMenu(anchor: View) {
         collectExtensionMenuActions()
         val tab = current
+        val hasPage = tab?.url != null
+        val hasSession = tab?.session != null
+        val chatAvailable = hasPage && !tab!!.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null
         val topCells = listOf(
             MenuCell(MENU_BOOKMARKS, "书签", Icon.Kind.STAR_FILLED, BLUE),
             MenuCell(MENU_HISTORY, "历史记录", Icon.Kind.HISTORY, BLUE),
             MenuCell(MENU_DOWNLOADS, "下载", Icon.Kind.DOWNLOAD, BLUE),
             MenuCell(MENU_SETTINGS, "设置", Icon.Kind.GEAR, BLUE)
         )
-        val cells = ArrayList<MenuCell>()
-        // 起始页、刷新、后退、前进、标签页和新建标签都有独立按钮，不在菜单重复放置。
-        if (tab != null && tab.url != null) {
-            cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
-            cells.add(MenuCell(MENU_JAVASCRIPT, if (tab.noJs) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab.noJs) BLUE else INK))
-            cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
-            cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
-            if (tab.session != null) {
-                cells.add(MenuCell(MENU_READER, "阅读模式", Icon.Kind.FILE, INK))
-                cells.add(MenuCell(MENU_EXTRACT, "提取正文", Icon.Kind.FILE, INK))
-                cells.add(MenuCell(MENU_PIP, "画中画播放", Icon.Kind.DESKTOP, INK))
-            }
-            if (!tab.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null) {
-                cells.add(MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK))
-                cells.add(
-                    MenuCell(
-                        MENU_YOUTUBE_CHAT_INLINE,
-                        if (tab.id in youtubeChatExpandedTabs) "收起下方聊天" else "下方展开聊天",
-                        Icon.Kind.CHAT, INK
-                    )
-                )
-            }
-        }
-        cells.add(MenuCell(MENU_RECENT_CLOSED, "最近关闭的标签页", Icon.Kind.UNDO, INK))
-        if (tab != null) cells.add(MenuCell(MENU_PASSWORDS, "密码管理", Icon.Kind.KEY, INK))
-        // 收进主菜单的扩展：排在扩展管理前面
+        // 内置功能顺序固定。不可用项仍占据原格子，避免后续图标因页面状态变化而移动。
+        val cells = arrayListOf(
+            MenuCell(MENU_DESKTOP, if (tab?.desktop == true) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK, hasPage),
+            MenuCell(MENU_JAVASCRIPT, if (tab?.noJs == true) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab?.noJs == true) BLUE else INK, hasPage),
+            MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK, hasPage),
+            MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK, hasPage),
+            MenuCell(MENU_READER, "阅读模式", Icon.Kind.FILE, INK, hasSession),
+            MenuCell(MENU_EXTRACT, "提取正文", Icon.Kind.FILE, INK, hasSession),
+            MenuCell(MENU_PIP, "画中画播放", Icon.Kind.DESKTOP, INK, hasSession),
+            MenuCell(MENU_YOUTUBE_CHAT, "聊天（新标签）", Icon.Kind.CHAT, INK, chatAvailable),
+            MenuCell(MENU_YOUTUBE_CHAT_INLINE,
+                if (tab != null && tab.id in youtubeChatExpandedTabs) "收起下方聊天" else "下方展开聊天",
+                Icon.Kind.CHAT, INK, chatAvailable),
+            MenuCell(MENU_RECENT_CLOSED, "最近关闭的标签页", Icon.Kind.UNDO, INK),
+            MenuCell(MENU_PASSWORDS, "密码管理", Icon.Kind.KEY, INK, tab != null),
+            MenuCell(MENU_EXTENSIONS, "扩展管理", Icon.Kind.PUZZLE, INK),
+            MenuCell(MENU_EXT_RECOVER, "恢复扩展进程", Icon.Kind.REFRESH, INK, BrowserExtensions.canRecover()),
+            MenuCell(MENU_DIAG, "导出诊断日志", Icon.Kind.FILE, INK, diagOn)
+        )
+        // 扩展动作放在固定内置菜单之后，扩展数量变化不会挤动内置功能的位置。
         for ((i, entry) in extensionMenuActions.withIndex()) {
             val badgeText = entry.second.badgeText?.takeIf { it.isNotBlank() }
             val name = entry.first.metaData.name ?: entry.first.id
-            cells.add(MenuCell(MENU_EXT_BASE + i, if (badgeText != null) "$name（$badgeText）" else name, Icon.Kind.PUZZLE, INK))
+            cells.add(MenuCell(MENU_EXT_BASE + i,
+                if (badgeText != null) "$name（$badgeText）" else name,
+                Icon.Kind.PUZZLE, INK, entry.second.enabled))
         }
-        cells.add(MenuCell(MENU_EXTENSIONS, "扩展管理", Icon.Kind.PUZZLE, INK))
-        if (BrowserExtensions.canRecover()) {
-            cells.add(MenuCell(MENU_EXT_RECOVER, "恢复扩展进程", Icon.Kind.REFRESH, INK))
-        }
-        if (diagOn) cells.add(MenuCell(MENU_DIAG, "导出诊断日志", Icon.Kind.FILE, INK))
 
         var popup: PopupWindow? = null
         val pick: (Int) -> Unit = { id ->
@@ -5661,15 +5657,18 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(4), dp(12), dp(4), dp(12))
             minimumHeight = dp(84)
-            background = rowRipple()
-            setOnClickListener { pick(c.id) }
+            background = if (c.enabled) rowRipple() else null
+            isEnabled = c.enabled
+            isClickable = c.enabled
+            if (c.enabled) setOnClickListener { pick(c.id) }
+            val color = if (c.enabled) c.tint else MUTED
             addView(ImageView(this@BrowserActivity).apply {
-                setImageDrawable(Icon(c.icon, c.tint, dp(24)))
+                setImageDrawable(Icon(c.icon, color, dp(24)))
             }, LinearLayout.LayoutParams(dp(24), dp(24)))
             addView(TextView(this@BrowserActivity).apply {
                 text = c.label
                 textSize = 12f
-                setTextColor(INK)
+                setTextColor(color)
                 gravity = Gravity.CENTER
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
