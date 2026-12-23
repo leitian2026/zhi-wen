@@ -59,7 +59,11 @@ object LocalBackup {
         return key.toCharArray()
     }
 
-    fun export(context: android.content.Context, password: CharArray): ByteArray {
+    fun export(
+        context: android.content.Context,
+        password: CharArray,
+        trackingPermissions: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>
+    ): ByteArray {
         require(password.size >= 10) { "备份密码至少需要 10 个字符" }
         val unreadableCount = PasswordVault.unreadableCount(context)
         require(unreadableCount == 0) {
@@ -100,6 +104,19 @@ object LocalBackup {
         val accountsText = context.getSharedPreferences("envs", android.content.Context.MODE_PRIVATE)
             .getString("list", "[]") ?: "[]"
         val accounts = JSONArray(accountsText)
+        val accountIds = (0 until accounts.length()).mapNotNull { index ->
+            accounts.optJSONObject(index)?.optString("id")?.takeIf { it.isNotBlank() }
+        }.toSet()
+        val trackingExceptions = JSONArray()
+        for (permission in trackingPermissions) {
+            if (permission.permission != org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING ||
+                permission.value != org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW ||
+                permission.privateMode ||
+                (permission.contextId != null && permission.contextId !in accountIds)
+            ) continue
+            trackingExceptions.put(permission.toJson())
+        }
+        root.put("tracking_exceptions", trackingExceptions)
         val logins = JSONArray()
         for (i in 0 until accounts.length()) {
             val accountId = accounts.getJSONObject(i).optString("id")
@@ -121,7 +138,12 @@ object LocalBackup {
         return encrypted
     }
 
-    fun restore(context: android.content.Context, encrypted: ByteArray, password: CharArray) {
+    fun restore(
+        context: android.content.Context,
+        encrypted: ByteArray,
+        password: CharArray,
+        currentTrackingPermissions: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>
+    ) {
         val root = JSONObject(String(decrypt(encrypted, password), Charsets.UTF_8))
         require(root.optString("format") == FORMAT) { "这不是知文浏览器备份文件" }
         require(root.optInt("version") == VERSION) { "暂不支持此备份版本" }
@@ -189,6 +211,27 @@ object LocalBackup {
         }
         PasswordVault.validateForRestore(logins, accountIds)
 
+        // ContentPermission 自带 Gecko 的站点主体信息；只接受普通浏览模式下、
+        // 当前备份账号环境内的“允许跟踪”例外，不能从任意 URL 自行构造权限。
+        val trackingExceptions = ArrayList<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>()
+        val savedTrackingExceptions = root.optJSONArray("tracking_exceptions") ?: JSONArray()
+        val seenTrackingExceptions = HashSet<String>()
+        for (i in 0 until savedTrackingExceptions.length()) {
+            val json = savedTrackingExceptions.getJSONObject(i)
+            val permission = org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.fromJson(json)
+                ?: error("备份中的网站防护例外无效")
+            val uri = android.net.Uri.parse(permission.uri)
+            require(
+                permission.permission == org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING &&
+                    permission.value == org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW &&
+                    !permission.privateMode &&
+                    (permission.contextId == null || permission.contextId in accountIds) &&
+                    (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+            ) { "备份包含无效或不属于当前账号的网站防护例外" }
+            require(seenTrackingExceptions.add(json.toString())) { "备份中的网站防护例外重复" }
+            trackingExceptions.add(permission)
+        }
+
         // 先完整保存当前状态。SharedPreferences 与 SQLite 没有共同事务，
         // 因此任何一步失败都显式恢复全部原数据。
         require(PasswordVault.unreadableCount(context) == 0) { "当前密码库存在无法解密的记录，无法安全执行覆盖恢复" }
@@ -215,6 +258,7 @@ object LocalBackup {
         try {
             for ((name, values) in replacements) writePreferences(context, name, values)
             PasswordVault.replaceAll(context, logins)
+            replaceTrackingPermissions(context, currentTrackingPermissions, trackingExceptions)
         } catch (failure: Throwable) {
             var rollbackFailure: Throwable? = null
             for ((name, values) in oldPreferences) {
@@ -229,12 +273,39 @@ object LocalBackup {
             } catch (e: Throwable) {
                 if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
             }
+            try {
+                replaceTrackingPermissions(
+                    context,
+                    currentTrackingPermissions + trackingExceptions,
+                    currentTrackingPermissions.filter {
+                        it.permission == org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING &&
+                            !it.privateMode && it.value != org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                    }
+                )
+            } catch (e: Throwable) {
+                if (rollbackFailure == null) rollbackFailure = e else rollbackFailure.addSuppressed(e)
+            }
             if (rollbackFailure != null) {
                 failure.addSuppressed(rollbackFailure)
                 throw IllegalStateException("恢复失败，且原数据回滚也未能完整完成；请勿清除应用数据。", failure)
             }
             throw failure
         }
+    }
+
+    private fun replaceTrackingPermissions(
+        context: android.content.Context,
+        existing: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>,
+        desired: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>
+    ) {
+        val controller = Gecko.runtime(context.applicationContext).storageController
+        val trackingType = org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING
+        val prompt = org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+        val allow = org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+        // 先清除目标设备已有的跟踪例外，再写入备份中的例外，保证恢复是替换而非合并。
+        existing.filter { it.permission == trackingType && !it.privateMode && it.value != prompt }
+            .forEach { controller.setPermission(it, prompt) }
+        desired.forEach { controller.setPermission(it, allow) }
     }
 
     private fun writePreferences(
