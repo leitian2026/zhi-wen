@@ -721,7 +721,9 @@ class BrowserActivity : Activity() {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this@BrowserActivity)) {
+            if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this@BrowserActivity) &&
+                !PictureInPictureHost.isSource(session)
+            ) {
                 // 后台标签发生了新导航，旧页面快照不再对应当前网址。
                 tab.sessionState = null
                 tab.sessionStateJson = null
@@ -1352,6 +1354,7 @@ class BrowserActivity : Activity() {
             for (tab in tabs) tab.session?.webExtensionController?.setActionDelegate(extension, null)
         }
         for (t in tabs) {
+            t.session?.let { PictureInPictureHost.closeForSource(it) }
             t.session?.close()
             t.session = null
         }
@@ -1442,7 +1445,8 @@ class BrowserActivity : Activity() {
             }
             if (webFullScreen && fullScreenSession === prev.session) exitWebFullScreen()
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
-            if (!keepBg && prev.url != null && (prev.loading || prev.pendingUri != null)) {
+            val prevIsPipSource = prev.session?.let { PictureInPictureHost.isSource(it) } == true
+            if (!keepBg && !prevIsPipSource && prev.url != null && (prev.loading || prev.pendingUri != null)) {
                 // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
                 // 旧快照可能仍指向上一次完成的页面，不能在切回时优先恢复它。
                 prev.sessionState = null
@@ -1457,8 +1461,10 @@ class BrowserActivity : Activity() {
                 if (diagOn) diagEvent("后台标签加载已停止，切回时重新加载：${prev.id.take(8)}")
             }
             // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
-            prev.session?.let { holdActive(it, keepBg && isStarted) }
-            prev.session?.setActive(keepBg && isStarted)
+            // 画中画来源始终保持活跃，否则小窗里的视频会跟着暂停
+            val prevActive = prevIsPipSource || (keepBg && isStarted)
+            prev.session?.let { holdActive(it, prevActive) }
+            prev.session?.setActive(prevActive)
             if (diagOn) {
                 diagEvent("切走标签 ${prev.id.take(8)}：后台媒体开关=$keepBg，isStarted=$isStarted，旧会话${if (prev.session != null) "有" else "无"}")
                 try {
@@ -1474,7 +1480,8 @@ class BrowserActivity : Activity() {
         current = tab
         tab.lastUsed = ++seq
         // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
-        tab.session?.let { clearHold(it) }
+        // 画中画来源的标记留着：退后台时视图销毁画面也不能把它停用
+        tab.session?.let { if (!PictureInPictureHost.isSource(it)) clearHold(it) }
 
         val url = tab.url
         var s = tab.session
@@ -1916,6 +1923,24 @@ class BrowserActivity : Activity() {
         session.sessionPictureInPicture.setKeepActive(false)
     }
 
+    private val pipListener = object : PictureInPictureHost.Listener {
+        override fun onPipExpand(source: GeckoSession) {
+            val tab = tabs.firstOrNull { it.session === source } ?: return
+            if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+            if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
+            hideDownloadsPage()
+            hideSuggestions()
+            if (tab !== current) selectTab(tab)
+        }
+
+        /** 按“当前标签且在前台，或开了后台播放”恢复来源会话的活跃状态。 */
+        override fun onPipClosed(source: GeckoSession) {
+            clearHold(source)
+            val tab = tabs.firstOrNull { it.session === source } ?: return
+            source.setActive((isStarted && tab === current) || BrowserPrefs.keepBackgroundMedia(this@BrowserActivity))
+        }
+    }
+
     /** 用户主动触发内核正文提取；提取期间不注入脚本，也不改变原网页会话。 */
     @Suppress("UnsafeOptInUsageError")
     private fun extractCurrentPage(openReader: Boolean) {
@@ -1980,6 +2005,8 @@ class BrowserActivity : Activity() {
         )
     }
 
+    private var pipLaunchReceived = false
+
     @Suppress("UnsafeOptInUsageError")
     private fun requestPictureInPicture() {
         val tab = current ?: return
@@ -1995,8 +2022,16 @@ class BrowserActivity : Activity() {
             Toast.makeText(this, "已有画中画窗口正在播放", Toast.LENGTH_SHORT).show()
             return
         }
+        pipLaunchReceived = false
         session.sessionPictureInPicture.request().accept(
-            { _ -> },
+            { _ ->
+                // 没有可用视频时内核也按成功返回，只是从不回调开窗
+                runOnUiThread {
+                    if (!pipLaunchReceived && !isDestroyed) {
+                        Toast.makeText(this, "没有可以画中画播放的视频，请先播放视频", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
             { error ->
                 runOnUiThread {
                     Toast.makeText(this, "无法开启画中画：${error?.message ?: "当前没有可用视频"}", Toast.LENGTH_SHORT).show()
@@ -2007,6 +2042,7 @@ class BrowserActivity : Activity() {
 
     @Suppress("UnsafeOptInUsageError")
     private fun openPictureInPicture(tab: Tab, session: GeckoSession, token: String) {
+        pipLaunchReceived = true
         if (token.isBlank() || tab.session !== session || !tabs.contains(tab)) return
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             session.sessionPictureInPicture.exit()
@@ -2025,7 +2061,7 @@ class BrowserActivity : Activity() {
             // placement token 只在当前请求处理期间有效，必须在 delegate 回调返回前创建并 open 克隆会话。
             clone = GeckoSession(GeckoSessionSettings.Builder().pictureInPictureToken(token).build())
             clone.open(Gecko.runtime(this))
-            PictureInPictureHost.prepare(session, tab.id, clone)
+            PictureInPictureHost.prepare(session, clone, pipListener)
             startActivity(Intent(this, PictureInPictureActivity::class.java))
         } catch (error: Exception) {
             clone?.let { runCatching { it.close() } }
@@ -4209,7 +4245,9 @@ class BrowserActivity : Activity() {
             syncBackgroundTaskScheduler()
             return // 期间又发起了新的加载，只认最后一次
         }
-        if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this)) {
+        if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this) &&
+            tab.session?.let { PictureInPictureHost.isSource(it) } != true
+        ) {
             tab.pendingUri = null
             tab.reloadOnSelect = true
             diagLoadEvent(tab, "startLoad 取消：标签已在后台，切回时重新加载")

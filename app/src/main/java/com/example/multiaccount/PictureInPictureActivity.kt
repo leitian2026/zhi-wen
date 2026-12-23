@@ -2,6 +2,7 @@ package com.example.multiaccount
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Rational
@@ -18,6 +19,7 @@ class PictureInPictureActivity : Activity() {
     private var enteredPictureInPicture = false
     private var notifySourceOnClose = true
     private var cleaned = false
+    private var stopped = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,11 +60,27 @@ class PictureInPictureActivity : Activity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (!isInPictureInPictureMode && enteredPictureInPicture) finish()
+        if (!isInPictureInPictureMode && enteredPictureInPicture) {
+            // 点“放大”时界面仍在显示；点关闭时系统会先走 onStop
+            if (!stopped && !isFinishing) returnToSource()
+            finish()
+        }
+    }
+
+    private fun returnToSource() {
+        if (!PictureInPictureHost.expand(this)) return
+        startActivity(Intent(this, BrowserActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopped = false
     }
 
     override fun onStop() {
         super.onStop()
+        stopped = true
         if (!isInPictureInPictureMode && !isFinishing) finish()
     }
 
@@ -92,11 +110,19 @@ class PictureInPictureActivity : Activity() {
 /** 唯一画中画窗口的进程内会话关联，不写盘、不启动后台任务。 */
 @Suppress("UnsafeOptInUsageError")
 internal object PictureInPictureHost {
+    /** 由浏览器主界面实现，窗口关闭 / 放大时回调（主线程）。 */
+    interface Listener {
+        fun onPipExpand(source: GeckoSession)
+        fun onPipClosed(source: GeckoSession)
+    }
+
+    private var listener: Listener? = null
     @Volatile private var sourceSession: GeckoSession? = null
     @Volatile private var pipActivity: java.lang.ref.WeakReference<PictureInPictureActivity>? = null
     @Volatile private var pipSession: GeckoSession? = null
 
-    fun prepare(source: GeckoSession, tabId: String, clone: GeckoSession) {
+    fun prepare(source: GeckoSession, clone: GeckoSession, listener: Listener) {
+        this.listener = listener
         sourceSession = source
         pipSession = clone
     }
@@ -113,6 +139,14 @@ internal object PictureInPictureHost {
         if (sourceSession === source) pipActivity?.get()?.closeFromGecko()
     }
 
+    fun expand(activity: PictureInPictureActivity): Boolean {
+        if (pipActivity?.get() !== activity) return false
+        val source = sourceSession ?: return false
+        val current = listener ?: return false
+        current.onPipExpand(source)
+        return true
+    }
+
     fun closeForSource(source: GeckoSession) {
         if (sourceSession !== source) return
         val activity = pipActivity?.get()
@@ -120,6 +154,7 @@ internal object PictureInPictureHost {
         sourceSession = null
         pipActivity = null
         pipSession = null
+        listener = null
         runCatching { source.sessionPictureInPicture.exit() }
         runCatching { source.sessionPictureInPicture.setKeepActive(false) }
         if (activity != null) activity.closeFromGecko()
@@ -132,19 +167,21 @@ internal object PictureInPictureHost {
         sourceSession = null
         pipSession = null
         pipActivity = null
+        listener = null
         clone?.let { runCatching { it.close() } }
     }
 
     fun activityDestroyed(activity: PictureInPictureActivity, notifySource: Boolean) {
         if (pipActivity?.get() !== activity) return
         val source = sourceSession
+        val closedListener = listener
         sourceSession = null
         pipActivity = null
         pipSession = null
+        listener = null
         if (source != null) {
             if (notifySource) runCatching { source.sessionPictureInPicture.exit() }
-            runCatching { source.sessionPictureInPicture.setKeepActive(false) }
-            source.setActive(false)
+            closedListener?.onPipClosed(source)
         }
     }
 }

@@ -42,7 +42,7 @@
 
         <activity
             android:name=".PictureInPictureActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale"
             android:exported="false"
             android:launchMode="singleTop"
             android:supportsPictureInPicture="true" />
