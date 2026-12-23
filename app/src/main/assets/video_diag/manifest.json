@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "知文安全浏览器视频诊断",
+  "version": "1.0",
+  "description": "仅诊断模式启用：记录 YouTube 视频的加载、缓冲和播放时间点",
+  "browser_specific_settings": { "gecko": { "id": "video-diag@multiaccount.local" } },
+  "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],
+  "content_scripts": [
+    {
+      "matches": ["https://*.youtube.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

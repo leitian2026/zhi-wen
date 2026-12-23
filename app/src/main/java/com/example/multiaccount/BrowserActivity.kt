@@ -350,6 +350,11 @@ class BrowserActivity : Activity() {
     private var extensionPopupView: GeckoView? = null
     /** 诊断模式（设置里的开关）；onCreate / onStart 读一次，不在每次点击时读盘。 */
     private var diagOn = false
+    /** 视频诊断扩展，只在诊断模式下启用。 */
+    private val videoDiag = VideoDiag(
+        sessions = { tabs.mapNotNull { t -> t.session?.let { t.id to it } } },
+        onLine = { diagEvent(it) }
+    )
     /** 诊断模式开着时记录的关键事件（只在主线程读写，最多 DIAG_EVENT_MAX 条，进程结束就没了）。 */
     private val diagEvents = ArrayList<String>()
     private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -866,6 +871,7 @@ class BrowserActivity : Activity() {
         geckoActivityResultDelegate = GeckoActivityResultDelegate(this)
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         updateDiagnosticStatus()
+        videoDiag.sync(this, diagOn, extensionController)
         // 扩展在 GeckoRuntime 启动时已经由内核加载；list() 只用于取得对象并绑定应用委托。
         // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
         // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
@@ -1166,6 +1172,7 @@ class BrowserActivity : Activity() {
         if (diag != diagOn) {
             diagOn = diag
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
+            videoDiag.sync(this, diag, extensionController)
         }
         updateDiagnosticStatus()
         // 设置页可修改全局跟踪防护；返回前台时同步刷新地址栏盾牌状态。
@@ -1352,6 +1359,7 @@ class BrowserActivity : Activity() {
         youtubeChatPending.clear()
         translationInjector.release()
         youtubeChatInjector.release()
+        videoDiag.release()
         for (extension in installedExtensions.values) {
             extension.setActionDelegate(null)
             extension.setTabDelegate(null)
@@ -1694,6 +1702,7 @@ class BrowserActivity : Activity() {
             { tab.url?.let { hostOf(it) } ?: "网页提示" },
             { tab === current && tab.session === it }
         ) { tab.envId })
+        videoDiag.bind(tab.id, s)
         return s
     }
 
@@ -5221,6 +5230,8 @@ class BrowserActivity : Activity() {
                         if (!youtubeChatRequested && extension.metaData.enabled) builtInsToDisable.add(extension)
                         continue
                     }
+                    // 视频诊断扩展由 VideoDiag 自己管，不算用户扩展
+                    if (extension.id == VideoDiag.ID) continue
                     if (!extension.metaData.enabled) continue
                     installedExtensions[extension.id] = extension
                     extensionDefaults[extension.id] = ExtensionActions()
