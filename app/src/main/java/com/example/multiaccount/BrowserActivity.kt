@@ -38,6 +38,8 @@ import android.view.MotionEvent
 import android.graphics.Outline
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -237,6 +239,11 @@ class BrowserActivity : Activity() {
     /** 标签条的视图只在第一次进入平板布局时才创建。 */
     private var stripBuilt = false
     private var tablet = false
+    /** 当前网页是否请求了全屏；只隐藏浏览器工具栏，不改变标签或会话状态。 */
+    private var webFullScreen = false
+    private var fullScreenSession: GeckoSession? = null
+    private var savedSystemUiVisibility: Int? = null
+    private var savedSystemBarsBehavior: Int? = null
 
     // 起始页快捷方式（所有账号共用一份；点开时用的是当前标签自己的账号会话）
     private lateinit var shortcutStore: ShortcutStore
@@ -536,6 +543,11 @@ class BrowserActivity : Activity() {
     }
 
     private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
+        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+            if (tab.session !== session || tab !== current) return
+            setWebFullScreen(session, fullScreen)
+        }
+
         override fun onContextMenu(
             session: GeckoSession,
             screenX: Int,
@@ -1195,6 +1207,10 @@ class BrowserActivity : Activity() {
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        if (webFullScreen) {
+            exitWebFullScreen()
+            return
+        }
         if (accountPickerPopup?.isShowing == true) {
             accountPickerPopup?.dismiss()
             accountPickerPopup = null
@@ -1259,6 +1275,7 @@ class BrowserActivity : Activity() {
         PasswordVault.activeAccountId = tab.envId
         val prev = current
         if (prev != null && prev !== tab) {
+            if (webFullScreen && fullScreenSession === prev.session) exitWebFullScreen()
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
             if (!keepBg && prev.url != null && (prev.loading || prev.pendingUri != null)) {
                 // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
@@ -3250,6 +3267,84 @@ class BrowserActivity : Activity() {
         setViewWidth(startSearch, if (wide) dp(520) else MATCH)
         if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
         if (wide) ensureStrip()
+        if (webFullScreen) {
+            topBar.visibility = View.GONE
+            tabStrip.visibility = View.GONE
+            bottomBar.visibility = View.GONE
+            if (::translateBar.isInitialized) translateBar.visibility = View.GONE
+        }
+    }
+
+    /** GeckoView 的网页全屏回调；工具栏隐藏 / 恢复沿用当前手机或平板布局。 */
+    private fun setWebFullScreen(session: GeckoSession, fullScreen: Boolean) {
+        if (fullScreen) {
+            if (session !== current?.session) return
+            if (webFullScreen && fullScreenSession === session) return
+            webFullScreen = true
+            fullScreenSession = session
+            if (::findBar.isInitialized && findBar.visibility == View.VISIBLE) closeFind()
+            if (::selectionBar.isInitialized) selectionBar.hide()
+            if (::topBar.isInitialized) {
+                topBar.visibility = View.GONE
+                tabStrip.visibility = View.GONE
+                bottomBar.visibility = View.GONE
+                if (::translateBar.isInitialized) translateBar.visibility = View.GONE
+            }
+            setSystemBarsHidden(true)
+        } else {
+            if (fullScreenSession !== session) return
+            webFullScreen = false
+            fullScreenSession = null
+            setSystemBarsHidden(false)
+            if (::topBar.isInitialized) {
+                applyLayoutMode()
+                if (::translateBar.isInitialized) updateTranslateBar()
+            }
+        }
+    }
+
+    private fun exitWebFullScreen() {
+        val session = fullScreenSession ?: return
+        session.exitFullScreen()
+        setWebFullScreen(session, false)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSystemBarsHidden(hidden: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val controller = window.insetsController
+            if (controller != null) {
+                if (hidden) {
+                    if (savedSystemBarsBehavior == null) savedSystemBarsBehavior = controller.systemBarsBehavior
+                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsets.Type.systemBars())
+                } else {
+                    controller.show(WindowInsets.Type.systemBars())
+                    savedSystemBarsBehavior?.let { controller.systemBarsBehavior = it }
+                    savedSystemBarsBehavior = null
+                }
+            }
+        } else {
+            val decor = window.decorView
+            val flags = View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            if (hidden) {
+                if (savedSystemUiVisibility == null) savedSystemUiVisibility = decor.systemUiVisibility
+                decor.systemUiVisibility = decor.systemUiVisibility or flags
+            } else {
+                savedSystemUiVisibility?.let { decor.systemUiVisibility = it }
+                savedSystemUiVisibility = null
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && webFullScreen) setSystemBarsHidden(true)
     }
 
     private fun setViewWidth(v: View, width: Int) {
@@ -4398,6 +4493,10 @@ class BrowserActivity : Activity() {
     /** 按当前标签的状态刷新翻译栏：没打开就隐藏；文字和按钮没变就不重设。 */
     private fun updateTranslateBar() {
         if (!::translateBar.isInitialized) return
+        if (webFullScreen) {
+            translateBar.visibility = View.GONE
+            return
+        }
         val tab = current
         if (tab == null || tab.url == null || tab.id !in translateBarTabs) {
             if (translateBar.visibility != View.GONE) translateBar.visibility = View.GONE
