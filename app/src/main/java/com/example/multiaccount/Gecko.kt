@@ -33,6 +33,7 @@ object Gecko {
             }
             runtime = created
             applyPasskeys(context)
+            applyHttp3(context.applicationContext)
             return created
         }
     }
@@ -52,6 +53,19 @@ object Gecko {
                 org.mozilla.geckoview.GeckoRuntimeSettings.ALLOW_ALL
             }
         )
+    }
+
+    /**
+     * 应用 HTTP/3 开关。Runtime 未启动时不创建它；只在内核启动和用户切换设置时调用。
+     */
+    fun applyHttp3(context: Context) {
+        runtime?.let {
+            GeckoPreferenceController.setGeckoPref(
+                "network.http.http3.enable",
+                !BrowserPrefs.disableHttp3(context.applicationContext),
+                GeckoPreferenceController.PREF_BRANCH_USER
+            ).accept({ _ -> }, { error -> Log.w("Gecko", "设置 HTTP/3 开关失败", error) })
+        }
     }
 
     /**

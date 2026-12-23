@@ -18,6 +18,7 @@ object BrowserPrefs {
     private const val KEY_BACKGROUND_MEDIA = "background_media_playback"
     private const val KEY_PASSKEYS = "passkeys"
     private const val KEY_HTTPS_ONLY = "https_only"
+    private const val KEY_DISABLE_HTTP3 = "disable_http3"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
@@ -271,6 +272,16 @@ object BrowserPrefs {
     fun setHttpsOnly(context: Context, value: Boolean) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_HTTPS_ONLY, value).apply()
+    }
+
+    /** 是否禁用 HTTP/3；默认关闭。 */
+    fun disableHttp3(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISABLE_HTTP3, false)
+
+    fun setDisableHttp3(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DISABLE_HTTP3, value).apply()
     }
 
     /**

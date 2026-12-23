@@ -105,6 +105,12 @@ class SettingsActivity : Activity() {
 
         content.addView(sectionTitle("运行与安全"))
         addSettingGroup(content, listOf(
+            switchRow("禁用 HTTP/3",
+                "关闭 HTTP/3 协议；默认关闭。",
+                BrowserPrefs.disableHttp3(this)) { on ->
+                BrowserPrefs.setDisableHttp3(this, on)
+                Gecko.applyHttp3(this)
+            },
             switchRow("HTTPS-only 模式",
                 "自动将 HTTP 升级为 HTTPS；不支持 HTTPS 的网站会被阻止。默认关闭。",
                 BrowserPrefs.httpsOnly(this)) { on ->
