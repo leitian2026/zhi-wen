@@ -3655,7 +3655,7 @@ class BrowserActivity : Activity() {
     // ───────────────────────── 用户操作 ─────────────────────────
 
     /** 后退按钮能不能点：网页有后退历史，或者正显示起始页（后退回到离开的网页）。 */
-    private fun navBackEnabled(tab: Tab) = tab.atHome || (tab.url != null && tab.canGoBack)
+    private fun navBackEnabled(tab: Tab) = tab.atHome || (tab.url != null && (tab.canGoBack || tab.title == "HTTPS-only 模式"))
 
     /** 前进按钮能不能点：显示起始页时不能前进。 */
     private fun navForwardEnabled(tab: Tab) = tab.url != null && tab.canGoForward
@@ -3664,6 +3664,10 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         if (tab.atHome) {
             restoreFromHome(tab)
+            return
+        }
+        if (tab.title == "HTTPS-only 模式" && !tab.canGoBack) {
+            goHome(viaBack = true)
             return
         }
         if (tab.canGoBack) tab.session?.goBack()
