@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
 /** 可迁移的本地备份：白名单 SharedPreferences + 账号密码库；不包含 Cookie / 网站缓存。 */
 object LocalBackup {
     private const val FORMAT = "zhi-wen-local-backup"
-    private const val VERSION = 1
+    private const val VERSION = 2
     private const val ITERATIONS = 240_000
     const val MAX_BACKUP_BYTES = 64 * 1024 * 1024
     const val MAX_RECOVERY_KEY_BYTES = 16 * 1024
@@ -146,7 +146,7 @@ object LocalBackup {
     ) {
         val root = JSONObject(String(decrypt(encrypted, password), Charsets.UTF_8))
         require(root.optString("format") == FORMAT) { "这不是知文浏览器备份文件" }
-        require(root.optInt("version") == VERSION) { "暂不支持此备份版本" }
+        require(root.optInt("version") in 1..VERSION) { "暂不支持此备份版本" }
         val prefs = root.getJSONObject("preferences")
         val replacements = LinkedHashMap<String, Map<String, Any>>()
         for (name in preferenceFiles) {
@@ -411,10 +411,10 @@ class BackupActivity : Activity() {
             setPadding(0, Ui.dp(context, 8), 0, Ui.dp(context, 20))
             setOnClickListener { finish() }
         })
-        root.addView(info("备份内容", "浏览器账号、设置、快捷方式、书签、文件夹、历史记录，以及各账号保存的网站账号和密码。"))
+        root.addView(info("备份内容", "浏览器账号、设置、快捷方式、书签、文件夹、历史记录、按账号隔离的网站防护例外，以及各账号保存的网站账号和密码。"))
         root.addView(info("自动加密", "浏览器自动生成高强度随机密钥，不需要设置或记忆密码。创建备份时会分别保存 .zwbackup 备份文件和 .zwkey 恢复密钥文件；两份文件都必须保留，换设备恢复时需要同时选择。"))
         root.addView(info("重要安全提示", "不要把恢复密钥文件与备份文件放在同一个不受保护的位置。任何人同时取得这两个文件，都可以解密备份。恢复密钥丢失后无法恢复。"))
-        root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。恢复后可能需要重新登录网站。"))
+        root.addView(info("不包含", "Cookie、网站登录状态、网站缓存、下载文件和已安装扩展本体。网站防护例外会随备份恢复；其他网站数据不会迁移。恢复后可能需要重新登录网站。"))
         root.addView(info("坚果云同步", "只在你点下面的按钮时联网：上传加密的 .zwbackup 和对应的 .zwkey 到坚果云，恢复时两份数据会直接从云端读入内存，不保存到手机文件。注意：恢复密钥也存放在同一坚果云账号中，云端账号同时泄露时，备份可被解密。旧版只上传备份文件的云端数据需重新上传一次，才能使用直接恢复。"))
         root.addView(action("创建加密备份") { startAutomaticExport() })
         root.addView(action("从备份恢复") {
