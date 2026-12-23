@@ -12,7 +12,8 @@ data class ClosedTab(
     val url: String,
     val title: String?,
     val desktop: Boolean,
-    val closedAt: Long
+    val closedAt: Long,
+    val noJs: Boolean = false
 )
 
 /** 最近关闭记录，最新的排在最前，最多保留 20 条。 */
@@ -36,7 +37,8 @@ class ClosedTabStore(context: Context) {
                         url,
                         item.optString("title", "").ifBlank { null },
                         item.optBoolean("desktop", false),
-                        item.optLong("closedAt", 0L)
+                        item.optLong("closedAt", 0L),
+                        item.optBoolean("noJs", false)
                     )
                 )
             }
@@ -51,7 +53,7 @@ class ClosedTabStore(context: Context) {
         val items = load().toMutableList()
         items.add(
             0,
-            ClosedTab(UUID.randomUUID().toString(), tab.envId, url, tab.title, tab.desktop, System.currentTimeMillis())
+            ClosedTab(UUID.randomUUID().toString(), tab.envId, url, tab.title, tab.desktop, System.currentTimeMillis(), tab.noJs)
         )
         save(items.take(MAX_ITEMS))
     }
@@ -81,6 +83,7 @@ class ClosedTabStore(context: Context) {
                     .put("url", item.url)
                     .put("title", item.title ?: "")
                     .put("desktop", item.desktop)
+                    .put("noJs", item.noJs)
                     .put("closedAt", item.closedAt)
             )
         }

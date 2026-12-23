@@ -1524,6 +1524,7 @@ class BrowserActivity : Activity() {
         val tab = Tab(TabStore.newId(), item.envId, item.url)
         tab.title = item.title
         tab.desktop = item.desktop
+        tab.noJs = item.noJs
         tabs.add(tab)
         if (stripBuilt) addStripTab(tab)
         switcher.visibility = View.GONE
@@ -1621,6 +1622,7 @@ class BrowserActivity : Activity() {
             .suspendMediaWhenInactive(true)
             .build()
         val s = GeckoSession(settings)
+        if (tab.noJs) s.settings.setAllowJavascript(false)
         s.setNavigationDelegate(NavDelegate(tab))
         s.setPermissionDelegate(SitePermissionDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
@@ -1664,6 +1666,7 @@ class BrowserActivity : Activity() {
         val tab = Tab(TabStore.newId(), opener.envId, shown)
         tab.openerId = opener.id
         tab.desktop = opener.desktop
+        tab.noJs = opener.noJs
         tab.awaitingOpen = true
         val s = newSession(tab)
         tab.session = s
@@ -5392,6 +5395,7 @@ class BrowserActivity : Activity() {
         // 起始页、刷新、后退、前进、标签页和新建标签都有独立按钮，不在菜单重复放置。
         if (tab != null && tab.url != null) {
             cells.add(MenuCell(MENU_DESKTOP, if (tab.desktop) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK))
+            cells.add(MenuCell(MENU_JAVASCRIPT, if (tab.noJs) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab.noJs) BLUE else INK))
             cells.add(MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK))
             cells.add(MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK))
             if (!tab.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null) {
@@ -6248,6 +6252,7 @@ class BrowserActivity : Activity() {
     private fun onBrowserMenuPick(id: Int, anchor: View) {
         when (id) {
             MENU_DESKTOP -> toggleDesktop()
+            MENU_JAVASCRIPT -> toggleJavascript()
             MENU_FIND -> openFind()
             MENU_TRANSLATE -> openTranslateBar()
             MENU_YOUTUBE_CHAT -> current?.let { tab ->
@@ -6470,6 +6475,22 @@ class BrowserActivity : Activity() {
         Toast.makeText(
             this,
             if (tab.desktop) "已切换到桌面版网站" else "已切换到手机版网站",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** 菜单里点“禁用 / 启用 JS”：只改当前标签的会话并刷新一次。 */
+    private fun toggleJavascript() {
+        val tab = current ?: return
+        tab.noJs = !tab.noJs
+        val s = tab.session
+        if (s != null) {
+            s.settings.setAllowJavascript(!tab.noJs)
+            if (tab.url != null) s.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+        }
+        Toast.makeText(
+            this,
+            if (tab.noJs) "本标签已禁用 JavaScript" else "本标签已启用 JavaScript",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -7894,6 +7915,7 @@ class BrowserActivity : Activity() {
         private const val MENU_YOUTUBE_CHAT = 14
         private const val MENU_YOUTUBE_CHAT_INLINE = 15
         private const val MENU_EXT_RECOVER = 16
+        private const val MENU_JAVASCRIPT = 17
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"

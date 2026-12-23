@@ -319,6 +319,39 @@ object BrowserPrefs {
     fun webRtcSwitchTouched(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("limit_webrtc_addresses")
 
+    /** 屏蔽网页的远程字体；默认关闭。 */
+    fun blockRemoteFonts(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("block_remote_fonts", false)
+
+    fun setBlockRemoteFonts(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("block_remote_fonts", value).apply()
+    }
+
+    /** 禁止预读取和预连接；默认关闭。 */
+    fun disablePrefetch(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("disable_prefetch", false)
+
+    fun setDisablePrefetch(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("disable_prefetch", value).apply()
+    }
+
+    fun prefetchSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("disable_prefetch")
+
+    /** 屏蔽 CSP 违规报告；默认关闭。 */
+    fun blockCspReports(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("block_csp_reports", false)
+
+    fun setBlockCspReports(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("block_csp_reports", value).apply()
+    }
+
+    fun cspSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("block_csp_reports")
+
     /** 是否禁用 IPv6；默认关闭。 */
     fun disableIpv6(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

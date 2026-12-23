@@ -18,7 +18,7 @@ import java.util.concurrent.Executors
  * 要么是还没有打开过网页的新标签，要么是后台太多被回收了（网址还在，点到时重新加载）。
  */
 class Tab(val id: String, val envId: String, url: String?) {
-    /** 要写盘的字段（url / title / desktop / pinned）值变了就置 true；TabStore 保存或读出后清掉。 */
+    /** 要写盘的字段（url / title / desktop / noJs / pinned）值变了就置 true；TabStore 保存或读出后清掉。 */
     var changed = false
     var url: String? = url
         set(value) {
@@ -118,6 +118,14 @@ class Tab(val id: String, val envId: String, url: String?) {
                 changed = true
             }
         }
+    /** 这个标签禁用了 JavaScript。会话重建时照此设置；随标签列表保存。 */
+    var noJs = false
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /** 锁定标签：禁止通过标签条、切换页或网页 window.close() 关闭；随标签状态保存。 */
     var pinned = false
         set(value) {
@@ -165,6 +173,7 @@ class TabStore(context: Context) {
         val url: String?,
         val title: String?,
         val desktop: Boolean,
+        val noJs: Boolean,
         val pinned: Boolean,
         val dohErrorPage: Boolean,
         val changed: Boolean,
@@ -244,6 +253,7 @@ class TabStore(context: Context) {
                 val tab = Tab(o.getString("id"), o.getString("env"), url.ifEmpty { null })
                 tab.title = o.optString("title", "").ifEmpty { null }
                 tab.desktop = o.optBoolean("desktop", false)
+                tab.noJs = o.optBoolean("noJs", false)
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
                 tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
@@ -288,6 +298,7 @@ class TabStore(context: Context) {
                     url = tab.url,
                     title = tab.title,
                     desktop = tab.desktop,
+                    noJs = tab.noJs,
                     pinned = tab.pinned,
                     dohErrorPage = tab.dohErrorPage,
                     changed = tab.changed,
@@ -315,6 +326,7 @@ class TabStore(context: Context) {
                         o.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
                         o.put("title", snapshot.title ?: "")
                         o.put("desktop", snapshot.desktop)
+                        o.put("noJs", snapshot.noJs)
                         o.put("pinned", snapshot.pinned)
                         o.put("dohErrorPage", snapshot.dohErrorPage)
 
@@ -350,6 +362,7 @@ class TabStore(context: Context) {
                                     tab.url == snapshot.url &&
                                     tab.title == snapshot.title &&
                                     tab.desktop == snapshot.desktop &&
+                                    tab.noJs == snapshot.noJs &&
                                     tab.pinned == snapshot.pinned &&
                                     tab.dohErrorPage == snapshot.dohErrorPage
                                 ) {
@@ -393,6 +406,7 @@ class TabStore(context: Context) {
             val url: String?,
             val title: String?,
             val desktop: Boolean,
+            val noJs: Boolean,
             val pinned: Boolean,
             val dohErrorPage: Boolean,
             val state: GeckoSession.SessionState?,
@@ -411,6 +425,7 @@ class TabStore(context: Context) {
                     url = tab.url,
                     title = tab.title,
                     desktop = tab.desktop,
+                    noJs = tab.noJs,
                     pinned = tab.pinned,
                     dohErrorPage = tab.dohErrorPage,
                     state = state,
@@ -433,6 +448,7 @@ class TabStore(context: Context) {
                 item.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
                 item.put("title", snapshot.title ?: "")
                 item.put("desktop", snapshot.desktop)
+                item.put("noJs", snapshot.noJs)
                 item.put("pinned", snapshot.pinned)
                 item.put("dohErrorPage", snapshot.dohErrorPage)
                 item.put("sessionState", stateJson)

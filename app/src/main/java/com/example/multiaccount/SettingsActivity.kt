@@ -122,6 +122,24 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.limitWebRtcAddresses(this)) { on ->
                 BrowserPrefs.setLimitWebRtcAddresses(this, on)
                 Gecko.applyWebRtcLimit(this)
+            },
+            switchRow("屏蔽远程字体",
+                "网页改用手机自带字体，部分网站的图标可能显示异常。默认关闭；改完后刷新网页。",
+                BrowserPrefs.blockRemoteFonts(this)) { on ->
+                BrowserPrefs.setBlockRemoteFonts(this, on)
+                Gecko.applyRemoteFonts(this)
+            },
+            switchRow("禁止预读取",
+                "不提前解析域名、建立连接或下载下一页；打开新页面可能略慢。默认关闭。",
+                BrowserPrefs.disablePrefetch(this)) { on ->
+                BrowserPrefs.setDisablePrefetch(this, on)
+                Gecko.applyPrefetch(this)
+            },
+            switchRow("屏蔽 CSP 报告",
+                "网页违反它自己的安全策略时，不向网站指定的服务器发送报告。默认关闭；改完后刷新网页。",
+                BrowserPrefs.blockCspReports(this)) { on ->
+                BrowserPrefs.setBlockCspReports(this, on)
+                Gecko.applyCspReports(this)
             }
         ))
 

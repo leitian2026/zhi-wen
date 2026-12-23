@@ -30,6 +30,16 @@ object Gecko {
         "media.peerconnection.ice.default_address_only" to true
     )
 
+    private val PREFETCH_OFF = listOf(
+        "network.prefetch-next" to false,
+        "network.dns.disablePrefetch" to true,
+        "network.predictor.enabled" to false
+    )
+
+    private val CSP_REPORTS_OFF = listOf("security.csp.reporting.enabled" to false)
+
+    private const val SPECULATIVE_LIMIT = "network.http.speculative-parallel-limit"
+
     /** 常见的点击跟踪参数。内核按空格分隔读取；GeckoView 自带的列表接口用逗号拼接，这里不能用它。 */
     private const val TRACKING_PARAMS = "fbclid gclid dclid gbraid wbraid msclkid yclid twclid igshid mc_eid _hsenc"
 
@@ -58,6 +68,9 @@ object Gecko {
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
             if (BrowserPrefs.globalPrivacyControl(context.applicationContext)) applyGlobalPrivacyControl(context)
             if (BrowserPrefs.webRtcSwitchTouched(context.applicationContext)) applyWebRtcLimit(context)
+            if (BrowserPrefs.blockRemoteFonts(context.applicationContext)) applyRemoteFonts(context)
+            if (BrowserPrefs.prefetchSwitchTouched(context.applicationContext)) applyPrefetch(context)
+            if (BrowserPrefs.cspSwitchTouched(context.applicationContext)) applyCspReports(context)
             return created
         }
     }
@@ -117,6 +130,34 @@ object Gecko {
     fun applyWebRtcLimit(context: Context) {
         if (runtime == null) return
         setNetworkSwitch(WEBRTC_LIMITED, BrowserPrefs.limitWebRtcAddresses(context.applicationContext))
+    }
+
+    fun applyRemoteFonts(context: Context) {
+        val target = runtime ?: return
+        target.settings.setWebFontsEnabled(!BrowserPrefs.blockRemoteFonts(context.applicationContext))
+    }
+
+    fun applyPrefetch(context: Context) {
+        if (runtime == null) return
+        val disabled = BrowserPrefs.disablePrefetch(context.applicationContext)
+        setNetworkSwitch(PREFETCH_OFF, disabled)
+        // 这一项是整数，不能走上面的布尔写法
+        if (disabled) {
+            GeckoPreferenceController.setGeckoPrefs(listOf(
+                GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                    SPECULATIVE_LIMIT, 0, GeckoPreferenceController.PREF_BRANCH_USER
+                )
+            )).accept({ _ -> }, { error -> Log.w("Gecko", "设置 $SPECULATIVE_LIMIT 失败", error) })
+        } else {
+            GeckoPreferenceController.clearGeckoUserPref(SPECULATIVE_LIMIT).accept(
+                { _ -> }, { error -> Log.w("Gecko", "恢复 $SPECULATIVE_LIMIT 失败", error) }
+            )
+        }
+    }
+
+    fun applyCspReports(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(CSP_REPORTS_OFF, BrowserPrefs.blockCspReports(context.applicationContext))
     }
 
     /** 使用用户指定的 DoH URI；TRR-only 模式下失败不回退系统 DNS。 */
