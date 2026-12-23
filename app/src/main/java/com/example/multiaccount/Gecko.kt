@@ -15,6 +15,16 @@ object Gecko {
     @Volatile
     private var runtime: GeckoRuntime? = null
 
+    private val HTTP3_OFF = listOf("network.http.http3.enable" to false)
+    private val IPV6_OFF = listOf("network.dns.disableIPv6" to true)
+    private val HTTPS_RR_OFF = listOf(
+        "network.dns.native_https_query" to false,
+        "network.dns.upgrade_with_https_rr" to false,
+        "network.dns.use_https_rr_as_altsvc" to false,
+        "network.dns.echconfig.enabled" to false,
+        "network.dns.http3_echconfig.enabled" to false
+    )
+
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         synchronized(this) {
@@ -33,7 +43,7 @@ object Gecko {
             }
             runtime = created
             applyPasskeys(context)
-            applyHttp3(context.applicationContext)
+            applyTouchedNetworkSwitches(context.applicationContext)
             return created
         }
     }
@@ -55,16 +65,40 @@ object Gecko {
         )
     }
 
-    /**
-     * 应用 HTTP/3 开关。Runtime 未启动时不创建它；只在内核启动和用户切换设置时调用。
-     */
+    // 网络排查开关。下面三个 apply 在内核没启动时什么都不做；只在用户拨开关、启动内核、恢复备份后调用。
     fun applyHttp3(context: Context) {
-        runtime?.let {
-            GeckoPreferenceController.setGeckoPref(
-                "network.http.http3.enable",
-                !BrowserPrefs.disableHttp3(context.applicationContext),
-                GeckoPreferenceController.PREF_BRANCH_USER
-            ).accept({ _ -> }, { error -> Log.w("Gecko", "设置 HTTP/3 开关失败", error) })
+        if (runtime == null) return
+        setNetworkSwitch(HTTP3_OFF, BrowserPrefs.disableHttp3(context.applicationContext))
+    }
+
+    fun applyIpv6(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(IPV6_OFF, BrowserPrefs.disableIpv6(context.applicationContext))
+    }
+
+    fun applyHttpsRr(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(HTTPS_RR_OFF, BrowserPrefs.disableHttpsRr(context.applicationContext))
+    }
+
+    /** 启动内核时：只处理拨过的开关，默认状态下没有任何额外调用。 */
+    private fun applyTouchedNetworkSwitches(context: Context) {
+        if (BrowserPrefs.http3SwitchTouched(context)) applyHttp3(context)
+        if (BrowserPrefs.ipv6SwitchTouched(context)) applyIpv6(context)
+        if (BrowserPrefs.httpsRrSwitchTouched(context)) applyHttpsRr(context)
+    }
+
+    /** disabled 时写入“禁用”值；否则清掉用户值，回到内核默认值。须在主线程。 */
+    private fun setNetworkSwitch(prefs: List<Pair<String, Boolean>>, disabled: Boolean) {
+        for ((name, offValue) in prefs) {
+            val result = if (disabled) {
+                GeckoPreferenceController.setGeckoPref(
+                    name, offValue, GeckoPreferenceController.PREF_BRANCH_USER
+                )
+            } else {
+                GeckoPreferenceController.clearGeckoUserPref(name)
+            }
+            result.accept({ _ -> }, { error -> Log.w("Gecko", "设置 $name 失败", error) })
         }
     }
 

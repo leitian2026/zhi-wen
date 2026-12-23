@@ -656,6 +656,9 @@ class BackupActivity : Activity() {
                         // SharedPreferences 已替换；把正在运行的 GeckoRuntime 同步到恢复后的策略。
                         Gecko.applyTrackingProtection(applicationContext)
                         Gecko.applyHttpsOnly(applicationContext)
+                        Gecko.applyHttp3(applicationContext)
+                        Gecko.applyIpv6(applicationContext)
+                        Gecko.applyHttpsRr(applicationContext)
                         BrowserActivity.markRestoreApplied()
                         Toast.makeText(this, "恢复完成，防护设置和网站例外已应用，浏览器数据已重新载入", Toast.LENGTH_LONG).show()
                     }.onFailure { error ->

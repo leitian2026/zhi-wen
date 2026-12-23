@@ -105,12 +105,6 @@ class SettingsActivity : Activity() {
 
         content.addView(sectionTitle("运行与安全"))
         addSettingGroup(content, listOf(
-            switchRow("禁用 HTTP/3",
-                "关闭 HTTP/3 协议；默认关闭。",
-                BrowserPrefs.disableHttp3(this)) { on ->
-                BrowserPrefs.setDisableHttp3(this, on)
-                Gecko.applyHttp3(this)
-            },
             switchRow("HTTPS-only 模式",
                 "自动将 HTTP 升级为 HTTPS；不支持 HTTPS 的网站会被阻止。默认关闭。",
                 BrowserPrefs.httpsOnly(this)) { on ->
@@ -132,6 +126,28 @@ class SettingsActivity : Activity() {
                 "开启后可导出诊断日志并记录网页加载阶段耗时；关闭时不采集这些诊断信息。",
                 BrowserPrefs.diagnostics(this)) { on ->
                 BrowserPrefs.setDiagnostics(this, on)
+            }
+        ))
+
+        content.addView(sectionTitle("网络排查"))
+        addSettingGroup(content, listOf(
+            switchRow("禁用 HTTP/3",
+                "排查 UDP 限速或丢包。开启后好网络下可能略慢；改完划掉应用重开再测。",
+                BrowserPrefs.disableHttp3(this)) { on ->
+                BrowserPrefs.setDisableHttp3(this, on)
+                Gecko.applyHttp3(this)
+            },
+            switchRow("禁用 IPv6",
+                "排查 IPv6 线路不通畅。开启后只支持 IPv6 的网站打不开；改完划掉应用重开再测。",
+                BrowserPrefs.disableIpv6(this)) { on ->
+                BrowserPrefs.setDisableIpv6(this, on)
+                Gecko.applyIpv6(this)
+            },
+            switchRow("禁用 HTTPS 记录和 ECH",
+                "排查额外的 DNS 查询卡住。开启后访问的域名少一层加密保护；改完划掉应用重开再测。",
+                BrowserPrefs.disableHttpsRr(this)) { on ->
+                BrowserPrefs.setDisableHttpsRr(this, on)
+                Gecko.applyHttpsRr(this)
             }
         ))
 

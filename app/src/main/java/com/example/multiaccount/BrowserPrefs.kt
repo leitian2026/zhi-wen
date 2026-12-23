@@ -19,6 +19,8 @@ object BrowserPrefs {
     private const val KEY_PASSKEYS = "passkeys"
     private const val KEY_HTTPS_ONLY = "https_only"
     private const val KEY_DISABLE_HTTP3 = "disable_http3"
+    private const val KEY_DISABLE_IPV6 = "disable_ipv6"
+    private const val KEY_DISABLE_HTTPS_RR = "disable_https_rr"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
@@ -283,6 +285,36 @@ object BrowserPrefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DISABLE_HTTP3, value).apply()
     }
+
+    /** 是否禁用 IPv6；默认关闭。 */
+    fun disableIpv6(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISABLE_IPV6, false)
+
+    fun setDisableIpv6(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DISABLE_IPV6, value).apply()
+    }
+
+    /** 是否禁用 HTTPS 记录查询和 ECH；默认关闭。 */
+    fun disableHttpsRr(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DISABLE_HTTPS_RR, false)
+
+    fun setDisableHttpsRr(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DISABLE_HTTPS_RR, value).apply()
+    }
+
+    /** 网络排查开关有没有被拨过：从没拨过的，启动内核时完全不碰对应的内核配置。 */
+    fun http3SwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DISABLE_HTTP3)
+
+    fun ipv6SwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DISABLE_IPV6)
+
+    fun httpsRrSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DISABLE_HTTPS_RR)
 
     /**
      * 内置扩展（翻译 / 直播聊天）上次退出时是否可能还处于启用状态。
