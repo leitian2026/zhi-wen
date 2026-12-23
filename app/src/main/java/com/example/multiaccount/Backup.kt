@@ -500,7 +500,7 @@ class BackupActivity : Activity() {
             }.start()
         }, { error ->
             dismissProcessing()
-            Toast.makeText(this, "读取网站防护例外失败，未创建备份：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "读取网站防护例外失败，未创建备份：" + (error?.message ?: "未知错误"), Toast.LENGTH_LONG).show()
             if (restoreAfterSafetyBackup) {
                 restoreAfterSafetyBackup = false
                 clearRestorePending()
@@ -669,7 +669,7 @@ class BackupActivity : Activity() {
         }, { error ->
             dismissProcessing()
             password.fill('\u0000')
-            Toast.makeText(this, "读取当前网站防护例外失败，未执行恢复：" + (error.message ?: "未知错误"), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "读取当前网站防护例外失败，未执行恢复：" + (error?.message ?: "未知错误"), Toast.LENGTH_LONG).show()
             clearPending()
             if (pendingRestorePassword === password) clearRestorePending()
         })
