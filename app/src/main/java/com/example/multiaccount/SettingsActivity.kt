@@ -129,11 +129,29 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.setBlockRemoteFonts(this, on)
                 Gecko.applyRemoteFonts(this)
             },
-            switchRow("禁止预读取",
-                "不提前解析域名、建立连接或下载下一页；打开新页面可能略慢。默认关闭。",
-                BrowserPrefs.disablePrefetch(this)) { on ->
-                BrowserPrefs.setDisablePrefetch(this, on)
-                Gecko.applyPrefetch(this)
+            switchRow("禁止预取下一页",
+                "不提前下载网页指定的下一页文件。默认关闭。",
+                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.NEXT_PAGE)) { on ->
+                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.NEXT_PAGE, on)
+                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.NEXT_PAGE)
+            },
+            switchRow("禁止 DNS 预解析",
+                "不提前查询网页里链接的域名地址。默认关闭。",
+                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.DNS)) { on ->
+                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.DNS, on)
+                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.DNS)
+            },
+            switchRow("禁止访问预测",
+                "不根据以往访问记录提前准备连接。默认关闭。",
+                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.PREDICTOR)) { on ->
+                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.PREDICTOR, on)
+                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.PREDICTOR)
+            },
+            switchRow("禁止预连接",
+                "点开网页前不提前建立连接；打开新页面可能略慢。默认关闭。",
+                BrowserPrefs.prefetchBlocked(this, BrowserPrefs.Prefetch.PRECONNECT)) { on ->
+                BrowserPrefs.setPrefetchBlocked(this, BrowserPrefs.Prefetch.PRECONNECT, on)
+                Gecko.applyPrefetch(this, BrowserPrefs.Prefetch.PRECONNECT)
             },
             switchRow("屏蔽 CSP 报告",
                 "网页违反它自己的安全策略时，不向网站指定的服务器发送报告。默认关闭；改完后刷新网页。",

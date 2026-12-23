@@ -30,12 +30,6 @@ object Gecko {
         "media.peerconnection.ice.default_address_only" to true
     )
 
-    private val PREFETCH_OFF = listOf(
-        "network.prefetch-next" to false,
-        "network.dns.disablePrefetch" to true,
-        "network.predictor.enabled" to false
-    )
-
     private val LNA_ON = listOf(
         "network.lna.enabled" to true,
         "network.lna.blocking" to true,
@@ -146,11 +140,27 @@ object Gecko {
     }
 
     fun applyPrefetch(context: Context) {
+        BrowserPrefs.Prefetch.values().forEach { applyPrefetch(context, it) }
+    }
+
+    /** 只应用一项；拨开关时用。内核没启动时什么都不做。 */
+    fun applyPrefetch(context: Context, item: BrowserPrefs.Prefetch) {
         if (runtime == null) return
-        val disabled = BrowserPrefs.disablePrefetch(context.applicationContext)
-        setNetworkSwitch(PREFETCH_OFF, disabled)
-        // 这一项是整数，不能走上面的布尔写法
-        if (disabled) {
+        val blocked = BrowserPrefs.prefetchBlocked(context.applicationContext, item)
+        when (item) {
+            BrowserPrefs.Prefetch.NEXT_PAGE ->
+                setNetworkSwitch(listOf("network.prefetch-next" to false), blocked)
+            BrowserPrefs.Prefetch.DNS ->
+                setNetworkSwitch(listOf("network.dns.disablePrefetch" to true), blocked)
+            BrowserPrefs.Prefetch.PREDICTOR ->
+                setNetworkSwitch(listOf("network.predictor.enabled" to false), blocked)
+            BrowserPrefs.Prefetch.PRECONNECT -> applyPreconnect(blocked)
+        }
+    }
+
+    // 这一项是整数，不能走 setNetworkSwitch 的布尔写法
+    private fun applyPreconnect(blocked: Boolean) {
+        if (blocked) {
             GeckoPreferenceController.setGeckoPrefs(listOf(
                 GeckoPreferenceController.SetGeckoPreference.setIntPref(
                     SPECULATIVE_LIMIT, 0, GeckoPreferenceController.PREF_BRANCH_USER

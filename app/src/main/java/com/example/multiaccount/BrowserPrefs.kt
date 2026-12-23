@@ -328,17 +328,31 @@ object BrowserPrefs {
             .edit().putBoolean("block_remote_fonts", value).apply()
     }
 
-    /** 禁止预读取和预连接；默认关闭。 */
-    fun disablePrefetch(context: Context): Boolean =
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("disable_prefetch", false)
-
-    fun setDisablePrefetch(context: Context, value: Boolean) {
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .edit().putBoolean("disable_prefetch", value).apply()
+    /** 预读取的四个独立开关（true = 禁止）。 */
+    enum class Prefetch(val key: String) {
+        NEXT_PAGE("block_prefetch_next"),
+        DNS("block_dns_prefetch"),
+        PREDICTOR("block_predictor"),
+        PRECONNECT("block_preconnect")
     }
 
-    fun prefetchSwitchTouched(context: Context): Boolean =
-        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("disable_prefetch")
+    /** 拆分前的总开关；只读，作为四项没单独设置过时的默认值（旧版升级、旧备份）。 */
+    private const val OLD_PREFETCH_KEY = "disable_prefetch"
+
+    fun prefetchBlocked(context: Context, item: Prefetch): Boolean {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return prefs.getBoolean(item.key, prefs.getBoolean(OLD_PREFETCH_KEY, false))
+    }
+
+    fun setPrefetchBlocked(context: Context, item: Prefetch, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(item.key, value).apply()
+    }
+
+    fun prefetchSwitchTouched(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return prefs.contains(OLD_PREFETCH_KEY) || Prefetch.values().any { prefs.contains(it.key) }
+    }
 
     /** 屏蔽 CSP 违规报告；默认关闭。 */
     fun blockCspReports(context: Context): Boolean =
