@@ -1962,7 +1962,7 @@ class BrowserActivity : Activity() {
         val extractor = PageExtractionController.SessionPageExtractor(session)
         Toast.makeText(this, if (openReader) "正在整理文章…" else "正在提取正文…", Toast.LENGTH_SHORT).show()
 
-        fun deliver(text: String, readerable: Boolean, wordCount: Int) {
+        fun deliver(text: String, filter: Int, wordCount: Int) {
             runOnUiThread {
                 if (isFinishing || current !== tab || tab.session !== session || tab.url != sourceUrl) {
                     Toast.makeText(this, "网页已切换或发生变化，提取结果已取消", Toast.LENGTH_SHORT).show()
@@ -1974,41 +1974,45 @@ class BrowserActivity : Activity() {
                     return@runOnUiThread
                 }
                 if (openReader) {
-                    startActivity(Intent(this, ReaderActivity::class.java)
-                        .putExtra(ReaderActivity.EXTRA_TITLE, sourceTitle)
-                        .putExtra(ReaderActivity.EXTRA_URL, sourceUrl)
-                        .putExtra(ReaderActivity.EXTRA_CONTENT, content)
-                        .putExtra(ReaderActivity.EXTRA_WORD_COUNT, wordCount)
-                        .putExtra(ReaderActivity.EXTRA_READERABLE, readerable))
+                    // 正文不能放进 Intent：超长网页会超过 Binder 传输上限而闪退
+                    ReaderActivity.open(this, sourceTitle, sourceUrl, content, filter, wordCount)
                 } else {
                     val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(sourceTitle.ifBlank { "网页正文" }, content))
-                    Toast.makeText(this, "正文已复制（${content.length} 字符）", Toast.LENGTH_SHORT).show()
+                    try {
+                        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(sourceTitle.ifBlank { "网页正文" }, content))
+                        Toast.makeText(this, "正文已复制（${content.length} 字符）", Toast.LENGTH_SHORT).show()
+                    } catch (_: RuntimeException) {
+                        // 超过系统剪贴板的传输上限
+                        Toast.makeText(this, "正文太长（${content.length} 字符），无法复制", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
 
-        fun extract(readerable: Boolean, wordCount: Int) {
+        // readerable 为 null 表示页面信息读取失败，无法判断是否过滤过
+        fun extract(readerable: Boolean?, wordCount: Int) {
+            val filtered = when (readerable) {
+                true -> ReaderActivity.FILTER_READER
+                false -> ReaderActivity.FILTER_MAYBE_FULL
+                null -> ReaderActivity.FILTER_UNKNOWN
+            }
+            fun fallback() {
+                extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
+                    { text -> deliver(text.orEmpty(), ReaderActivity.FILTER_FULL, wordCount) },
+                    { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error?.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
+                )
+            }
             extractor.getPageContent(PageExtractionController.ContentParams(true, true)).accept(
                 { content ->
-                    if (!content.isNullOrBlank()) deliver(content, readerable, wordCount)
-                    else extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
-                        { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
-                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error?.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
-                    )
+                    if (!content.isNullOrBlank()) deliver(content, filtered, wordCount) else fallback()
                 },
-                { _ ->
-                    extractor.getPageContent(PageExtractionController.ContentParams(false, true)).accept(
-                        { fallback -> deliver(fallback.orEmpty(), readerable, wordCount) },
-                        { error -> runOnUiThread { Toast.makeText(this, "正文提取失败：${error?.message ?: "页面暂不可读取"}", Toast.LENGTH_LONG).show() } }
-                    )
-                }
+                { _ -> fallback() }
             )
         }
 
         extractor.getPageMetadata().accept(
-            { metadata -> extract(metadata?.isReaderable == true, metadata?.wordCount ?: -1) },
-            { _ -> extract(false, -1) }
+            { metadata -> extract(metadata?.let { it.isReaderable == true }, metadata?.wordCount ?: -1) },
+            { _ -> extract(null, -1) }
         )
     }
 
