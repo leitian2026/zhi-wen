@@ -137,8 +137,8 @@ class SettingsActivity : Activity() {
                 BrowserPrefs.setDisableHttp3(this, on)
                 Gecko.applyHttp3(this)
             },
-            switchRow("禁用 IPv6",
-                "排查 IPv6 线路不通畅。开启后只支持 IPv6 的网站打不开；改完划掉应用重开再测。",
+            switchRow("禁用 IPv6 DNS 查询",
+                "排查 IPv6 线路不通畅。开启后域名只解析 IPv4，只支持 IPv6 的网站打不开；改完划掉应用重开再测。",
                 BrowserPrefs.disableIpv6(this)) { on ->
                 BrowserPrefs.setDisableIpv6(this, on)
                 Gecko.applyIpv6(this)
