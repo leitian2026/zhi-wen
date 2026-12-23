@@ -429,14 +429,31 @@ class BrowserActivity : Activity() {
             uri: String?,
             error: WebRequestError
         ): GeckoResult<String>? {
-            if (tab.session !== session || error.code != WebRequestError.ERROR_HTTPS_ONLY) return null
-            if (!uri.isNullOrBlank()) {
+            if (tab.session !== session) return null
+            if (error.code == WebRequestError.ERROR_HTTPS_ONLY) {
+                if (!uri.isNullOrBlank()) {
+                    tab.url = uri
+                    tab.title = "HTTPS-only 模式"
+                    updateStripLabel(tab)
+                    if (tab === current) updateLocation(tab, true)
+                }
+                return GeckoResult.fromValue(HTTPS_ONLY_ERROR_PAGE)
+            }
+            // 仅在强制 DoH 开启时，把主页面域名解析失败转换为本地中文错误页；
+            // 连接超时、连接拒绝、TLS 错误及其他网络错误保持 Gecko 原有处理。
+            if (BrowserPrefs.dohEnabled(this@BrowserActivity) &&
+                error.code == WebRequestError.ERROR_UNKNOWN_HOST &&
+                !uri.isNullOrBlank() &&
+                (Uri.parse(uri).scheme == "http" || Uri.parse(uri).scheme == "https") &&
+                !Uri.parse(uri).host.isNullOrBlank()
+            ) {
                 tab.url = uri
-                tab.title = "HTTPS-only 模式"
+                tab.title = "安全 DNS"
                 updateStripLabel(tab)
                 if (tab === current) updateLocation(tab, true)
+                return GeckoResult.fromValue(DOH_ERROR_PAGE)
             }
-            return GeckoResult.fromValue(HTTPS_ONLY_ERROR_PAGE)
+            return null
         }
 
         override fun onLocationChange(
@@ -447,8 +464,13 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (url == HTTPS_ONLY_ERROR_PAGE) {
+            if (url == HTTPS_ONLY_ERROR_PAGE || url == DOH_ERROR_PAGE) {
                 if (tab === current) updateLocation(tab, false)
+                return
+            }
+            // 本地网络错误页在新标签中没有历史记录时，返回会导航到 about:blank。
+            if (url == BLANK && tab.title == "安全 DNS" && tab === current) {
+                goHome(viaBack = true)
                 return
             }
             // HTTPS-only 错误页在新标签中没有历史记录时，会把自身导航到 about:blank；
@@ -7117,6 +7139,7 @@ class BrowserActivity : Activity() {
         private const val MAX_BACKGROUND = 4
         private const val BLANK = "about:blank"
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
+        private const val DOH_ERROR_PAGE = "resource://android/assets/doh_error.html"
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
         /** 连接阶段浅色细线；开始加载后切换为 BLUE 实色。 */

@@ -115,11 +115,12 @@
 - `Gecko.applyHttpsOnly` 只更新已经创建的 Runtime，不因打开设置页而启动内核；Runtime 首次创建时同步应用。启用后 HTTP 导航会尝试升级到 HTTPS，目标站点无法通过 HTTPS 访问时会被阻止；不强制重载现有标签。
 - 当导航错误为 `WebRequestError.ERROR_HTTPS_ONLY` 时，`BrowserActivity.NavDelegate.onLoadError` 显示本地 `https_only_error.html` 中文错误页；仅提供返回上一页，不提供 HTTP 绕过按钮，不调用 `document.reloadWithHttpsOnlyException()`，也不保存站点例外。普通网页加载不执行该错误页脚本。
 
-## 网络排查开关
+## 连接设置
 
-- 设置页“网络排查”分组：禁用 HTTP/3（`disable_http3`）、禁用 IPv6（`disable_ipv6`）、禁用 HTTPS 记录和 ECH（`disable_https_rr`），默认全关。用来逐个排查偶尔打开很慢，HTTP/2 不提供开关。
-- 内核配置项在 `Gecko.kt` 的 `HTTP3_OFF` / `IPV6_OFF` / `HTTPS_RR_OFF`（对照 `FIREFOX_162_0_1_RELEASE` 源码，升级 GeckoView 要重新核对）。开启时 `setGeckoPref`，关闭时 `clearGeckoUserPref` 回到内核默认值。
-- 只在拨开关、恢复备份后，以及启动内核时（仅限拨过的开关）设置；从没拨过的不做任何调用。
+- 设置页“连接设置”包含禁用 HTTP/3、禁用 IPv6 DNS 查询、禁用 HTTPS 记录和 ECH、安全 DNS（DoH），均默认关闭。
+- 安全 DNS 使用 `network.trr.mode=3`（TRR-only）和 `https://mozilla.cloudflare-dns.com/dns-query`；不设置 `network.trr.bootstrapAddress`，DoH 服务器域名首次解析仍使用系统 DNS。保持 Gecko 内置排除规则（如 localhost、.local、系统 hosts 等），这些例外不走 TRR。DoH 请求超时仅设置 `network.trr.request_timeout_mode_trronly_ms=5000`，不修改网页连接、响应等待或正文读取超时。
+- DoH 开启时，仅主页面域名解析失败（`WebRequestError.ERROR_UNKNOWN_HOST`）显示本地 `doh_error.html`；连接失败、连接超时、TLS 错误等其他错误保持原行为。HTTPS-only 错误页和处理逻辑不变。构建后必须实测 DoH 解析超时是否进入中文错误页。
+- 网络偏好只在用户操作开关或启动内核时应用；从未操作的开关不改 Gecko 默认值。关闭 DoH 清除三个相关 user prefs，恢复内核默认值。
 
 ## 通行密钥开关
 

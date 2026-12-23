@@ -129,25 +129,38 @@ class SettingsActivity : Activity() {
             }
         ))
 
-        content.addView(sectionTitle("网络排查"))
+        content.addView(sectionTitle("连接设置"))
         addSettingGroup(content, listOf(
             switchRow("禁用 HTTP/3",
-                "排查 UDP 限速或丢包。开启后好网络下可能略慢；改完划掉应用重开再测。",
+                "不用 QUIC/UDP，只走 TCP。好网络下可能略慢。",
                 BrowserPrefs.disableHttp3(this)) { on ->
                 BrowserPrefs.setDisableHttp3(this, on)
                 Gecko.applyHttp3(this)
             },
             switchRow("禁用 IPv6 DNS 查询",
-                "排查 IPv6 线路不通畅。开启后域名只解析 IPv4，只支持 IPv6 的网站打不开；改完划掉应用重开再测。",
+                "域名只解析 IPv4；只支持 IPv6 的网站打不开。",
                 BrowserPrefs.disableIpv6(this)) { on ->
                 BrowserPrefs.setDisableIpv6(this, on)
                 Gecko.applyIpv6(this)
             },
             switchRow("禁用 HTTPS 记录和 ECH",
-                "排查额外的 DNS 查询卡住。开启后访问的域名少一层加密保护；改完划掉应用重开再测。",
+                "减少额外的 DNS 查询；访问的域名少一层加密保护。",
                 BrowserPrefs.disableHttpsRr(this)) { on ->
                 BrowserPrefs.setDisableHttpsRr(this, on)
                 Gecko.applyHttpsRr(this)
+            },
+            switchRow("安全 DNS（DoH）",
+                "网站域名只用 Cloudflare 解析，失败不退回系统 DNS（DoH 服务器自身的地址除外）。",
+                BrowserPrefs.dohEnabled(this)) { on ->
+                BrowserPrefs.setDohEnabled(this, on)
+                Gecko.applyDoh(this)
+            },
+            TextView(this).apply {
+                text = "改完后划掉应用重新打开，效果最完整。"
+                textSize = 11f
+                setTextColor(Color.rgb(125, 135, 148))
+                setPadding(Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 10),
+                    Ui.dp(this@SettingsActivity, 16), Ui.dp(this@SettingsActivity, 12))
             }
         ))
 

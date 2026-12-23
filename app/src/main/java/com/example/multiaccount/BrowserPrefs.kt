@@ -21,6 +21,7 @@ object BrowserPrefs {
     private const val KEY_DISABLE_HTTP3 = "disable_http3"
     private const val KEY_DISABLE_IPV6 = "disable_ipv6"
     private const val KEY_DISABLE_HTTPS_RR = "disable_https_rr"
+    private const val KEY_DOH_ENABLED = "doh_enabled"
     private const val KEY_BUILTIN_MAYBE_ENABLED = "builtin_ext_maybe_enabled"
     private const val KEY_USER_EXT_MAYBE_ENABLED = "user_ext_maybe_enabled"
 
@@ -306,7 +307,17 @@ object BrowserPrefs {
             .edit().putBoolean(KEY_DISABLE_HTTPS_RR, value).apply()
     }
 
-    /** 网络排查开关有没有被拨过：从没拨过的，启动内核时完全不碰对应的内核配置。 */
+    /** 是否启用强制 Cloudflare DoH；默认关闭。 */
+    fun dohEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DOH_ENABLED, false)
+
+    fun setDohEnabled(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_DOH_ENABLED, value).apply()
+    }
+
+    /** 网络设置有没有被拨过：从没拨过的，启动内核时不碰对应配置。 */
     fun http3SwitchTouched(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DISABLE_HTTP3)
 
@@ -315,6 +326,9 @@ object BrowserPrefs {
 
     fun httpsRrSwitchTouched(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DISABLE_HTTPS_RR)
+
+    fun dohSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains(KEY_DOH_ENABLED)
 
     /**
      * 内置扩展（翻译 / 直播聊天）上次退出时是否可能还处于启用状态。

@@ -81,11 +81,46 @@ object Gecko {
         setNetworkSwitch(HTTPS_RR_OFF, BrowserPrefs.disableHttpsRr(context.applicationContext))
     }
 
+    /** 强制使用 Cloudflare DoH；TRR-only 模式下失败不回退系统 DNS。 */
+    fun applyDoh(context: Context) {
+        if (runtime == null) return
+        val enabled = BrowserPrefs.dohEnabled(context.applicationContext)
+        val branch = GeckoPreferenceController.PREF_BRANCH_USER
+        if (enabled) {
+            GeckoPreferenceController.setGeckoPrefs(listOf(
+                GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                    "network.trr.mode", 3, branch
+                ),
+                GeckoPreferenceController.SetGeckoPreference.setStringPref(
+                    "network.trr.uri", "https://mozilla.cloudflare-dns.com/dns-query", branch
+                ),
+                GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                    "network.trr.request_timeout_mode_trronly_ms", 5000, branch
+                )
+            )).accept({ results ->
+                results.filterValues { !it }.keys.forEach { name ->
+                    Log.w("Gecko", "设置 $name 失败")
+                }
+            }, { error -> Log.w("Gecko", "设置安全 DNS 失败", error) })
+        } else {
+            listOf(
+                "network.trr.mode",
+                "network.trr.uri",
+                "network.trr.request_timeout_mode_trronly_ms"
+            ).forEach { name ->
+                GeckoPreferenceController.clearGeckoUserPref(name).accept(
+                    { _ -> }, { error -> Log.w("Gecko", "恢复 $name 失败", error) }
+                )
+            }
+        }
+    }
+
     /** 启动内核时：只处理拨过的开关，默认状态下没有任何额外调用。 */
     private fun applyTouchedNetworkSwitches(context: Context) {
         if (BrowserPrefs.http3SwitchTouched(context)) applyHttp3(context)
         if (BrowserPrefs.ipv6SwitchTouched(context)) applyIpv6(context)
         if (BrowserPrefs.httpsRrSwitchTouched(context)) applyHttpsRr(context)
+        if (BrowserPrefs.dohSwitchTouched(context)) applyDoh(context)
     }
 
     /** disabled 时写入“禁用”值；否则清掉用户值，回到内核默认值。须在主线程。 */
