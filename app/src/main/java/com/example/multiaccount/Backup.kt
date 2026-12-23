@@ -310,11 +310,31 @@ object LocalBackup {
     private fun describe(e: Throwable): String =
         e.javaClass.simpleName + "：" + (e.message ?: "无说明").take(300)
 
+    /** 在主线程执行一次并等待结束，异常带回调用线程；只在恢复备份时使用。 */
+    private fun runOnMainAndWait(block: () -> Unit) {
+        val main = android.os.Looper.getMainLooper()
+        if (android.os.Looper.myLooper() == main) return block()
+        val done = java.util.concurrent.CountDownLatch(1)
+        var failure: Throwable? = null
+        android.os.Handler(main).post {
+            try {
+                block()
+            } catch (e: Throwable) {
+                failure = e
+            } finally {
+                done.countDown()
+            }
+        }
+        done.await()
+        failure?.let { throw it }
+    }
+
     private fun replaceTrackingPermissions(
         context: android.content.Context,
         existing: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>,
         desired: List<org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission>
-    ) {
+    ) = runOnMainAndWait {
+        // Gecko 的 storageController 只能在主线程访问；恢复在后台线程执行，这里切过去并等它做完
         val controller = Gecko.runtime(context.applicationContext).storageController
         val trackingType = org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_TRACKING
         val prompt = org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
