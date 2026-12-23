@@ -94,6 +94,14 @@ class Tab(val id: String, val envId: String, url: String?) {
                 changed = true
             }
         }
+    /** 当前标签正在显示 DoH 失败页；独立于网页标题，随标签状态保存。 */
+    var dohErrorPage: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
     /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。不保存。 */
@@ -158,6 +166,7 @@ class TabStore(context: Context) {
         val title: String?,
         val desktop: Boolean,
         val pinned: Boolean,
+        val dohErrorPage: Boolean,
         val changed: Boolean,
         val stateDirty: Boolean,
         val state: GeckoSession.SessionState?,
@@ -236,6 +245,7 @@ class TabStore(context: Context) {
                 tab.title = o.optString("title", "").ifEmpty { null }
                 tab.desktop = o.optBoolean("desktop", false)
                 tab.pinned = o.optBoolean("pinned", false)
+                tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
                 tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
                 tab.sessionStateJson?.let { loadedSessionStates[tab.id] = it }
                 tab.sessionStateDirty = false
@@ -279,6 +289,7 @@ class TabStore(context: Context) {
                     title = tab.title,
                     desktop = tab.desktop,
                     pinned = tab.pinned,
+                    dohErrorPage = tab.dohErrorPage,
                     changed = tab.changed,
                     stateDirty = tab.sessionStateDirty,
                     state = tab.sessionState,
@@ -305,6 +316,7 @@ class TabStore(context: Context) {
                         o.put("title", snapshot.title ?: "")
                         o.put("desktop", snapshot.desktop)
                         o.put("pinned", snapshot.pinned)
+                        o.put("dohErrorPage", snapshot.dohErrorPage)
 
                         val stateJson = snapshot.cachedStateJson
                             ?: previousSessionStates[snapshot.id]
@@ -338,7 +350,8 @@ class TabStore(context: Context) {
                                     tab.url == snapshot.url &&
                                     tab.title == snapshot.title &&
                                     tab.desktop == snapshot.desktop &&
-                                    tab.pinned == snapshot.pinned
+                                    tab.pinned == snapshot.pinned &&
+                                    tab.dohErrorPage == snapshot.dohErrorPage
                                 ) {
                                     tab.changed = false
                                 }
@@ -381,6 +394,7 @@ class TabStore(context: Context) {
             val title: String?,
             val desktop: Boolean,
             val pinned: Boolean,
+            val dohErrorPage: Boolean,
             val state: GeckoSession.SessionState?,
             val stateVersion: Long,
             val stateJson: String?
@@ -398,6 +412,7 @@ class TabStore(context: Context) {
                     title = tab.title,
                     desktop = tab.desktop,
                     pinned = tab.pinned,
+                    dohErrorPage = tab.dohErrorPage,
                     state = state,
                     stateVersion = tab.sessionStateVersion,
                     stateJson = tab.sessionStateJson
@@ -419,6 +434,7 @@ class TabStore(context: Context) {
                 item.put("title", snapshot.title ?: "")
                 item.put("desktop", snapshot.desktop)
                 item.put("pinned", snapshot.pinned)
+                item.put("dohErrorPage", snapshot.dohErrorPage)
                 item.put("sessionState", stateJson)
                 if (stateJson.isNotEmpty()) nextStates[snapshot.id] = stateJson
                 arr.put(item)

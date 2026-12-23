@@ -448,11 +448,13 @@ class BrowserActivity : Activity() {
                 !Uri.parse(uri).host.isNullOrBlank()
             ) {
                 tab.url = uri
+                tab.dohErrorPage = true
                 tab.title = "安全 DNS"
                 updateStripLabel(tab)
                 if (tab === current) updateLocation(tab, true)
                 val errorPage = DOH_ERROR_PAGE + "?server=" +
-                    Uri.encode(BrowserPrefs.dohServer(this@BrowserActivity))
+                    Uri.encode(BrowserPrefs.dohServer(this@BrowserActivity)) +
+                    "&url=" + Uri.encode(uri)
                 return GeckoResult.fromValue(errorPage)
             }
             return null
@@ -472,7 +474,7 @@ class BrowserActivity : Activity() {
                 return
             }
             // 本地网络错误页在新标签中没有历史记录时，返回会导航到 about:blank。
-            if (url == BLANK && tab.title == "安全 DNS" && tab === current) {
+            if (url == BLANK && tab.dohErrorPage && tab === current) {
                 goHome(viaBack = true)
                 return
             }
@@ -579,7 +581,7 @@ class BrowserActivity : Activity() {
         }
 
         override fun onTitleChange(session: GeckoSession, title: String?) {
-            if (tab.session !== session) return
+            if (tab.session !== session || tab.dohErrorPage) return
             val t = title?.takeIf { it.isNotBlank() }
             if (t == tab.title) return
             tab.title = t
@@ -630,6 +632,7 @@ class BrowserActivity : Activity() {
                 }
                 return
             }
+            if (!url.startsWith(DOH_ERROR_PAGE)) tab.dohErrorPage = false
             // 当前会话开始新的真实导航时，取消尚未完成的文件选择复制。
             prompts.cancelPendingFile(session)
             // 快照恢复触发的首次真实导航保留状态；之后的新导航清除旧快照。
@@ -696,7 +699,7 @@ class BrowserActivity : Activity() {
             pageLoadStartedAt.remove(tab.id)?.let { started ->
                 pageLoadDurations[tab.id] = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
             }
-            if (success) recordHistory(tab)
+            if (success && !tab.dohErrorPage) recordHistory(tab)
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
             if (tab === current) updatePageTime(tab)
@@ -2398,6 +2401,11 @@ class BrowserActivity : Activity() {
     /** 加载中点击停止；空闲时点击刷新。pendingUri 也可在会话真正开始前取消。 */
     private fun stopOrReload(tab: Tab) {
         if (!tab.loading) {
+            // DoH 错误页的 tab.url 保留原始目标地址；刷新必须重新请求目标，而不是刷新本地错误页。
+            if (tab.dohErrorPage) {
+                tab.url?.let { load(tab, it) }
+                return
+            }
             // 显示起始页时下面的会话是停着的网页：刷新不动它
             if (tab.url == null) return
             val session = tab.session
@@ -3680,7 +3688,7 @@ class BrowserActivity : Activity() {
     // ───────────────────────── 用户操作 ─────────────────────────
 
     /** 后退按钮能不能点：网页有后退历史，或者正显示起始页（后退回到离开的网页）。 */
-    private fun navBackEnabled(tab: Tab) = tab.atHome || (tab.url != null && (tab.canGoBack || tab.title == "HTTPS-only 模式"))
+    private fun navBackEnabled(tab: Tab) = tab.atHome || (tab.url != null && (tab.canGoBack || tab.dohErrorPage || tab.title == "HTTPS-only 模式"))
 
     /** 前进按钮能不能点：显示起始页时不能前进。 */
     private fun navForwardEnabled(tab: Tab) = tab.url != null && tab.canGoForward
@@ -3691,7 +3699,7 @@ class BrowserActivity : Activity() {
             restoreFromHome(tab)
             return
         }
-        if (tab.title == "HTTPS-only 模式" && !tab.canGoBack) {
+        if ((tab.dohErrorPage || tab.title == "HTTPS-only 模式") && !tab.canGoBack) {
             goHome(viaBack = true)
             return
         }
@@ -3718,6 +3726,7 @@ class BrowserActivity : Activity() {
         val fromTitle = tab.title
         tab.pendingUri = null
         discardSession(tab)
+        tab.dohErrorPage = false
         tab.homeFrom = from
         tab.homeTitle = if (from != null) fromTitle else null
         tab.homeViaBack = viaBack && from != null
@@ -3741,6 +3750,7 @@ class BrowserActivity : Activity() {
     /** 在当前标签里加载网址。没有会话（新标签）时才创建，并挂到 GeckoView 上。 */
     private fun load(tab: Tab, uri: String) {
         tab.autoReloaded = false
+        tab.dohErrorPage = false
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null
         tab.sessionStateJson = null
