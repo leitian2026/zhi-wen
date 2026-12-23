@@ -1,5 +1,6 @@
 package com.example.multiaccount
 
+import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.AlertDialog
@@ -7,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentSender
+import android.content.pm.PackageManager
 import android.content.ActivityNotFoundException
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -25,6 +27,8 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableString
@@ -44,6 +48,7 @@ import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
@@ -95,6 +100,13 @@ import java.lang.ref.WeakReference
  */
 class BrowserActivity : Activity() {
 
+    private data class PendingAndroidPermissionRequest(
+        val session: GeckoSession,
+        val origin: String,
+        val permissions: List<String>,
+        val callback: GeckoSession.PermissionDelegate.Callback
+    )
+
     private lateinit var envStore: EnvStore
     private lateinit var tabStore: TabStore
     private lateinit var closedTabStore: ClosedTabStore
@@ -113,6 +125,10 @@ class BrowserActivity : Activity() {
     /** 地址栏左侧的跟踪防护入口；弹层只在用户点击时创建。 */
     private lateinit var trackingShieldButton: ImageView
     private var trackingPopup: PopupWindow? = null
+    private val temporaryLocationPermissions = HashMap<String, GeckoSession.PermissionDelegate.ContentPermission>()
+    private val sitePermissionDialogs = HashSet<AlertDialog>()
+    private var pendingAndroidPermissionRequest: PendingAndroidPermissionRequest? = null
+    private val sitePermissionRequestCode = 4862
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
     private lateinit var pageTimeText: TextView
     private var pageTimeShown: String? = null
@@ -428,6 +444,37 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 网页权限委托：系统权限只在网页实际请求时申请，站点决定由用户逐次确认。 */
+    private inner class SitePermissionDelegate(private val tab: Tab) : GeckoSession.PermissionDelegate {
+        override fun onAndroidPermissionsRequest(
+            session: GeckoSession,
+            permissions: Array<out String>?,
+            callback: GeckoSession.PermissionDelegate.Callback
+        ) {
+            handleAndroidSitePermissionRequest(tab, session, permissions, callback)
+        }
+
+        override fun onContentPermissionRequest(
+            session: GeckoSession,
+            perm: GeckoSession.PermissionDelegate.ContentPermission
+        ): GeckoResult<Int>? {
+            if (perm.permission != GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION) {
+                return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
+            }
+            return showLocationPermissionRequest(tab, session, perm)
+        }
+
+        override fun onMediaPermissionRequest(
+            session: GeckoSession,
+            uri: String,
+            video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+            callback: GeckoSession.PermissionDelegate.MediaCallback
+        ) {
+            showMediaPermissionRequest(tab, session, uri, video, audio, callback)
+        }
+    }
+
     private inner class NavDelegate(private val tab: Tab) : GeckoSession.NavigationDelegate {
         override fun onLoadError(
             session: GeckoSession,
@@ -507,6 +554,14 @@ class BrowserActivity : Activity() {
                 maybeDisableYoutubeChatExtension()
             }
             val oldTitle = tab.title
+            if (old != next) cancelSitePermissionDialogs()
+            // 临时定位许可随当前页面导航失效，避免离开页面后被同账号的其他标签继承。
+            SiteMediaPermissionStore.originOf(old)?.let { previousOrigin ->
+                resetTemporaryLocationPermission(tab.envId, previousOrigin)
+            }
+            SiteMediaPermissionStore.originOf(next)?.let { nextOrigin ->
+                resetTemporaryLocationPermission(tab.envId, nextOrigin)
+            }
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
             val oldHost = if (old != next) tab.host else null
             tab.url = next
@@ -1163,6 +1218,40 @@ class BrowserActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == sitePermissionRequestCode) {
+            val pending = pendingAndroidPermissionRequest
+            pendingAndroidPermissionRequest = null
+            if (pending != null) {
+                val locationRequested = pending.permissions.any {
+                    it == Manifest.permission.ACCESS_COARSE_LOCATION || it == Manifest.permission.ACCESS_FINE_LOCATION
+                }
+                val mediaRequested = pending.permissions.any {
+                    it == Manifest.permission.CAMERA || it == Manifest.permission.RECORD_AUDIO
+                }
+                val locationGranted = locationRequested &&
+                    (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                val mediaGranted = mediaRequested && pending.permissions.any {
+                    (it == Manifest.permission.CAMERA || it == Manifest.permission.RECORD_AUDIO) &&
+                        checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+                }
+                // Gecko 的后续媒体/内容回调会再按每种权限检查；Android 层允许部分授权继续。
+                val granted = locationGranted || mediaGranted
+                if (granted && isSitePermissionRequestActive(pending.session) &&
+                    SiteMediaPermissionStore.originOf(current?.url) == pending.origin) pending.callback.grant()
+                else pending.callback.reject()
+            }
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             lastDownX = ev.rawX
@@ -1178,6 +1267,10 @@ class BrowserActivity : Activity() {
         accountPickerPopup?.dismiss()
         accountPickerPopup = null
         extensionPopup?.dismiss()
+        pendingAndroidPermissionRequest?.callback?.reject()
+        pendingAndroidPermissionRequest = null
+        cancelSitePermissionDialogs()
+        clearTemporaryLocationPermissions()
         for (port in translationPorts.values) try { port.disconnect() } catch (_: Exception) { }
         translationPorts.clear()
         for (port in youtubeChatPorts.values) try { port.disconnect() } catch (_: Exception) { }
@@ -1275,6 +1368,10 @@ class BrowserActivity : Activity() {
         PasswordVault.activeAccountId = tab.envId
         val prev = current
         if (prev != null && prev !== tab) {
+            cancelSitePermissionDialogs()
+            SiteMediaPermissionStore.originOf(prev.url)?.let { previousOrigin ->
+                resetTemporaryLocationPermission(prev.envId, previousOrigin)
+            }
             if (webFullScreen && fullScreenSession === prev.session) exitWebFullScreen()
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
             if (!keepBg && prev.url != null && (prev.loading || prev.pendingUri != null)) {
@@ -1492,6 +1589,7 @@ class BrowserActivity : Activity() {
             .build()
         val s = GeckoSession(settings)
         s.setNavigationDelegate(NavDelegate(tab))
+        s.setPermissionDelegate(SitePermissionDelegate(tab))
         s.setProgressDelegate(ProgDelegate(tab))
         // 启用 GeckoView 的 ContentBlocking 模块；否则 getLog(session) 对应的 RequestLog 消息处理器不会注册。
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
@@ -1658,6 +1756,9 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        SiteMediaPermissionStore.originOf(tab.url)?.let { origin ->
+            resetTemporaryLocationPermission(tab.envId, origin)
+        }
         // 关闭会话也代表这条导航已被终止；不能等待永远不会到来的 onPageStop。
         tab.pendingUri = null
         tab.loading = false
@@ -1822,6 +1923,7 @@ class BrowserActivity : Activity() {
             for (id in ids) {
                 try {
                     storage.clearDataForSessionContext(id)
+                    SiteMediaPermissionStore.removeAccount(this, id)
                     PasswordVault.removeAccount(this, id)
                     history.removeEnvs(listOf(id))
                     closedTabStore.removeEnvs(listOf(id))
@@ -1870,6 +1972,7 @@ class BrowserActivity : Activity() {
                     tabsChanged = true
                 }
                 storage.clearDataForSessionContext(id)
+                SiteMediaPermissionStore.removeAccount(this, id)
                 if (request.clearHistory) history.removeEnvs(listOf(id))
                 if (request.clearRecentlyClosed) closedTabStore.removeEnvs(listOf(id))
                 completed.add(id)
@@ -5314,10 +5417,10 @@ class BrowserActivity : Activity() {
         }
         trackingShieldButton.setImageDrawable(Icon(Icon.Kind.SHIELD, color, dp(22)))
         trackingShieldButton.contentDescription = when {
-            !hasSite -> "网站跟踪防护"
+            !hasSite -> "网站防护与权限"
             !enabled -> "跟踪防护已关闭"
             tab?.trackingProtectionExcluded == true -> "此网站已暂停跟踪防护"
-            else -> "跟踪防护已启用"
+            else -> "网站防护与权限"
         }
     }
 
@@ -5336,10 +5439,10 @@ class BrowserActivity : Activity() {
             setPadding(dp(18), dp(14), dp(18), dp(12))
         }
         box.addView(TextView(this).apply {
-            text = "网站跟踪防护"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+            text = "网站防护与权限"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(TextView(this).apply {
-            text = "由 Gecko 内核提供，只管理跟踪防护；不控制 AdGuard 广告拦截。"
+            text = "跟踪防护和定位使用 Gecko 内核权限；摄像头、麦克风按账号与网站单独管理。不控制 AdGuard 广告拦截。"
             textSize = 11f
             setTextColor(MUTED)
             setPadding(0, dp(4), 0, dp(8))
@@ -5413,6 +5516,31 @@ class BrowserActivity : Activity() {
             })
             box.addView(row, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        addDivider()
+        box.addView(TextView(this).apply {
+            text = "网站权限"; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+            setPadding(0, dp(10), 0, dp(4))
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(TextView(this).apply {
+            text = "只显示已记住的决定；临时允许不会保留。撤销后会刷新当前网页。"
+            textSize = 11f; setTextColor(MUTED); setPadding(0, 0, 0, dp(4))
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val siteOrigin = if (hasSite) SiteMediaPermissionStore.originOf(url) else null
+        if (tab != null && siteOrigin != null) {
+            val savedMedia = SiteMediaPermissionStore.forSite(this, tab.envId, siteOrigin)
+            for ((kind, allowed) in savedMedia) {
+                addAction(
+                    "${kind.title} · ${if (allowed) "已允许" else "已拒绝"}",
+                    "已记住；点击撤销并刷新当前网页"
+                ) {
+                    SiteMediaPermissionStore.remove(this, tab.envId, siteOrigin, kind)
+                    tab.session?.reload()
+                    trackingPopup?.dismiss()
+                    trackingPopup = null
+                    Toast.makeText(this, "已撤销${kind.title}权限，正在刷新网页", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         addAction("本网站防护报告", "查看拦截统计、事件分类和来源域名", hasSite) {
             trackingPopup?.dismiss(); trackingPopup = null; showCurrentSiteTrackingReport()
         }
@@ -5427,6 +5555,361 @@ class BrowserActivity : Activity() {
         p.isOutsideTouchable = true; trackingPopup = p
         p.setOnDismissListener { if (trackingPopup === p) trackingPopup = null }
         p.showAsDropDown(anchor, 0, dp(4), Gravity.START)
+        if (tab != null && siteOrigin != null) {
+            // StorageController.getPermissions 是 HandlerThread API；仅在用户打开盾牌时启动一次查询。
+            val queryThread = HandlerThread("SitePermissionQuery").apply { start() }
+            Handler(queryThread.looper).post {
+                try {
+                    Gecko.runtime(this@BrowserActivity).storageController
+                        .getPermissions(siteOrigin, tab.envId, false)
+                        .accept({ permissions ->
+                            runOnUiThread {
+                                if (trackingPopup !== p || !p.isShowing || current !== tab || tab.session == null ||
+                                    SiteMediaPermissionStore.originOf(tab.url) != siteOrigin) return@runOnUiThread
+                                val location = permissions.orEmpty().firstOrNull {
+                                    it.permission == GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION &&
+                                        it.contextId == tab.envId && !it.privateMode &&
+                                        SiteMediaPermissionStore.originOf(it.uri) == siteOrigin &&
+                                        it.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT &&
+                                        !temporaryLocationPermissions.containsKey(locationPermissionKey(tab.envId, it.uri))
+                                } ?: return@runOnUiThread
+                                val value = if (location.value == GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW) "已允许" else "已拒绝"
+                                addAction("位置信息 · $value", "由 Gecko 内核保存；点击撤销并刷新当前网页") {
+                                    Gecko.runtime(this@BrowserActivity).storageController.setPermission(
+                                        location,
+                                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                                    )
+                                    tab.session?.reload()
+                                    p.dismiss()
+                                    Toast.makeText(this@BrowserActivity, "已撤销位置信息权限，正在刷新网页", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            queryThread.quitSafely()
+                        }, { _ -> queryThread.quitSafely() })
+                } catch (_: Exception) {
+                    queryThread.quitSafely()
+                }
+            }
+        }
+    }
+
+    private fun locationPermissionKey(accountId: String, uri: String): String =
+        "$accountId|${SiteMediaPermissionStore.originOf(uri) ?: uri}"
+
+    private fun hasAndroidLocationPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun isSitePermissionRequestActive(session: GeckoSession): Boolean =
+        !isFinishing && !isDestroyed && isStarted && current?.session === session
+
+    private fun isSitePermissionRequestActive(tab: Tab, session: GeckoSession): Boolean =
+        tab.session === session && tab === current && isSitePermissionRequestActive(session)
+
+    private fun handleAndroidSitePermissionRequest(
+        tab: Tab,
+        session: GeckoSession,
+        permissions: Array<out String>?,
+        callback: GeckoSession.PermissionDelegate.Callback
+    ) {
+        val requested = permissions?.distinct().orEmpty()
+        val origin = SiteMediaPermissionStore.originOf(tab.url)
+        val supported = setOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        )
+        if (requested.isEmpty() || origin == null || requested.any { it !in supported } ||
+            !isSitePermissionRequestActive(tab, session) || pendingAndroidPermissionRequest != null) {
+            callback.reject()
+            return
+        }
+        // 已明确记住的网站级拒绝优先于 Android 系统权限申请，避免每次都弹系统授权框。
+        val effective = requested.filterNot { permission ->
+            when (permission) {
+                Manifest.permission.CAMERA ->
+                    SiteMediaPermissionStore.get(this, tab.envId, origin, SiteMediaPermissionStore.Kind.CAMERA) == false
+                Manifest.permission.RECORD_AUDIO ->
+                    SiteMediaPermissionStore.get(this, tab.envId, origin, SiteMediaPermissionStore.Kind.MICROPHONE) == false
+                else -> false
+            }
+        }
+        if (effective.isEmpty()) {
+            callback.reject()
+            return
+        }
+        val locationRequested = effective.any {
+            it == Manifest.permission.ACCESS_COARSE_LOCATION || it == Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        val locationGranted =
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val missing = effective.filter {
+            it != Manifest.permission.ACCESS_COARSE_LOCATION && it != Manifest.permission.ACCESS_FINE_LOCATION &&
+                checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }.toMutableList()
+        if (locationRequested && !locationGranted) {
+            missing.addAll(effective.filter {
+                it == Manifest.permission.ACCESS_COARSE_LOCATION || it == Manifest.permission.ACCESS_FINE_LOCATION
+            })
+        }
+        if (missing.isEmpty()) {
+            callback.grant()
+            return
+        }
+        pendingAndroidPermissionRequest = PendingAndroidPermissionRequest(session, origin, effective, callback)
+        try {
+            requestPermissions(missing.toTypedArray(), sitePermissionRequestCode)
+        } catch (_: Exception) {
+            pendingAndroidPermissionRequest = null
+            callback.reject()
+        }
+    }
+
+    private fun showLocationPermissionRequest(
+        tab: Tab,
+        session: GeckoSession,
+        permission: GeckoSession.PermissionDelegate.ContentPermission
+    ): GeckoResult<Int> {
+        val origin = SiteMediaPermissionStore.originOf(permission.uri)
+            ?: return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+        if (!hasAndroidLocationPermission()) {
+            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+        }
+        if (!isSitePermissionRequestActive(tab, session) ||
+            permission.contextId != tab.envId || permission.privateMode ||
+            SiteMediaPermissionStore.originOf(tab.url) != origin) {
+            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+        }
+        if (permission.value != GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT) {
+            return GeckoResult.fromValue(permission.value)
+        }
+        val result = GeckoResult<Int>()
+        var resolved = false
+        val remember = CheckBox(this).apply {
+            text = "记住此网站的定位权限决定"
+            isChecked = false
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(TextView(this@BrowserActivity).apply {
+                text = "$origin 请求访问你的位置"
+                textSize = 13f
+                setTextColor(INK)
+            })
+            addView(remember, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("位置信息权限")
+            .setView(content)
+            .setPositiveButton("允许") { _, _ ->
+                if (!isSitePermissionRequestActive(tab, session) ||
+                    SiteMediaPermissionStore.originOf(tab.url) != origin || !hasAndroidLocationPermission()) {
+                    resolved = true
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                } else {
+                    if (!remember.isChecked) {
+                        temporaryLocationPermissions[locationPermissionKey(tab.envId, permission.uri)] = permission
+                    }
+                    resolved = true
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                }
+            }
+            .setNegativeButton("拒绝") { _, _ ->
+                if (!remember.isChecked && SiteMediaPermissionStore.originOf(tab.url) == origin) {
+                    temporaryLocationPermissions[locationPermissionKey(tab.envId, permission.uri)] = permission
+                }
+                resolved = true
+                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+            }
+            .create()
+        dialog.setOnShowListener { permission.notifyShown() }
+        dialog.setOnDismissListener {
+            sitePermissionDialogs.remove(dialog)
+            if (!resolved) {
+                resolved = true
+                result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+            }
+        }
+        sitePermissionDialogs.add(dialog)
+        dialog.show()
+        return result
+    }
+
+    private fun showMediaPermissionRequest(
+        tab: Tab,
+        session: GeckoSession,
+        uri: String,
+        video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+        callback: GeckoSession.PermissionDelegate.MediaCallback
+    ) {
+        val origin = SiteMediaPermissionStore.originOf(uri)
+        val pageOrigin = SiteMediaPermissionStore.originOf(tab.url)
+        val cameraSource = video?.firstOrNull {
+            it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA
+        }
+        val microphoneSource = audio?.firstOrNull {
+            it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_MICROPHONE
+        }
+        val asksCamera = cameraSource != null
+        val asksMicrophone = microphoneSource != null
+        if (origin == null || origin != pageOrigin || (!asksCamera && !asksMicrophone) ||
+            !isSitePermissionRequestActive(tab, session)) {
+            callback.reject()
+            return
+        }
+        val cameraAvailable = asksCamera &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val microphoneAvailable = asksMicrophone &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val savedCamera = if (cameraAvailable) {
+            SiteMediaPermissionStore.get(this, tab.envId, origin, SiteMediaPermissionStore.Kind.CAMERA)
+        } else false
+        val savedMicrophone = if (microphoneAvailable) {
+            SiteMediaPermissionStore.get(this, tab.envId, origin, SiteMediaPermissionStore.Kind.MICROPHONE)
+        } else false
+        val askCamera = cameraAvailable && savedCamera == null
+        val askMicrophone = microphoneAvailable && savedMicrophone == null
+
+        fun finish(cameraAllowed: Boolean, microphoneAllowed: Boolean) {
+            if (!isSitePermissionRequestActive(tab, session) ||
+                SiteMediaPermissionStore.originOf(tab.url) != origin) {
+                callback.reject()
+                return
+            }
+            val allowCamera = cameraAvailable && cameraAllowed
+            val allowMicrophone = microphoneAvailable && microphoneAllowed
+            if (!allowCamera && !allowMicrophone) callback.reject()
+            else callback.grant(
+                cameraSource.takeIf { allowCamera },
+                microphoneSource.takeIf { allowMicrophone }
+            )
+        }
+
+        if (!askCamera && !askMicrophone) {
+            finish(savedCamera == true, savedMicrophone == true)
+            return
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(TextView(this@BrowserActivity).apply {
+                text = origin
+                textSize = 12f
+                setTextColor(MUTED)
+            })
+        }
+        var cameraChoice: CheckBox? = null
+        var cameraRemember: CheckBox? = null
+        var microphoneChoice: CheckBox? = null
+        var microphoneRemember: CheckBox? = null
+        fun addMediaChoice(title: String, rememberTitle: String): Pair<CheckBox, CheckBox> {
+            val allow = CheckBox(this).apply {
+                text = "允许使用$title"
+                isChecked = true
+            }
+            val remember = CheckBox(this).apply {
+                text = rememberTitle
+                isChecked = false
+            }
+            content.addView(allow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            content.addView(remember, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+            return allow to remember
+        }
+        if (askCamera) {
+            val pair = addMediaChoice("摄像头", "记住此网站的摄像头决定")
+            cameraChoice = pair.first
+            cameraRemember = pair.second
+        }
+        if (askMicrophone) {
+            val pair = addMediaChoice("麦克风", "记住此网站的麦克风决定")
+            microphoneChoice = pair.first
+            microphoneRemember = pair.second
+        }
+        val title = when {
+            askCamera && askMicrophone -> "网站请求使用摄像头和麦克风"
+            askCamera -> "网站请求使用摄像头"
+            else -> "网站请求使用麦克风"
+        }
+        var resolved = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(content)
+            .setPositiveButton("继续") { _, _ ->
+                if (!isSitePermissionRequestActive(tab, session) ||
+                    SiteMediaPermissionStore.originOf(tab.url) != origin) {
+                    resolved = true
+                    callback.reject()
+                    return@setPositiveButton
+                }
+                val allowCamera = when {
+                    !cameraAvailable -> false
+                    savedCamera != null -> savedCamera
+                    else -> cameraChoice?.isChecked == true
+                }
+                val allowMicrophone = when {
+                    !microphoneAvailable -> false
+                    savedMicrophone != null -> savedMicrophone
+                    else -> microphoneChoice?.isChecked == true
+                }
+                if (cameraRemember?.isChecked == true) {
+                    SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.CAMERA, allowCamera)
+                }
+                if (microphoneRemember?.isChecked == true) {
+                    SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.MICROPHONE, allowMicrophone)
+                }
+                resolved = true
+                finish(allowCamera, allowMicrophone)
+            }
+            .setNegativeButton("拒绝") { _, _ ->
+                if (SiteMediaPermissionStore.originOf(tab.url) == origin && cameraRemember?.isChecked == true) {
+                    SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.CAMERA, false)
+                }
+                if (SiteMediaPermissionStore.originOf(tab.url) == origin && microphoneRemember?.isChecked == true) {
+                    SiteMediaPermissionStore.set(this, tab.envId, origin, SiteMediaPermissionStore.Kind.MICROPHONE, false)
+                }
+                resolved = true
+                callback.reject()
+            }
+            .create()
+        dialog.setOnDismissListener {
+            sitePermissionDialogs.remove(dialog)
+            if (!resolved) {
+                resolved = true
+                callback.reject()
+            }
+        }
+        sitePermissionDialogs.add(dialog)
+        dialog.show()
+    }
+
+    private fun cancelSitePermissionDialogs() {
+        sitePermissionDialogs.toList().forEach { it.cancel() }
+        sitePermissionDialogs.clear()
+    }
+
+    private fun resetTemporaryLocationPermission(accountId: String, origin: String) {
+        val permission = temporaryLocationPermissions.remove("$accountId|$origin") ?: return
+        Gecko.runtime(this).storageController.setPermission(
+            permission,
+            GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+        )
+    }
+
+    private fun clearTemporaryLocationPermissions() {
+        if (temporaryLocationPermissions.isEmpty()) return
+        val storage = Gecko.runtime(this).storageController
+        for (permission in temporaryLocationPermissions.values) {
+            storage.setPermission(
+                permission,
+                GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            )
+        }
+        temporaryLocationPermissions.clear()
     }
 
     private fun toggleCurrentSiteTrackingProtection() {
