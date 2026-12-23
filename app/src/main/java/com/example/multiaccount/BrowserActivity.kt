@@ -5237,7 +5237,13 @@ class BrowserActivity : Activity() {
             setPadding(dp(18), dp(14), dp(18), dp(12))
         }
         box.addView(TextView(this).apply {
-            text = "网站防护"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+            text = "网站跟踪防护"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(INK)
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(TextView(this).apply {
+            text = "由 Gecko 内核提供，只管理跟踪防护；不控制 AdGuard 广告拦截。"
+            textSize = 11f
+            setTextColor(MUTED)
+            setPadding(0, dp(4), 0, dp(8))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(TextView(this).apply {
             text = when {
