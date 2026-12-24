@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
  *
  * 开启且正在显示网页时，网页区域延伸到要收起的栏后面，收起 / 展开只移动视图、不重新排版；
  * 用 GeckoView 的动态工具栏接口告诉内核栏有多高、当前遮住多少。
- * 关闭时（默认）和普通 LinearLayout 一样。工具栏像网页内容一样跟着手指滚出 / 滚回。
+ * 关闭时（默认）和普通 LinearLayout 一样。垂直手势越过阈值后，工具栏按方向一次性收起 / 展开。
  * 只由布局和触摸事件触发，没有定时器和动画。
  */
 class AutoHideLayout(context: Context) : LinearLayout(context) {
@@ -122,7 +122,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         apply()
     }
 
-    /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会带动工具栏。 */
+    /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会触发工具栏切换。 */
     fun touchStart(x: Float, y: Float) {
         drag = IGNORE
         val p = page ?: return
@@ -150,7 +150,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
      */
     fun pageShift(): Float = if (drag == DRAG) (page?.translationY ?: startPageY) - startPageY else 0f
 
-    /** 手指移动，在事件分发给子视图之前调用。超过一小段距离并确认是上下滑动后，栏才开始动。 */
+    /** 手指移动，在事件分发给子视图之前调用。确认垂直位移超过阈值后，按方向一次性切换工具栏。 */
     fun touchMove(x: Float, y: Float) {
         if (drag == IGNORE) return
         if (drag == WAIT) {
@@ -241,7 +241,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private fun apply() {
         val p = page ?: return
         val extra = topExtra + bottomExtra
-        // 展开时整块下移，让网页从顶栏下面开始；滚动中按比例移动
+        // 展开时整块下移，让网页从顶栏下面开始；收起时按完整行程移动。
         offset = offset.coerceIn(0f, scrollRange())
         val f = fraction()
         p.translationY = topExtra * (1f - f)
