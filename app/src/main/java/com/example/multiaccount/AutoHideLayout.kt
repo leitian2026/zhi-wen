@@ -5,13 +5,15 @@ import android.view.View
 import android.widget.LinearLayout
 import org.mozilla.geckoview.GeckoView
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 主界面的竖向容器，支持“滑动时收起工具栏”。
  *
  * 开启且正在显示网页时，网页区域延伸到要收起的栏后面，收起 / 展开只移动视图、不重新排版；
  * 用 GeckoView 的动态工具栏接口告诉内核栏有多高、当前遮住多少。
- * 关闭时（默认）和普通 LinearLayout 一样。只由布局和手指抬起触发，没有定时器。
+ * 关闭时（默认）和普通 LinearLayout 一样。工具栏像网页内容一样跟着手指滚出 / 滚回。
+ * 只由布局和触摸事件触发，没有定时器和动画。
  */
 class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var page: View? = null
@@ -22,11 +24,16 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         set(value) {
             if (field == value) return
             field = value
-            hidden = false
+            offset = 0f
             requestLayout()
         }
 
-    private var hidden = false
+    /** 已经滚出去的距离（像素）：0 = 完全展开，scrollRange() = 完全收起。 */
+    private var offset = 0f
+    private var drag = IGNORE
+    private var startX = 0f
+    private var startY = 0f
+    private var lastY = 0f
     private var topExtra = 0
     private var bottomExtra = 0
     private var appliedMax = 0
@@ -40,7 +47,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
 
     /** 换了会话：新会话的显示层没有这两个值，下次布局重新告诉内核。 */
     fun sessionChanged() {
-        hidden = false
+        offset = 0f
         if (mode == OFF) {
             appliedMax = 0
             appliedClip = 0
@@ -52,25 +59,53 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     fun show() {
-        if (!hidden) return
-        hidden = false
+        if (offset == 0f) return
+        offset = 0f
         apply()
     }
 
-    /** 手指抬起时调用；坐标是按下点的屏幕坐标和整个手势的位移。 */
-    fun onSwipe(downX: Float, downY: Float, dx: Float, dy: Float) {
+    /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会带动工具栏。 */
+    fun touchStart(x: Float, y: Float) {
+        drag = IGNORE
         val p = page ?: return
-        val extra = topExtra + bottomExtra
-        if (extra == 0) return
-        if (abs(dy) < resources.displayMetrics.density * SWIPE_DP || abs(dy) <= abs(dx)) return
+        if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
         p.getLocationOnScreen(at)
-        val visibleHeight = if (hidden) p.height else p.height - extra
-        if (downX < at[0] || downX > at[0] + p.width || downY < at[1] || downY > at[1] + visibleHeight) return
-        val hide = dy < 0
-        if (hide == hidden) return
-        hidden = hide
+        val visibleHeight = p.height - (topExtra + bottomExtra) * (1f - fraction())
+        if (x < at[0] || x > at[0] + p.width || y < at[1] || y > at[1] + visibleHeight) return
+        startX = x
+        startY = y
+        drag = WAIT
+    }
+
+    /**
+     * 手指移动，要在事件分发给子视图之前调用：网页视图跟着工具栏移动时，内核看到的坐标才不会来回跳。
+     * 开头一小段只交给网页，让内核先认定这是滑动，免得抬手时被当成点击。
+     */
+    fun touchMove(x: Float, y: Float) {
+        if (drag == IGNORE) return
+        if (drag == WAIT) {
+            val slop = resources.displayMetrics.density * SLOP_DP
+            val dx = abs(x - startX)
+            val dy = abs(y - startY)
+            if (dx < slop && dy < slop) return
+            drag = if (dy > dx) DRAG else IGNORE
+            lastY = y
+            return
+        }
+        val next = (offset + lastY - y).coerceIn(0f, scrollRange())
+        lastY = y
+        if (next == offset) return
+        offset = next
         apply()
+    }
+
+    /** 有顶栏要收时，网页跟着顶栏走，行程 = 顶栏高度；否则 = 底栏高度。 */
+    private fun scrollRange(): Float = (if (topExtra > 0) topExtra else bottomExtra).toFloat()
+
+    private fun fraction(): Float {
+        val range = scrollRange()
+        return if (range == 0f) 0f else (offset / range).coerceIn(0f, 1f)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -89,7 +124,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         }
         val extra = topExtra + bottomExtra
         if (extra == 0) {
-            hidden = false
+            offset = 0f
             return
         }
         p.measure(
@@ -125,23 +160,21 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private fun apply() {
         val p = page ?: return
         val extra = topExtra + bottomExtra
-        // 展开时整块下移，让网页从顶栏下面开始
-        p.translationY = if (hidden) 0f else topExtra.toFloat()
+        // 展开时整块下移，让网页从顶栏下面开始；滚动中按比例移动
+        offset = offset.coerceIn(0f, scrollRange())
+        val f = fraction()
+        p.translationY = topExtra * (1f - f)
         val pageIndex = indexOfChild(p)
         for (i in 0 until childCount) {
             if (i == pageIndex) continue
-            getChildAt(i).translationY = when {
-                !hidden -> 0f
-                i < pageIndex -> -topExtra.toFloat()
-                else -> bottomExtra.toFloat()
-            }
+            getChildAt(i).translationY = if (i < pageIndex) -topExtra * f else bottomExtra * f
         }
         val view = web ?: return
         if (appliedMax != extra) {
             appliedMax = extra
             view.setDynamicToolbarMaxHeight(extra)
         }
-        val clip = if (hidden) -extra else 0
+        val clip = -(extra * f).roundToInt()
         if (appliedClip != clip) {
             appliedClip = clip
             view.setVerticalClipping(clip)
@@ -152,7 +185,10 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         const val OFF = 0
         const val BOTH = 1
         const val BOTTOM = 2
-        private const val SWIPE_DP = 24
+        private const val SLOP_DP = 24
+        private const val IGNORE = 0
+        private const val WAIT = 1
+        private const val DRAG = 2
         private const val UNKNOWN = Int.MIN_VALUE
     }
 }

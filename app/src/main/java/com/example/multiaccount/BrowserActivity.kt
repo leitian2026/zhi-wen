@@ -1409,14 +1409,15 @@ class BrowserActivity : Activity() {
         } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             multiTouch = true // 双指缩放不算滑动
         }
-        val handled = super.dispatchTouchEvent(ev)
-        // 抬手后才收起 / 展开：手势中途移动网页视图会让滚动跳动
-        if (ev.actionMasked == MotionEvent.ACTION_UP && !multiTouch &&
-            ::browserLayout.isInitialized && browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()
-        ) {
-            browserLayout.onSwipe(lastDownX, lastDownY, ev.rawX - lastDownX, ev.rawY - lastDownY)
+        // 工具栏跟手滚动：要在分发给网页之前移动
+        if (!multiTouch && ::browserLayout.isInitialized && browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()) {
+            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                browserLayout.touchStart(ev.rawX, ev.rawY)
+            } else if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                browserLayout.touchMove(ev.rawX, ev.rawY)
+            }
         }
-        return handled
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onDestroy() {
@@ -1837,6 +1838,8 @@ class BrowserActivity : Activity() {
         tab.awaitingOpen = false
         if (tab === current && tab.session === session) {
             attach(session)
+            // 新窗口还没画出内容（下载用的空白页永远不会画）：先盖白色，否则是黑的
+            geckoView.coverUntilFirstPaint(Color.WHITE)
             activateSessionExtensionActions(session)
             if (installedExtensions.isNotEmpty()) extensionController.setTabActive(session, true)
             if (tab.reloadOnSelect && tab.url != null) {
