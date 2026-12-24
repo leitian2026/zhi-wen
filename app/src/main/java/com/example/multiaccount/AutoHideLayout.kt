@@ -35,7 +35,6 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var drag = IGNORE
     private var startX = 0f
     private var startY = 0f
-    private var lastY = 0f
     private var startPageY = 0f
     private var topExtra = 0
     private var bottomExtra = 0
@@ -46,25 +45,10 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     var log: ((String) -> Unit)? = null
     /** 网页根文档的纵向滚动位置（内核 CSS 像素）。 */
     private var pageScrollY: Int? = null
-    /** 抬手后惯性滚动的方向：1 向下（收栏），-1 向上（展开），0 不跟随。 */
-    private var coast = 0
-    private var moveDir = 0
 
-    /** ScrollDelegate 回调：抬手后栏跟着网页同方向的实际滚动走。 */
+    /** ScrollDelegate 只记录网页位置供诊断使用，不再驱动工具栏。 */
     fun pageScrolled(y: Int) {
-        val last = pageScrollY
         pageScrollY = y
-        if (coast == 0 || last == null || mode == OFF) return
-        val delta = y - last
-        if (delta == 0) return
-        if ((delta > 0) != (coast > 0)) {
-            coast = 0
-            return
-        }
-        val next = (offset + delta * resources.displayMetrics.density).coerceIn(0f, scrollRange())
-        if (next == offset) return
-        offset = next
-        apply()
     }
 
     private var tracking = false
@@ -95,8 +79,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     /** 抬手或手势取消：写一行汇总。 */
+    @Suppress("UNUSED_PARAMETER")
     fun touchEnd(y: Float, cancelled: Boolean) {
-        coast = if (drag == DRAG && !cancelled) moveDir else 0
         if (!tracking) return
         tracking = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -120,7 +104,6 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 换了会话：新会话的显示层没有这两个值，下次布局重新告诉内核。 */
     fun sessionChanged() {
         offset = 0f
-        coast = 0
         pageScrollY = null
         upScroll = null
         if (mode == OFF) {
@@ -134,7 +117,6 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     fun show() {
-        coast = 0
         if (offset == 0f) return
         offset = 0f
         apply()
@@ -143,8 +125,6 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会带动工具栏。 */
     fun touchStart(x: Float, y: Float) {
         drag = IGNORE
-        coast = 0
-        moveDir = 0
         val p = page ?: return
         if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
@@ -179,7 +159,6 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
             val dy = abs(y - startY)
             if (dx < slop && dy < slop) return
             drag = if (dy > dx) DRAG else IGNORE
-            lastY = y
             if (drag == DRAG && log != null) {
                 tracking = true
                 downAt = SystemClock.elapsedRealtime()
@@ -192,14 +171,14 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
                 longestFrameMs = 0f
                 Choreographer.getInstance().postFrameCallback(frameCallback)
             }
+            if (drag == DRAG) {
+                // 越过手势阈值后按方向一次性切换，不跟随手指位移。
+                offset = if (y < startY) scrollRange() else 0f
+                apply()
+            }
             return
         }
-        if (y != lastY) moveDir = if (y < lastY) 1 else -1
-        val next = (offset + lastY - y).coerceIn(0f, scrollRange())
-        lastY = y
-        if (next == offset) return
-        offset = next
-        apply()
+        // 已触发本次手势；后续移动和抬手后的网页惯性滚动都不再改变工具栏位置。
     }
 
     /** 有顶栏要收时，网页跟着顶栏走，行程 = 顶栏高度；否则 = 底栏高度。 */
@@ -275,6 +254,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         if (appliedMax != extra) {
             appliedMax = extra
             view.setDynamicToolbarMaxHeight(extra)
+            // GeckoView 重设最大高度会把内部 clipping 清零，本地缓存必须同步失效。
+            appliedClip = UNKNOWN
         }
         val clip = -(extra * f).roundToInt()
         if (appliedClip != clip) {
