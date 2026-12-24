@@ -361,6 +361,7 @@ class BrowserActivity : Activity() {
     )
     /** 诊断模式开着时记录的关键事件（只在主线程读写，最多 DIAG_EVENT_MAX 条，进程结束就没了）。 */
     private val diagEvents = ArrayList<String>()
+    private val diagScrolls = ArrayList<String>() // 单独存放，免得挤掉关键事件
     private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     /** 每次导航从用户点击开始的单调时钟基准；只在诊断模式下记录。 */
     private val diagLoadStarted = HashMap<String, Long>()
@@ -1424,11 +1425,15 @@ class BrowserActivity : Activity() {
         if (!::browserLayout.isInitialized) return super.dispatchTouchEvent(ev)
         // 工具栏跟手滚动：要在分发给网页之前移动
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            browserLayout.log = if (diagOn) ::diagScroll else null
             browserLayout.touchStart(ev.rawX, ev.rawY) // 每次按下都调用，顺带清掉上一个手势的状态
         } else if (ev.actionMasked == MotionEvent.ACTION_MOVE && !multiTouch &&
             browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()
         ) {
             browserLayout.touchMove(ev.rawX, ev.rawY)
+        }
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            browserLayout.touchEnd(ev.rawY)
         }
         val shift = browserLayout.pageShift()
         if (shift == 0f) return super.dispatchTouchEvent(ev)
@@ -1791,6 +1796,12 @@ class BrowserActivity : Activity() {
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
         s.setContentBlockingDelegate(object : ContentBlocking.Delegate {})
         s.setContentDelegate(ContentDel(tab))
+        // 只在诊断模式下监听网页滚动，用来和手指、工具栏的移动量对比
+        if (diagOn) s.setScrollDelegate(object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrollY = scrollY
+            }
+        })
         s.setMediaSessionDelegate(FullScreenVideoDelegate(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
@@ -6778,6 +6789,11 @@ class BrowserActivity : Activity() {
         diagEvents.add(diagEventTime.format(Date()) + " [elapsed=" + android.os.SystemClock.elapsedRealtime() + "ms] " + msg)
     }
 
+    private fun diagScroll(msg: String) {
+        if (diagScrolls.size >= 60) diagScrolls.removeAt(0)
+        diagScrolls.add(diagEventTime.format(Date()) + " " + msg)
+    }
+
     /** 以用户触发导航的时刻为零点，记录每个加载阶段的累计耗时。 */
     private fun diagLoadBegin(tab: Tab, stage: String, uri: String) {
         if (!diagOn) return
@@ -6932,6 +6948,8 @@ class BrowserActivity : Activity() {
         sb.append("\n关键事件记录（最近 ").append(diagEvents.size).append(" 条，旧的在前）：")
         if (diagEvents.isEmpty()) sb.append("\n  （没有）")
         for (e in diagEvents) sb.append("\n  ").append(e)
+        sb.append("\n工具栏滑动记录（最近 ").append(diagScrolls.size).append(" 条）：")
+        for (e in diagScrolls) sb.append("\n  ").append(e)
         return sb.toString()
     }
 

@@ -1,6 +1,8 @@
 package com.example.multiaccount
 
 import android.content.Context
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.View
 import android.widget.LinearLayout
 import org.mozilla.geckoview.GeckoView
@@ -40,6 +42,54 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var appliedMax = 0
     private var appliedClip = 0
 
+    /** 诊断输出；为 null（诊断模式关）时不做任何统计。 */
+    var log: ((String) -> Unit)? = null
+    /** 网页根文档的纵向滚动位置（内核单位），诊断模式下由 ScrollDelegate 写入。 */
+    var pageScrollY: Int? = null
+
+    private var tracking = false
+    private var downAt = 0L
+    private var downOffset = 0f
+    private var downScroll: Int? = null
+    private var upScroll: Int? = null
+    private var clipCalls = 0
+    private var lastFrame = 0L
+    private var frames = 0
+    private var slowFrames = 0
+    private var longestFrameMs = 0f
+
+    /** 只在拖动期间逐帧记录主线程帧间隔，抬手即停；不代表内核合成器的帧率。 */
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(now: Long) {
+            if (!tracking) return
+            if (lastFrame != 0L) {
+                val ms = (now - lastFrame) / 1_000_000f
+                val budget = 1000f / (display?.refreshRate ?: 60f)
+                frames++
+                if (ms > budget * 1.5f) slowFrames++
+                if (ms > longestFrameMs) longestFrameMs = ms
+            }
+            lastFrame = now
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /** 抬手或手势取消：写一行汇总。 */
+    fun touchEnd(y: Float) {
+        if (!tracking) return
+        tracking = false
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        upScroll = pageScrollY
+        val from = downScroll
+        val to = upScroll
+        val scrolled = if (from != null && to != null) (to - from).toString() else "无数据"
+        log?.invoke(
+            "手势 ${SystemClock.elapsedRealtime() - downAt}ms：手指 ${(startY - y).roundToInt()}px，" +
+                "栏 ${downOffset.roundToInt()}→${offset.roundToInt()}/${scrollRange().roundToInt()}px，" +
+                "网页滚动 $scrolled，裁剪调用 $clipCalls 次，帧 $frames（超时 $slowFrames，最长 ${longestFrameMs.roundToInt()}ms）"
+        )
+    }
+
     fun bind(page: View, web: GeckoView, canHide: () -> Boolean) {
         this.page = page
         this.web = web
@@ -49,6 +99,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 换了会话：新会话的显示层没有这两个值，下次布局重新告诉内核。 */
     fun sessionChanged() {
         offset = 0f
+        pageScrollY = null
+        upScroll = null
         if (mode == OFF) {
             appliedMax = 0
             appliedClip = 0
@@ -78,6 +130,13 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         startY = y
         startPageY = p.translationY
         drag = WAIT
+        if (log != null) {
+            // 上次抬手到这次按下之间网页继续滚动的量（惯性），不用定时器判断停没停
+            val last = upScroll
+            val now = pageScrollY
+            if (last != null && now != null && last != now) log?.invoke("上次抬手后网页又滚了 ${now - last}")
+            upScroll = null
+        }
     }
 
     /**
@@ -96,6 +155,18 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
             if (dx < slop && dy < slop) return
             drag = if (dy > dx) DRAG else IGNORE
             lastY = y
+            if (drag == DRAG && log != null) {
+                tracking = true
+                downAt = SystemClock.elapsedRealtime()
+                downOffset = offset
+                downScroll = pageScrollY
+                clipCalls = 0
+                lastFrame = 0L
+                frames = 0
+                slowFrames = 0
+                longestFrameMs = 0f
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
             return
         }
         val next = (offset + lastY - y).coerceIn(0f, scrollRange())
@@ -183,6 +254,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         if (appliedClip != clip) {
             appliedClip = clip
             view.setVerticalClipping(clip)
+            if (tracking) clipCalls++
         }
     }
 
