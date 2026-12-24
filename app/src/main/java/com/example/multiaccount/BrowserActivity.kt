@@ -1302,6 +1302,10 @@ class BrowserActivity : Activity() {
 
     override fun onStop() {
         isStarted = false
+        // 回前台时画面重建前，SurfaceView 挖空处会透出别的应用：先盖纯色，内核画出首帧后自动撤掉
+        if (::geckoView.isInitialized && geckoView.session != null) {
+            geckoView.coverUntilFirstPaint(if (webFullScreen) Color.BLACK else Color.WHITE)
+        }
         extensionProcessRecoveryDialog?.dismiss()
         extensionProcessRecoveryDialog = null
         backgroundTaskScheduler.setAppInForeground(false)
@@ -1547,6 +1551,8 @@ class BrowserActivity : Activity() {
     private fun selectTab(tab: Tab) {
         PasswordVault.activeAccountId = tab.envId
         val prev = current
+        // 换标签时撤掉还没自动撤的白色遮盖，免得盖住别的标签
+        if (prev !== tab) geckoView.coverUntilFirstPaint(Color.TRANSPARENT)
         if (prev != null && prev !== tab) {
             cancelSitePermissionDialogs()
             SiteMediaPermissionStore.originOf(prev.url)?.let { previousOrigin ->
@@ -4348,6 +4354,8 @@ class BrowserActivity : Activity() {
         tab.homeViaBack = false
         updateStripLabel(tab)
         if (tab === current) updateLocation(tab)
+        // 从起始页打开：网页区域还留着上一个网页的画面，盖白色；内核画出新页面时自动撤掉
+        if (old == null && tab === current) geckoView.coverUntilFirstPaint(Color.WHITE)
         // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
         tab.loading = true
