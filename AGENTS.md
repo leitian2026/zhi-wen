@@ -297,3 +297,9 @@
 
 - `Gecko.runtime` 创建时写一次 `gfx.downloadable_fonts.fallback_delay=300`（内核默认 3000）：`font-display` 未写 / `block` 的网页字体超过 0.3 秒未到就先用系统字体显示，到了再替换。只在启动内核时调用一次，没有定时器和后台工作。
 - 依据 `FIREFOX_162_0_1_RELEASE` 的 `layout/style/nsFontFaceLoader.cpp`，升级 GeckoView 要重新核对。已知代价：版面可能跳动；图标字体慢时短暂显示方框或单词；`font-display: fallback` 的字体超过 0.3 秒才到时本次不替换。不要设成 0。没法编译验证，要实机测。
+
+## 网页兼容（0.22.0）
+
+- 非网页协议链接（`ENGINE_SCHEMES` 之外）：`onLoadRequest` / `onSubframeLoadRequest` 拦下，用户确认后交给系统；`intent://` 去掉组件和授权标记，打不开时用 `browser_fallback_url`。
+- 全屏横向视频转横屏：`MediaSession.Delegate.onFullscreen`，退出全屏恢复。
+- DRM、嵌入内容 Cookie、长期存储权限弹框（和局域网权限共用 `showLocalAccessRequest`）；拒绝只记在内存里。

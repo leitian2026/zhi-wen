@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentSender
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.ActivityNotFoundException
 import android.content.res.ColorStateList
@@ -63,7 +64,9 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -502,6 +505,11 @@ class BrowserActivity : Activity() {
                 perm.permission == GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS) {
                 return showLocalAccessRequest(tab, session, perm)
             }
+            if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS ||
+                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS ||
+                perm.permission == GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE) {
+                return showLocalAccessRequest(tab, session, perm)
+            }
             if (perm.permission != GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION) {
                 return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)
             }
@@ -519,7 +527,45 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 全屏的是横向视频时转横屏；竖向视频和非视频全屏不动。 */
+    private inner class FullScreenVideoDelegate(private val tab: Tab) : MediaSession.Delegate {
+        override fun onFullscreen(
+            session: GeckoSession,
+            mediaSession: MediaSession,
+            enabled: Boolean,
+            meta: MediaSession.ElementMetadata?
+        ) {
+            if (tab.session !== session || tab !== current) return
+            requestedOrientation =
+                if (enabled && meta != null && meta.width > meta.height) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+        }
+    }
+
     private inner class NavDelegate(private val tab: Tab) : GeckoSession.NavigationDelegate {
+        // 只有非网页协议才处理；普通网址返回 null，内核照常加载
+        override fun onLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest
+        ): GeckoResult<AllowOrDeny>? {
+            if (!isExternalUri(request.uri)) return null
+            askOpenExternal(tab, session, request.uri, request.hasUserGesture)
+            return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+
+        override fun onSubframeLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest
+        ): GeckoResult<AllowOrDeny>? {
+            if (!isExternalUri(request.uri)) return null
+            // 内嵌框架只认用户点击，免得广告框架自己弹
+            if (request.hasUserGesture) askOpenExternal(tab, session, request.uri, true)
+            return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+
         override fun onLoadError(
             session: GeckoSession,
             uri: String?,
@@ -1689,6 +1735,7 @@ class BrowserActivity : Activity() {
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
         s.setContentBlockingDelegate(object : ContentBlocking.Delegate {})
         s.setContentDelegate(ContentDel(tab))
+        s.setMediaSessionDelegate(FullScreenVideoDelegate(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
         s.setPictureInPictureDelegate(object : PictureInPictureController.SessionPictureInPicture.Delegate {
@@ -3656,6 +3703,7 @@ class BrowserActivity : Activity() {
             if (fullScreenSession !== session) return
             webFullScreen = false
             fullScreenSession = null
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             setSystemBarsHidden(false)
             if (::topBar.isInitialized) {
                 applyLayoutMode()
@@ -6035,6 +6083,8 @@ class BrowserActivity : Activity() {
     private val localAccessPending = HashMap<String, GeckoResult<Int>>()
     /** 本次运行里拒绝过的请求，不再重复弹框。不写盘。 */
     private val localAccessDenied = HashSet<String>()
+    private val externalAppDenied = HashSet<String>()
+    private var externalAppDialogShowing = false
 
     /** 内核开了局域网访问防护、网站要访问局域网或本机时才会走到这里。 */
     private fun showLocalAccessRequest(
@@ -6050,11 +6100,21 @@ class BrowserActivity : Activity() {
             return GeckoResult.fromValue(prompt)
         }
         if (permission.value != prompt) return GeckoResult.fromValue(permission.value)
-        val key = tab.envId + " " + origin + " " + permission.permission
+        val third = permission.thirdPartyOrigin.orEmpty()
+        val key = tab.envId + " " + origin + " " + permission.permission + " " + third
         if (key in localAccessDenied) return GeckoResult.fromValue(prompt)
         localAccessPending[key]?.let { return it }
-        val device =
-            permission.permission == GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS
+        val (title, message) = when (permission.permission) {
+            GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS ->
+                "访问本机服务" to "$origin 请求访问这台手机上运行的其他服务。"
+            GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS ->
+                "播放版权保护内容" to "$origin 请求使用本机的版权解密组件（DRM）播放视频或音频。"
+            GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS ->
+                "嵌入内容使用 Cookie" to "${third.ifBlank { "嵌入的网站" }} 请求在 $origin 里使用它自己的 Cookie（常用于内嵌登录），这样它能知道你在访问这个网站。"
+            GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE ->
+                "长期保存数据" to "$origin 请求长期保存离线数据，避免被系统自动清理。允许后不能单独撤销。"
+            else -> "访问局域网" to "$origin 请求访问你局域网里的设备（比如路由器、打印机）。"
+        }
         val result = GeckoResult<Int>()
         var resolved = false
         fun answer(value: Int) {
@@ -6064,11 +6124,8 @@ class BrowserActivity : Activity() {
             result.complete(value)
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (device) "访问本机服务" else "访问局域网")
-            .setMessage(
-                origin + if (device) " 请求访问这台手机上运行的其他服务。"
-                else " 请求访问你局域网里的设备（比如路由器、打印机）。"
-            )
+            .setTitle(title)
+            .setMessage(message)
             .setPositiveButton("允许") { _, _ ->
                 answer(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
             }
@@ -6327,6 +6384,56 @@ class BrowserActivity : Activity() {
                 resolved = true
                 callback.reject()
             }
+        }
+        sitePermissionDialogs.add(dialog)
+        dialog.show()
+    }
+
+    private fun isExternalUri(uri: String): Boolean {
+        val scheme = uri.substringBefore(':', "").lowercase()
+        return scheme.isNotEmpty() && scheme !in ENGINE_SCHEMES
+    }
+
+    /** 网页要打开别的应用：先问用户。没有点击就自己跳的链接，拒绝过一次后不再问。 */
+    private fun askOpenExternal(tab: Tab, session: GeckoSession, uri: String, gesture: Boolean) {
+        if (!isSitePermissionRequestActive(tab, session) || externalAppDialogShowing) return
+        val key = tab.id + " " + uri.substringBefore(':')
+        if (!gesture && key in externalAppDenied) return
+        val intent = try {
+            when (uri.substringBefore(':').lowercase()) {
+                "intent" -> Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                "android-app" -> Intent.parseUri(uri, Intent.URI_ANDROID_APP_SCHEME)
+                else -> Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+            }
+        } catch (e: Exception) {
+            return
+        }
+        // 网页给的 intent 不能指定组件，也不能带读写授权或读本机文件
+        intent.addCategory(Intent.CATEGORY_BROWSABLE)
+        intent.component = null
+        intent.selector = null
+        intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val dataScheme = intent.data?.scheme?.lowercase()
+        if (dataScheme == "file" || dataScheme == "content") return
+        val fallback = intent.getStringExtra("browser_fallback_url")
+            ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        externalAppDialogShowing = true
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("打开其他应用")
+            .setMessage("${hostOf(tab.url.orEmpty())} 想打开其他应用（${intent.scheme ?: uri.substringBefore(':')} 链接）。")
+            .setPositiveButton("打开") { _, _ ->
+                try {
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    if (fallback != null && tab.session === session) load(tab, fallback)
+                    else Toast.makeText(this, "没有能打开这个链接的应用", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("取消") { _, _ -> externalAppDenied.add(key) }
+            .create()
+        dialog.setOnDismissListener {
+            externalAppDialogShowing = false
+            sitePermissionDialogs.remove(dialog)
         }
         sitePermissionDialogs.add(dialog)
         dialog.show()
@@ -8177,6 +8284,11 @@ class BrowserActivity : Activity() {
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
         private const val SAFE_BROWSING_ERROR_PAGE = "resource://android/assets/safe_browsing_error.html"
         private const val DOH_ERROR_PAGE = "resource://android/assets/doh_error.html"
+        /** 内核自己能处理的协议；其余的交给别的应用 */
+        private val ENGINE_SCHEMES = setOf(
+            "http", "https", "about", "data", "blob", "javascript", "file", "resource",
+            "moz-extension", "ws", "wss", "view-source"
+        )
         /** Tab 内部进度记录的起始值，不用于视觉填充。 */
         private const val PROGRESS_MIN = 8
         /** 连接阶段浅色细线；开始加载后切换为 BLUE 实色。 */
