@@ -331,7 +331,7 @@ class TabStore(context: Context) {
                         o.put("dohErrorPage", snapshot.dohErrorPage)
 
                         val stateJson = snapshot.cachedStateJson
-                            ?: previousSessionStates[snapshot.id]
+                            ?: previousSessionStates[snapshot.id]?.takeUnless { snapshot.stateDirty }
                             ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
                             ?: ""
                         o.put("sessionState", stateJson)

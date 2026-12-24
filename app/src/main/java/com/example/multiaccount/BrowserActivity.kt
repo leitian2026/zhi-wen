@@ -1139,6 +1139,18 @@ class BrowserActivity : Activity() {
             }
         }
         tab.sessionStateJson = null
+        // 快照当前页和标签网址对不上说明快照是旧的：丢弃，改按网址加载
+        val state = tab.sessionState
+        val url = tab.url
+        if (state != null && url != null) {
+            val entry = runCatching { state[state.currentIndex].uri }.getOrNull()
+            if (entry != null && entry != url) {
+                if (diagOn) diagEvent("丢弃过期快照 ${tab.id.take(8)}：快照 ${hostOf(entry)}，标签 ${hostOf(url)}")
+                tab.sessionState = null
+                tab.sessionStateDirty = true
+                tab.changed = true
+            }
+        }
         return tab.sessionState != null
     }
 
