@@ -697,6 +697,7 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             diagLoadEvent(tab, "首次内容绘制 FCP")
             tab.hadContent = true
+            if (tab.started) markPainted(tab)
             requestBookmarkPreloadAfterFirstPaint()
             requestSessionStatePreload()
         }
@@ -826,6 +827,7 @@ class BrowserActivity : Activity() {
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
             if (tab === current) updatePageTime(tab)
+            if (tab.started) markPainted(tab)
             if (tab === current) {
                 updateRefreshButton(tab)
                 finishProgress()
@@ -2376,7 +2378,7 @@ class BrowserActivity : Activity() {
 
     /** 截当前标签的画面，缩小后存在内存里，截好后只更新这一张卡片的图。失败就算了。 */
     private fun captureThumb(tab: Tab?) {
-        if (tab == null || tab !== current || tab.url == null || (tab.loading && !tab.hadContent)) return
+        if (tab == null || tab !== current || tab.url == null || !tab.painted) return
         val s = tab.session ?: return
         if (geckoView.session !== s || startPage.visibility == View.VISIBLE) return
         try {
@@ -2735,7 +2737,6 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab, urlChanged: Boolean = true) {
         val blank = tab.url == null
-        // 起始页与网页区域独立显示；网页区域始终直接显示 GeckoView。
         startPage.animate().cancel()
         startPage.alpha = 1f
         if (blank) ensureStartPageContent()
@@ -2839,6 +2840,11 @@ class BrowserActivity : Activity() {
                 else -> Icon(Icon.Kind.STAR_FILLED, STAR_ON, dp(22))
             }
         )
+    }
+
+    /** 记下这个标签的新页面已经画出内容；没画出之前不截缩略图。 */
+    private fun markPainted(tab: Tab) {
+        tab.painted = true
     }
 
     private fun updateTabCount() {
@@ -4202,8 +4208,9 @@ class BrowserActivity : Activity() {
         diagLoadBegin(tab, "开始导航", uri)
         iconAfterLoad.remove(tab.id)
         val old = tab.url
-        // 从起始页打开网页时，重置本次导航状态。
+        // 从起始页打开网页：新页面首绘前不截缩略图（见 markPainted）
         if (old == null) {
+            tab.painted = false
             tab.started = false
         }
         // 先更新界面：地址栏立刻显示目标网址，起始页 / 进度条状态先变

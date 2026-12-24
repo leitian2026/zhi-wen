@@ -78,10 +78,10 @@
 - 点主页回到起始页后，该标签的会话关掉，网页自己的后退历史丢失；只保留“后退一步回到离开的那个网址”（重新加载，网页里没发出去的内容会丢）。重启应用后这一步也没有了。没法编译验证，要实机测：点主页→后退箭头 / 手势回到原页面（重新加载）、返回键在第一个页面 / 起始页的行为、起始页下 GPT 之类的连接是否已断。
 - `load()` 先更新界面，再把重活（创建会话、`loadUri`，第一次还会启动 Gecko 引擎）推迟到两次一次性 `Choreographer` 帧回调之后（`startLoad`，用 `Tab.pendingUri` 只认最后一次）；点快捷方式 / 回车才能立刻有反应。快捷方式图标的按下效果是图标方块上限定范围的 `RippleDrawable`（`tileRipple`），不是整个格子的无边界水波纹。
 - 水纹波：不用主题自带的无边界水纹（半径跟着控件大小，大按钮和整行上会很大）。`ripple(iconDp)`：有遮罩的水纹波，遮罩是控件正中一个直径 = 图标大小的圆（`Ui.kt` 的 `CircleMask`；图标按钮 24dp、星星 22dp、标签数方框 18dp、扩展图标 20dp、标签上的 × 14dp），水纹波不会超出图标；`DownloadsPage` 自己的 `ripple()` 同理（24dp）；`rowRipple()`：遮罩是控件自己的矩形，限制在范围内（联想行、“清空”）；`tileRipple()`：快捷方式图标方块。
-- 防闪烁的约定：① `onLocationChange` 收到空白页（`about:blank`，会话刚打开时一定会先来一次）且标签已有网址时直接忽略，不清网址和标题；② `onPageStart` / `onProgressChange` / `onPageStop` 对空白页和“还没真正开始加载”（`Tab.started=false`，`createSession` 会重置）的事件一律忽略，进度条不会被空白页的开始 / 结束牵动；③ GeckoView 始终保持 VISIBLE；只有标签没有网址时显示起始页；从起始页打开网页时，在 GeckoView 上方、起始页下方显示纯白 `pageCover`，遮住重新挂载会话时可能残留的上一页面 Surface 帧，收到新页面 `onFirstContentfulPaint`（或加载结束回调）后由 `markPainted` 撤掉，不清除网页缓存、不使用固定延时；④ 回起始页（`goHome`）仍立刻不透明地盖上，不做淡入；后退时不再盖半透明底色（原来的 `flashCover` 已删除）；⑤ 地址栏和标签文字内容没变就不 `setText`。
+- 防闪烁的约定：① `onLocationChange` 收到空白页（`about:blank`，会话刚打开时一定会先来一次）且标签已有网址时直接忽略，不清网址和标题；② `onPageStart` / `onProgressChange` / `onPageStop` 对空白页和“还没真正开始加载”（`Tab.started=false`，`createSession` 会重置）的事件一律忽略，进度条不会被空白页的开始 / 结束牵动；③ GeckoView 始终保持 VISIBLE；只有标签没有网址时显示起始页；从起始页打开网页时立即露出 GeckoView，**不再盖任何遮罩**（原来的 `pageCover` 已删除：它会在首绘回调缺失时一直盖到整页加载完）；④ 回起始页（`goHome`）仍立刻不透明地盖上，不做淡入；后退时不再盖半透明底色（原来的 `flashCover` 已删除）；⑤ 地址栏和标签文字内容没变就不 `setText`。
 - 回前台防透底：`onStop` 里对挂着会话的 `GeckoView` 调 `coverUntilFirstPaint`（网页全屏时黑，其余白）。内核在画面恢复（resume / resize）时会重新发首帧通知并自动撤掉，不需要定时器或截图。
 - 进度条 / 过渡：页面顶端覆盖一条 1dp 细线（`pageFrame` 子视图，不占布局空间）。三状态且不做进度填充：`load()` 发起导航时整条浅色线立即出现（连接中）；`onPageStart` 时整条切换为蓝色实线（开始加载）；`onProgressChange` 达到 50% 时只作一次状态兜底更新，不逐步填充；`onPageStop` 后整条淡出 180ms。没有延迟显示、百分比动画、逐帧更新、定时器或轮询。切换标签时，正在连接的标签显示浅色，已开始加载的标签显示蓝色。
-- `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开第一个网页时，`Tab.painted=false`，起始页继续盖着（GeckoView 保持可见在下面，才能画第一帧），直到 `onFirstContentfulPaint` 或 `onPageStop`（含失败）才撤掉（`markPainted`）；这两个回调只在 `Tab.started`（`onPageStart` 收到非空白网址）之后才算，避免初始空白页的绘制回调提前撤掉起始页。如果这两个回调都没来，起始页会一直盖着，用户可点主页 / 返回。同一会话里后续跳转不受影响。
+- `load()` 一调用就把 `tab.url` 设成目标网址（之后 `onLocationChange` 再用真实网址覆盖），地址栏立刻有反应。从起始页打开网页时，起始页立即隐藏，网页区域直接显示。`Tab.painted` 只用于缩略图：从起始页打开后置 false，`onFirstContentfulPaint` 或 `onPageStop`（含失败）时置 true（`markPainted`，只在 `Tab.started` 之后才算），false 期间不截缩略图。
 - 三个点菜单是 `PopupMenu`（现在多了“下载”一项，在历史记录和设置之间），锚定在按钮上，每次点开时按当前标签状态重新生成：起始页（只在手机布局放，平板工具栏有主页按钮；手机的刷新在底栏）、切换到桌面版 / 手机版网站、在页面中查找、添加 / 移除书签（这三项只在当前标签有网页时出现）、书签、历史记录、设置。账号选择、快捷方式长按仍是对话框。
 - **桌面版 / 手机版**：`Tab.desktop`（随标签列表保存）。`newSession` 创建会话时按它设 `GeckoSessionSettings.Builder.userAgentMode` + `viewportMode`；菜单里切换时对当前会话 `settings.setUserAgentMode` / `setViewportMode` 再 `reload(LOAD_FLAGS_BYPASS_CACHE)`，只影响这一个标签，由点击触发。`window.open` 开出来的标签继承打开者的模式，其他新标签默认手机版。
 - **页内查找**：`buildFindBar` 做的查找条，叠在 `pageFrame` 顶部（默认隐藏）。只在按键盘“搜索”键或上 / 下箭头（用后退图标旋转 ±90°）时调 `session.finder.find(...)`，输入过程中不查；打开时 `setDisplayFlags(FINDER_DISPLAY_HIGHLIGHT_ALL)`；结果显示 当前/总数。关闭（×、返回键、切换 / 关闭标签、回主页）时 `finder.clear()`。API（`SessionFinder.find/clear/setDisplayFlags`、`FinderResult.found/current/total`、`FINDER_*` 常量）对照 mozilla-central 主干源码核对。
@@ -292,9 +292,3 @@
 - 正文按段落分块（每块最多约 `MAX_BLOCK` 字），用框架 `ListView` 只排版可见部分；分块每篇只做一次。文字选择只能在一个分块内，整篇用“复制”。
 - 字号记在 SharedPreferences `reader/size`，只在点 A−/A+ 时写；跟随系统深色模式；宽屏正文限宽 `MAX_WIDTH_DP`。
 
-
-## 网页切换显示（0.21.18）
-
-- 网页区域不再添加白色覆盖层；起始页仍按标签是否有网址独立显示 / 隐藏。打开网址后起始页隐藏，GeckoView 直接显示其当前画面，不等待首次内容绘制或页面停止回调撤罩。
-- 移除 `Tab.painted` 和 `markPainted`。标签缩略图仅在页面仍加载且从未绘制过内容时跳过捕获（`tab.loading && !tab.hadContent`），不再依赖遮罩状态。
-- 移除遮罩后，GeckoView Surface 可能短暂显示上一帧或黑帧；不再用白色遮罩隐藏这一过渡。
