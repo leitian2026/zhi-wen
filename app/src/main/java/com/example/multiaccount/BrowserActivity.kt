@@ -1409,15 +1409,22 @@ class BrowserActivity : Activity() {
         } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             multiTouch = true // 双指缩放不算滑动
         }
+        if (!::browserLayout.isInitialized) return super.dispatchTouchEvent(ev)
         // 工具栏跟手滚动：要在分发给网页之前移动
-        if (!multiTouch && ::browserLayout.isInitialized && browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                browserLayout.touchStart(ev.rawX, ev.rawY)
-            } else if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
-                browserLayout.touchMove(ev.rawX, ev.rawY)
-            }
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            browserLayout.touchStart(ev.rawX, ev.rawY) // 每次按下都调用，顺带清掉上一个手势的状态
+        } else if (ev.actionMasked == MotionEvent.ACTION_MOVE && !multiTouch &&
+            browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()
+        ) {
+            browserLayout.touchMove(ev.rawX, ev.rawY)
         }
-        return super.dispatchTouchEvent(ev)
+        val shift = browserLayout.pageShift()
+        if (shift == 0f) return super.dispatchTouchEvent(ev)
+        val copy = MotionEvent.obtain(ev)
+        copy.offsetLocation(0f, shift)
+        val handled = super.dispatchTouchEvent(copy)
+        copy.recycle()
+        return handled
     }
 
     override fun onDestroy() {

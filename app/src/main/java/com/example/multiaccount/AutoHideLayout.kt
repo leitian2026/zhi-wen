@@ -34,6 +34,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var startX = 0f
     private var startY = 0f
     private var lastY = 0f
+    private var startPageY = 0f
     private var topExtra = 0
     private var bottomExtra = 0
     private var appliedMax = 0
@@ -75,13 +76,17 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         if (x < at[0] || x > at[0] + p.width || y < at[1] || y > at[1] + visibleHeight) return
         startX = x
         startY = y
+        startPageY = p.translationY
         drag = WAIT
     }
 
     /**
-     * 手指移动，要在事件分发给子视图之前调用：网页视图跟着工具栏移动时，内核看到的坐标才不会来回跳。
-     * 开头一小段只交给网页，让内核先认定这是滑动，免得抬手时被当成点击。
+     * 本次手势里网页视图已经移动的距离。分发事件时把它加回纵坐标，内核看到的就是手指的真实移动：
+     * 栏移动时和栏停住时一样，交接处不顿，抬手时的惯性速度也不丢。
      */
+    fun pageShift(): Float = if (drag == DRAG) (page?.translationY ?: startPageY) - startPageY else 0f
+
+    /** 手指移动，在事件分发给子视图之前调用。超过一小段距离并确认是上下滑动后，栏才开始动。 */
     fun touchMove(x: Float, y: Float) {
         if (drag == IGNORE) return
         if (drag == WAIT) {
