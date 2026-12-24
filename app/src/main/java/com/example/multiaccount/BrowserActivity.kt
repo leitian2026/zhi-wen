@@ -3536,8 +3536,15 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            // 账号名前面放浏览器图标；宽度随内容，整行居中
+            val logo = packageManager.getApplicationIcon(applicationInfo)
+            logo.setBounds(0, 0, dp(30), dp(30))
+            setCompoundDrawables(logo, null, null, null)
+            compoundDrawablePadding = dp(10)
         }
-        page.addView(startTitle)
+        page.addView(startTitle, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { gravity = Gravity.CENTER_HORIZONTAL })
         page.addView(TextView(this).apply {
             text = "独立账号 · 登录状态单独保存"
             textSize = 13f
@@ -3567,8 +3574,8 @@ class BrowserActivity : Activity() {
 
         // 快捷方式网格延迟到起始页首次显示时创建，普通网页启动不分配网格和卡片。
 
-        // 快捷方式多、屏幕矮（横屏）时可以滚动；内容少时 fillViewport 让它仍然居中
-        return ScrollView(this).apply {
+        // 快捷方式多、屏幕矮（横屏）时可以滚动；手机上搜索框位置固定，平板整块居中
+        return StartPageScroll(this, page, search) { tablet }.apply {
             setBackgroundColor(Color.rgb(245, 247, 250))
             isFillViewport = true
             visibility = View.GONE
