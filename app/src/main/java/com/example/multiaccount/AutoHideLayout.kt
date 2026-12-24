@@ -14,8 +14,8 @@ import kotlin.math.roundToInt
  *
  * 开启且正在显示网页时，网页区域延伸到要收起的栏后面，收起 / 展开只移动视图、不重新排版；
  * 用 GeckoView 的动态工具栏接口告诉内核栏有多高、当前遮住多少。
- * 关闭时（默认）和普通 LinearLayout 一样。垂直手势越过阈值后，工具栏按方向一次性收起 / 展开。
- * 只由布局和触摸事件触发，没有定时器和动画。
+ * 关闭时（默认）和普通 LinearLayout 一样。垂直手势越过阈值后，工具栏按方向平滑动画收起 / 展开。
+ * 动画只在触发后逐帧运行，完成或中断后立即停止帧回调。
  */
 class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var page: View? = null
@@ -26,6 +26,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         set(value) {
             if (field == value) return
             field = value
+            cancelToolbarAnimation()
             offset = 0f
             requestLayout()
         }
@@ -40,6 +41,60 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var bottomExtra = 0
     private var appliedMax = 0
     private var appliedClip = 0
+
+    /** 工具栏动画状态；只有动画运行期间才保留 Choreographer 帧回调。 */
+    private var toolbarAnimating = false
+    private var animationFrom = 0f
+    private var animationToHidden = false
+    private var animationStartNanos = 0L
+    private var animationDurationNanos = 240_000_000L
+
+    private val toolbarAnimationCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!toolbarAnimating) return
+            if (animationStartNanos == 0L) animationStartNanos = frameTimeNanos
+            val progress = ((frameTimeNanos - animationStartNanos).toFloat() /
+                animationDurationNanos).coerceIn(0f, 1f)
+            // cubic ease-out：起步响应快，接近目标时自然减速。
+            val inverse = 1f - progress
+            val eased = 1f - inverse * inverse * inverse
+            val target = if (animationToHidden) scrollRange() else 0f
+            offset = animationFrom + (target - animationFrom) * eased
+            if (progress >= 1f) {
+                offset = target
+                toolbarAnimating = false
+                animationStartNanos = 0L
+            }
+            apply()
+            if (toolbarAnimating) Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun cancelToolbarAnimation() {
+        if (!toolbarAnimating) return
+        toolbarAnimating = false
+        animationStartNanos = 0L
+        Choreographer.getInstance().removeFrameCallback(toolbarAnimationCallback)
+    }
+
+    /** 从当前进度开始或反向开始；不会跳回起点。 */
+    private fun animateToolbar(hidden: Boolean) {
+        val target = if (hidden) scrollRange() else 0f
+        if (target == offset) {
+            cancelToolbarAnimation()
+            return
+        }
+        cancelToolbarAnimation()
+        animationFrom = offset
+        animationToHidden = hidden
+        animationStartNanos = 0L
+        val range = scrollRange().coerceAtLeast(1f)
+        val distance = abs(target - offset) / range
+        animationDurationNanos = (240_000_000L * distance.coerceIn(0f, 1f))
+            .toLong().coerceAtLeast(100_000_000L)
+        toolbarAnimating = true
+        Choreographer.getInstance().postFrameCallback(toolbarAnimationCallback)
+    }
 
     /** 诊断输出；为 null（诊断模式关）时不做任何统计。 */
     var log: ((String) -> Unit)? = null
@@ -103,6 +158,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
 
     /** 换了会话：新会话的显示层没有这两个值，下次布局重新告诉内核。 */
     fun sessionChanged() {
+        cancelToolbarAnimation()
         offset = 0f
         pageScrollY = null
         upScroll = null
@@ -117,6 +173,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     fun show() {
+        cancelToolbarAnimation()
         if (offset == 0f) return
         offset = 0f
         apply()
@@ -172,9 +229,9 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
                 Choreographer.getInstance().postFrameCallback(frameCallback)
             }
             if (drag == DRAG) {
-                // 越过手势阈值后按方向一次性切换，不跟随手指位移。
-                offset = if (y < startY) scrollRange() else 0f
-                apply()
+                // 越过手势阈值后按方向启动独立动画，不跟随手指位移。
+                // 动画从当前 offset 起步，因此反向手势可以平滑打断并反向。
+                animateToolbar(hidden = y < startY)
             }
             return
         }
@@ -205,6 +262,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         }
         val extra = topExtra + bottomExtra
         if (extra == 0) {
+            cancelToolbarAnimation()
             offset = 0f
             return
         }
@@ -235,6 +293,15 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
             }
         }
         apply()
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelToolbarAnimation()
+        if (tracking) {
+            tracking = false
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        }
+        super.onDetachedFromWindow()
     }
 
     /** 只移动视图；传给内核的值没变就不调用。 */
