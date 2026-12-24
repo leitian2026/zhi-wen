@@ -766,16 +766,6 @@ class BrowserActivity : Activity() {
     }
 
     private inner class ProgDelegate(private val tab: Tab) : GeckoSession.ProgressDelegate {
-        override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
-            if (tab.session !== session) return
-            tab.sessionState = sessionState
-            tab.sessionStateJson = null
-            tab.sessionStateDirty = true
-            tab.restoringSessionState = false
-            // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
-            tab.changed = true
-        }
-
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
@@ -1112,7 +1102,6 @@ class BrowserActivity : Activity() {
         if (tab !== current) return
         val targetUrl = tab.url ?: return
         tab.reloadOnSelect = false
-        val hasSessionState = prepareSavedSessionState(tab)
         tab.loading = true
         tab.started = false
         tab.progress = PROGRESS_MIN
@@ -1120,38 +1109,7 @@ class BrowserActivity : Activity() {
         pageLoadStartedAt[tab.id] = android.os.SystemClock.elapsedRealtime()
         val session = createSession(tab)
         attach(session)
-        if (!hasSessionState) {
-            session.loadUri(targetUrl)
-        }
-    }
-
-    /** 延迟解析当前标签的快照；后台标签的快照字符串不在冷启动时逐个反序列化。 */
-    private fun prepareSavedSessionState(tab: Tab): Boolean {
-        if (tab.sessionState == null) {
-            val savedJson = tab.sessionStateJson
-            // 没有可读的快照时不动“待保存”标记，否则刚清掉的旧快照会从保存缓存里写回去。
-            if (savedJson != null) {
-                val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
-                tab.sessionState = restored
-                // 解析成功只是延迟恢复，不必重写；损坏的快照标记为待清除。
-                tab.sessionStateDirty = restored == null
-                if (restored == null) tab.changed = true
-            }
-        }
-        tab.sessionStateJson = null
-        // 快照当前页和标签网址对不上说明快照是旧的：丢弃，改按网址加载
-        val state = tab.sessionState
-        val url = tab.url
-        if (state != null && url != null) {
-            val entry = runCatching { state[state.currentIndex].uri }.getOrNull()
-            if (entry != null && entry != url) {
-                if (diagOn) diagEvent("丢弃过期快照 ${tab.id.take(8)}：快照 ${hostOf(entry)}，标签 ${hostOf(url)}")
-                tab.sessionState = null
-                tab.sessionStateDirty = true
-                tab.changed = true
-            }
-        }
-        return tab.sessionState != null
+        session.loadUri(targetUrl)
     }
 
     /** 恢复标签并立即创建当前会话；扩展列表与内置扩展状态在后台回调中补齐。 */
@@ -1606,13 +1564,9 @@ class BrowserActivity : Activity() {
             tab.pendingUri = null
             val targetUrl = if (tab.reloadOnSelect) url else pending ?: url
             tab.reloadOnSelect = false
-            val hasSessionState = prepareSavedSessionState(tab)
             s = createSession(tab)
             attach(s)
-            if (!hasSessionState) {
-                // 切回旧标签时直接恢复网址，不做紧挨 loadUri、没有提前量的预连接。
-                s.loadUri(targetUrl)
-            }
+            s.loadUri(targetUrl)
         } else if (s != null && !tab.awaitingOpen) {
             attach(s)
             if (tab.reloadOnSelect && url != null) {
@@ -1813,14 +1767,6 @@ class BrowserActivity : Activity() {
         val runtime = Gecko.runtime(this)
         diagLoadEvent(tab, "GeckoRuntime 已就绪，开始 session.open")
         s.open(runtime)
-        // 必须在 open 后恢复；Gecko 快照包含后退历史、滚动位置、缩放和表单数据。
-        val savedState = tab.sessionState
-        if (savedState != null) {
-            tab.restoringSessionState = true
-            s.restoreState(savedState)
-        } else {
-            tab.restoringSessionState = false
-        }
         diagLoadEvent(tab, "session.open 已返回")
         return s
     }

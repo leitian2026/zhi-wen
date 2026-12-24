@@ -256,8 +256,6 @@ class TabStore(context: Context) {
                 tab.noJs = o.optBoolean("noJs", false)
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
-                tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
-                tab.sessionStateJson?.let { loadedSessionStates[tab.id] = it }
                 tab.sessionStateDirty = false
                 tab.changed = false
                 list.add(tab)
