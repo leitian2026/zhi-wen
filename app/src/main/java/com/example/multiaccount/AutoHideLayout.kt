@@ -34,6 +34,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 已经滚出去的距离（像素）：0 = 完全展开，scrollRange() = 完全收起。 */
     private var offset = 0f
     private var drag = IGNORE
+    /** 手势在动画期间开始时，即使尚未越过 slop，也要补偿网页视图位移。 */
+    private var compensatePageShift = false
     private var startX = 0f
     private var startY = 0f
     private var startPageY = 0f
@@ -182,6 +184,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会触发工具栏切换。 */
     fun touchStart(x: Float, y: Float) {
         drag = IGNORE
+        compensatePageShift = false
         val p = page ?: return
         if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
@@ -192,6 +195,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         startY = y
         startPageY = p.translationY
         drag = WAIT
+        compensatePageShift = toolbarAnimating
         if (log != null) {
             // 上次抬手到这次按下之间网页继续滚动的量（惯性），不用定时器判断停没停
             val last = upScroll
@@ -205,7 +209,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
      * 本次手势里网页视图已经移动的距离。分发事件时把它加回纵坐标，内核看到的就是手指的真实移动：
      * 栏移动时和栏停住时一样，交接处不顿，抬手时的惯性速度也不丢。
      */
-    fun pageShift(): Float = if (drag == DRAG) (page?.translationY ?: startPageY) - startPageY else 0f
+    fun pageShift(): Float =
+        if (drag == DRAG || compensatePageShift) (page?.translationY ?: startPageY) - startPageY else 0f
 
     /** 手指移动，在事件分发给子视图之前调用。确认垂直位移超过阈值后，按方向一次性切换工具栏。 */
     fun touchMove(x: Float, y: Float) {
@@ -229,7 +234,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
                 Choreographer.getInstance().postFrameCallback(frameCallback)
             }
             if (drag == DRAG) {
-                // 越过手势阈值后按方向启动独立动画，不跟随手指位移。
+                compensatePageShift = true
+                // 越过手势阈值后按方向启动独立动画，不跟随手指位移.
                 // 动画从当前 offset 起步，因此反向手势可以平滑打断并反向。
                 animateToolbar(hidden = y < startY)
             }
