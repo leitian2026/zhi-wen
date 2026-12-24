@@ -1,5 +1,6 @@
 package com.example.multiaccount
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.os.SystemClock
 import android.view.Choreographer
@@ -50,11 +51,14 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var animationToHidden = false
     private var animationStartNanos = 0L
     private var animationDurationNanos = 240_000_000L
+    /** 一帧的时长；每次启动动画时取一次，让第一帧就往前走。 */
+    private var animationFrameNanos = 16_666_667L
 
     private val toolbarAnimationCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             if (!toolbarAnimating) return
-            if (animationStartNanos == 0L) animationStartNanos = frameTimeNanos
+            // 起点记在一帧之前：第一帧进度大于 0，反向重启时栏不会原地停一帧。
+            if (animationStartNanos == 0L) animationStartNanos = frameTimeNanos - animationFrameNanos
             val progress = ((frameTimeNanos - animationStartNanos).toFloat() /
                 animationDurationNanos).coerceIn(0f, 1f)
             // cubic ease-out：起步响应快，接近目标时自然减速。
@@ -81,12 +85,22 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
 
     /** 从当前进度开始或反向开始；不会跳回起点。 */
     private fun animateToolbar(hidden: Boolean) {
+        // 已经在往这个方向走：保持原动画，重启会让速度突然变快。
+        if (toolbarAnimating && animationToHidden == hidden) return
         val target = if (hidden) scrollRange() else 0f
         if (target == offset) {
             cancelToolbarAnimation()
             return
         }
         cancelToolbarAnimation()
+        // 系统关闭了动画：直接到位，不注册帧回调。
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            offset = target
+            apply()
+            return
+        }
+        val refreshRate = display?.refreshRate?.takeIf { it > 0f } ?: 60f
+        animationFrameNanos = (1_000_000_000f / refreshRate).toLong()
         animationFrom = offset
         animationToHidden = hidden
         animationStartNanos = 0L
