@@ -1433,7 +1433,7 @@ class BrowserActivity : Activity() {
             browserLayout.touchMove(ev.rawX, ev.rawY)
         }
         if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-            browserLayout.touchEnd(ev.rawY)
+            browserLayout.touchEnd(ev.rawY, multiTouch || ev.actionMasked == MotionEvent.ACTION_CANCEL)
         }
         val shift = browserLayout.pageShift()
         if (shift == 0f) return super.dispatchTouchEvent(ev)
@@ -1796,10 +1796,10 @@ class BrowserActivity : Activity() {
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
         s.setContentBlockingDelegate(object : ContentBlocking.Delegate {})
         s.setContentDelegate(ContentDel(tab))
-        // 只在诊断模式下监听网页滚动，用来和手指、工具栏的移动量对比
-        if (diagOn) s.setScrollDelegate(object : GeckoSession.ScrollDelegate {
+        // 抬手后的惯性滚动由它带动工具栏
+        s.setScrollDelegate(object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-                if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrollY = scrollY
+                if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrolled(scrollY)
             }
         })
         s.setMediaSessionDelegate(FullScreenVideoDelegate(tab))

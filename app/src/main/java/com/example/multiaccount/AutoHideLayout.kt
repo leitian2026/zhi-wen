@@ -44,8 +44,28 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
 
     /** 诊断输出；为 null（诊断模式关）时不做任何统计。 */
     var log: ((String) -> Unit)? = null
-    /** 网页根文档的纵向滚动位置（内核单位），诊断模式下由 ScrollDelegate 写入。 */
-    var pageScrollY: Int? = null
+    /** 网页根文档的纵向滚动位置（内核 CSS 像素）。 */
+    private var pageScrollY: Int? = null
+    /** 抬手后惯性滚动的方向：1 向下（收栏），-1 向上（展开），0 不跟随。 */
+    private var coast = 0
+    private var moveDir = 0
+
+    /** ScrollDelegate 回调：抬手后栏跟着网页同方向的实际滚动走。 */
+    fun pageScrolled(y: Int) {
+        val last = pageScrollY
+        pageScrollY = y
+        if (coast == 0 || last == null || mode == OFF) return
+        val delta = y - last
+        if (delta == 0) return
+        if ((delta > 0) != (coast > 0)) {
+            coast = 0
+            return
+        }
+        val next = (offset + delta * resources.displayMetrics.density).coerceIn(0f, scrollRange())
+        if (next == offset) return
+        offset = next
+        apply()
+    }
 
     private var tracking = false
     private var downAt = 0L
@@ -75,7 +95,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     /** 抬手或手势取消：写一行汇总。 */
-    fun touchEnd(y: Float) {
+    fun touchEnd(y: Float, cancelled: Boolean) {
+        coast = if (drag == DRAG && !cancelled) moveDir else 0
         if (!tracking) return
         tracking = false
         Choreographer.getInstance().removeFrameCallback(frameCallback)
@@ -99,6 +120,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 换了会话：新会话的显示层没有这两个值，下次布局重新告诉内核。 */
     fun sessionChanged() {
         offset = 0f
+        coast = 0
         pageScrollY = null
         upScroll = null
         if (mode == OFF) {
@@ -112,6 +134,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     fun show() {
+        coast = 0
         if (offset == 0f) return
         offset = 0f
         apply()
@@ -120,6 +143,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 手指按下；坐标是屏幕坐标。只有按在网页可见区域里的手势才会带动工具栏。 */
     fun touchStart(x: Float, y: Float) {
         drag = IGNORE
+        coast = 0
+        moveDir = 0
         val p = page ?: return
         if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
@@ -169,6 +194,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
             }
             return
         }
+        if (y != lastY) moveDir = if (y < lastY) 1 else -1
         val next = (offset + lastY - y).coerceIn(0f, scrollRange())
         lastY = y
         if (next == offset) return

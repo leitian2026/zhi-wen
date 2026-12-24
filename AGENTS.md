@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 惯性跟随（0.22.15）：抬手后 `ScrollDelegate` → `AutoHideLayout.pageScrolled` 按网页实际滚动量（CSS px × density）继续移动工具栏；反向滚动、再次触摸、换会话即停。
 - 工具栏滑动诊断（0.22.14，仅诊断模式）：`AutoHideLayout.touchEnd` 每次拖动写一行汇总，帧回调只在拖动期间运行；记录单独存 60 条。只加记录，不改手感。
 - 恢复标签以地址栏网址（`tab.url`）为准（0.22.12）：快照当前页网址与它完全一致才 `restoreState`（允许用缓存），否则 `loadUri(tab.url)`。
 - 默认不用遮罩解决问题。用户指定保留两处内核遮盖（0.22.13）：`onStop`、从起始页打开网址（`load`）；`selectTab` 用透明色撤掉残留遮盖。新增其他遮盖需用户同意。
