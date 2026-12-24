@@ -70,6 +70,10 @@ object Gecko {
             applyAutoplay(context)
             // 字体没下完先用系统字体显示，字体到了再换
             setIntOrClear(FONT_FALLBACK_DELAY_PREF, true, FONT_FALLBACK_DELAY_MS)
+            // TLS 会话票据写盘，进程重启后也能恢复会话（默认只在内存）
+            GeckoPreferenceController.setGeckoPref(
+                "network.ssl_tokens_cache_persistence", true, GeckoPreferenceController.PREF_BRANCH_USER
+            ).accept({ _ -> }, { error -> Log.w("Gecko", "设置会话票据写盘失败", error) })
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)

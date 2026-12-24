@@ -303,3 +303,7 @@
 - 非网页协议链接（`ENGINE_SCHEMES` 之外）：`onLoadRequest` / `onSubframeLoadRequest` 拦下，用户确认后交给系统；`intent://` 去掉组件和授权标记，打不开时用 `browser_fallback_url`。
 - 全屏横向视频转横屏：`MediaSession.Delegate.onFullscreen`，退出全屏恢复。
 - DRM、嵌入内容 Cookie、长期存储权限弹框（和局域网权限共用 `showLocalAccessRequest`）；拒绝只记在内存里。
+
+## TLS 会话票据写盘（0.22.1）
+
+启动内核时设 `network.ssl_tokens_cache_persistence=true`。内核在应用退后台和每日空闲时写盘，启动时在后台线程读回。这个值会留在内核配置里，撤销时要 `clearGeckoUserPref`，不能只删代码。
