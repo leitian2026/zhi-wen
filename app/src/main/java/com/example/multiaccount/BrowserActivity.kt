@@ -168,7 +168,6 @@ class BrowserActivity : Activity() {
     private var lastDownY = -1f
     private lateinit var startPage: View
     private lateinit var startPageContent: LinearLayout
-    private lateinit var pageCover: View
     private lateinit var startTitle: TextView
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
@@ -698,7 +697,6 @@ class BrowserActivity : Activity() {
             if (tab.session !== session) return
             diagLoadEvent(tab, "首次内容绘制 FCP")
             tab.hadContent = true
-            if (tab.started) markPainted(tab)
             requestBookmarkPreloadAfterFirstPaint()
             requestSessionStatePreload()
         }
@@ -828,7 +826,6 @@ class BrowserActivity : Activity() {
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
             if (tab === current) updatePageTime(tab)
-            if (tab.started) markPainted(tab)
             if (tab === current) {
                 updateRefreshButton(tab)
                 finishProgress()
@@ -2379,7 +2376,7 @@ class BrowserActivity : Activity() {
 
     /** 截当前标签的画面，缩小后存在内存里，截好后只更新这一张卡片的图。失败就算了。 */
     private fun captureThumb(tab: Tab?) {
-        if (tab == null || tab !== current || tab.url == null || !tab.painted) return
+        if (tab == null || tab !== current || tab.url == null || (tab.loading && !tab.hadContent)) return
         val s = tab.session ?: return
         if (geckoView.session !== s || startPage.visibility == View.VISIBLE) return
         try {
@@ -2738,13 +2735,11 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab, urlChanged: Boolean = true) {
         val blank = tab.url == null
-        // 有网址但新页面尚未首绘时，用纯白遮罩挡住 GeckoView 可能残留的旧 Surface 帧。
-        // 首次内容绘制回调到达后由 markPainted 撤掉；不影响 Gecko 的网页缓存。
+        // 起始页与网页区域独立显示；网页区域始终直接显示 GeckoView。
         startPage.animate().cancel()
         startPage.alpha = 1f
         if (blank) ensureStartPageContent()
         startPage.visibility = if (blank) View.VISIBLE else View.GONE
-        pageCover.visibility = if (!blank && !tab.painted) View.VISIBLE else View.GONE
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             // 地址栏展示时隐藏 HTTP(S) 协议头，给网址和右侧页面耗时留出空间；Tab.url 始终保留完整地址。
@@ -2846,13 +2841,6 @@ class BrowserActivity : Activity() {
         )
     }
 
-    /** 新页面首绘后撤掉白色遮罩，避免重新挂载会话时露出上一页面的残留帧。 */
-    private fun markPainted(tab: Tab) {
-        if (tab.painted) return
-        tab.painted = true
-        if (tab === current) pageCover.visibility = View.GONE
-    }
-
     private fun updateTabCount() {
         val n = tabs.size
         if (n == shownTabCount) return
@@ -2920,12 +2908,6 @@ class BrowserActivity : Activity() {
             setBackgroundColor(Color.WHITE)
         }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
-        pageCover = View(this).apply {
-            setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
-            isClickable = true
-        }
-        pageFrame.addView(pageCover, FrameLayout.LayoutParams(MATCH, MATCH))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
@@ -4220,9 +4202,8 @@ class BrowserActivity : Activity() {
         diagLoadBegin(tab, "开始导航", uri)
         iconAfterLoad.remove(tab.id)
         val old = tab.url
-        // 从起始页打开网页：先显示白色遮罩，直到新页面首绘（见 updateLocation / markPainted）
+        // 从起始页打开网页时，重置本次导航状态。
         if (old == null) {
-            tab.painted = false
             tab.started = false
         }
         // 先更新界面：地址栏立刻显示目标网址，起始页 / 进度条状态先变

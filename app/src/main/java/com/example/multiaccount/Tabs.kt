@@ -73,11 +73,6 @@ class Tab(val id: String, val envId: String, url: String?) {
     var canGoBack = false
     var canGoForward = false
     var loading = false
-    /**
-     * 从起始页打开第一个网页时：网页还没画出来之前，起始页继续盖着，避免出现空白闪烁。
-     * painted 默认 true（其他情况不盖）；started 表示这次加载已经真正开始（不是初始的空白页）。都不保存。
-     */
-    var painted = true
     /** 已经决定要加载、但会话还没真正开始加载的网址（点击后先让界面反应，下一帧再创建会话）。不保存。 */
     var pendingUri: String? = null
     /** 后台加载被停止后，切回标签时重新导航到保存的网址。不持久化。 */
