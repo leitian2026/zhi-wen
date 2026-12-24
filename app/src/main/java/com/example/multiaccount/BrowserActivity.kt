@@ -739,6 +739,12 @@ class BrowserActivity : Activity() {
             handleContentProcessDeath(tab, session, "kill")
         }
 
+        override fun onFirstComposite(session: GeckoSession) {
+            // 只用于诊断：合成器启动 / 重启后的第一帧，画面可能还是空白
+            if (tab.session !== session) return
+            diagLoadEvent(tab, "首次合成画面")
+        }
+
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
             diagLoadEvent(tab, "首次内容绘制 FCP")
@@ -888,8 +894,16 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val startupFrom = android.os.SystemClock.elapsedRealtime()
         // 先启动 Gecko 内核：它的启动在自己的线程里进行，下面读存储、搭界面的时间正好和它重叠
         Gecko.runtime(this)
+        // 内核启动时已经读过同一份偏好，这里只是取内存里的值
+        diagOn = BrowserPrefs.diagnostics(this)
+        if (diagOn && !startupTimed) {
+            diagEvent("启动：进程启动到 onCreate ${startupFrom - android.os.Process.getStartElapsedRealtime()}ms")
+        }
+        startupTimed = true
+        diagStartup("内核启动调用返回", startupFrom)
         envStore = EnvStore(this)
         tabStore = TabStore(this)
         closedTabStore = ClosedTabStore(this)
@@ -904,9 +918,11 @@ class BrowserActivity : Activity() {
         // 标签和账号数据先准备好；首个 GeckoSession 会在 buildUi 创建 GeckoView 后立即启动，
         // 不再等底部栏、标签切换页、书签/历史面板和下载面板全部构建完。
         envs = envStore.load().associateBy { it.id }
-        diagOn = BrowserPrefs.diagnostics(this)
+        diagStartup("存储对象和账号读取完成", startupFrom)
         prepareStartupTabs(savedInstanceState == null, intent)
+        diagStartup("标签恢复完成", startupFrom)
         setContentView(buildUi())
+        diagStartup("主界面创建完成", startupFrom)
         Ui.darkSystemBarIcons(window)
 
         BrowserExtensions.setProcessStateListener {
@@ -920,7 +936,9 @@ class BrowserActivity : Activity() {
         // 扩展在 GeckoRuntime 启动时已经由内核加载；list() 只用于取得对象并绑定应用委托。
         // 不让扩展列表 / 内置扩展停用回调挡住首个网页会话。内置扩展没有静态网页脚本，
         // 翻译和 YouTube 聊天仍只会在用户主动操作后启用并定向注入。
+        diagStartup("扩展控制器和委托设置完成", startupFrom)
         initializeTabs(savedInstanceState == null, intent)
+        diagStartup("首个标签初始化调用返回", startupFrom)
         requestDeferredUi()
         requestIdleDataPreloads()
         if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
@@ -6705,6 +6723,12 @@ class BrowserActivity : Activity() {
         diagLoadEvent(tab, stage + " host=${hostOf(uri)}")
     }
 
+    /** 启动分段：from 是本次 onCreate 开始的时刻，记录累计耗时。 */
+    private fun diagStartup(stage: String, from: Long) {
+        if (!diagOn) return
+        diagEvent("启动：onCreate +${android.os.SystemClock.elapsedRealtime() - from}ms $stage")
+    }
+
     private fun diagLoadEvent(tab: Tab, stage: String) {
         if (!diagOn) return
         val now = android.os.SystemClock.elapsedRealtime()
@@ -6888,7 +6912,8 @@ class BrowserActivity : Activity() {
         val s = tab.session
         if (s != null) {
             s.settings.setAllowJavascript(!tab.noJs)
-            if (tab.url != null) s.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            // 脚本开关不改变资源内容，普通刷新即可沿用 HTTP 缓存
+            if (tab.url != null) s.reload()
         }
         Toast.makeText(
             this,
@@ -8356,6 +8381,9 @@ class BrowserActivity : Activity() {
         private const val DIAG_MAX_LINES = 1500
         private const val DIAG_MAX_CHARS = 400_000
         private const val DIAG_EVENT_MAX = 200
+
+        /** 本进程是否已经走过一次 onCreate：重建界面时不再记“进程启动到 onCreate”。 */
+        private var startupTimed = false
         private const val REQ_DIAG_EXPORT = 4712
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
         private const val LIST_NONE = 0
