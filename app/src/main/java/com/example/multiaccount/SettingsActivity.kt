@@ -89,6 +89,27 @@ class SettingsActivity : Activity() {
         content.addView(sectionTitle("常用"))
         searchValue = valueText("")
         translateValue = valueText("")
+        // 两个开关二选一：打开一个时把另一个拨回关
+        var bottomSwitch: Switch? = null
+        var bothSwitch: Switch? = null
+        fun setAutoHide(mode: Int, on: Boolean, other: Switch?) {
+            if (on) {
+                BrowserPrefs.setAutoHideBars(this, mode)
+                other?.isChecked = false
+            } else if (BrowserPrefs.autoHideBars(this) == mode) {
+                BrowserPrefs.setAutoHideBars(this, AutoHideLayout.OFF)
+            }
+        }
+        val autoHideBoth = switchRow(
+            "滑动时收起顶栏和底栏", "上滑收起、下滑展开；平板收起标签条和工具栏",
+            BrowserPrefs.autoHideBars(this) == AutoHideLayout.BOTH
+        ) { on -> setAutoHide(AutoHideLayout.BOTH, on, bottomSwitch) }
+        val autoHideBottom = switchRow(
+            "滑动时只收起底栏", "地址栏和账号名保留；平板没有底栏，无效果",
+            BrowserPrefs.autoHideBars(this) == AutoHideLayout.BOTTOM
+        ) { on -> setAutoHide(AutoHideLayout.BOTTOM, on, bothSwitch) }
+        bothSwitch = autoHideBoth.getChildAt(1) as Switch
+        bottomSwitch = autoHideBottom.getChildAt(1) as Switch
         addSettingGroup(content, listOf(
             settingRow("默认搜索引擎", "", searchValue) { chooseSearchEngine() },
             settingRow("网页翻译接口", "点翻译按钮时才联网", translateValue) { chooseTranslateEngine() },
@@ -97,7 +118,9 @@ class SettingsActivity : Activity() {
             },
             switchRow("下载前确认", "", BrowserPrefs.askDownload(this)) { on ->
                 BrowserPrefs.setAskDownload(this, on)
-            }
+            },
+            autoHideBoth,
+            autoHideBottom
         ))
         refreshValues()
 

@@ -320,6 +320,15 @@ object BrowserPrefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("limit_webrtc_addresses")
 
     /** 屏蔽网页的远程字体；默认关闭。 */
+    /** 滑动时收起工具栏：AutoHideLayout.OFF / BOTH / BOTTOM，默认关。 */
+    fun autoHideBars(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("auto_hide_bars", AutoHideLayout.OFF)
+
+    fun setAutoHideBars(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putInt("auto_hide_bars", value).apply()
+    }
+
     fun blockRemoteFonts(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean("block_remote_fonts", false)
 

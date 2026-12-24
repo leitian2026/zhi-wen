@@ -243,6 +243,8 @@ class BrowserActivity : Activity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var topBar: LinearLayout
     private lateinit var tabStrip: LinearLayout
+    private lateinit var browserLayout: AutoHideLayout
+    private var multiTouch = false
     private lateinit var tabsScroll: HorizontalScrollView
     // 标签条两端的“藏着几个标签”
     private lateinit var stripLeftCount: TextView
@@ -821,6 +823,8 @@ class BrowserActivity : Activity() {
                 tab.changed = true
             }
             diagLoadEvent(tab, "Gecko onPageStart")
+            // 当前标签开始打开新页面时把工具栏放出来
+            if (tab === current) browserLayout.show()
             // 任一标签正在导航时都暂停非必要后台任务；当前标签的网页请求始终由 Gecko 自己处理。
             backgroundTaskScheduler.setForegroundLoading(true)
             pauseIconFetchForPageLoad()
@@ -1238,6 +1242,10 @@ class BrowserActivity : Activity() {
             videoDiag.sync(this, diag, extensionController)
         }
         updateDiagnosticStatus()
+        if (::browserLayout.isInitialized) {
+            browserLayout.mode = BrowserPrefs.autoHideBars(this)
+            browserLayout.show()
+        }
         // 设置页可修改全局跟踪防护；返回前台时同步刷新地址栏盾牌状态。
         updateTrackingShield()
         if (consumeRestoreRefresh()) {
@@ -1397,8 +1405,18 @@ class BrowserActivity : Activity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             lastDownX = ev.rawX
             lastDownY = ev.rawY
+            multiTouch = false
+        } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            multiTouch = true // 双指缩放不算滑动
         }
-        return super.dispatchTouchEvent(ev)
+        val handled = super.dispatchTouchEvent(ev)
+        // 抬手后才收起 / 展开：手势中途移动网页视图会让滚动跳动
+        if (ev.actionMasked == MotionEvent.ACTION_UP && !multiTouch &&
+            ::browserLayout.isInitialized && browserLayout.mode != AutoHideLayout.OFF && !overlayOpen()
+        ) {
+            browserLayout.onSwipe(lastDownX, lastDownY, ev.rawX - lastDownX, ev.rawY - lastDownY)
+        }
+        return handled
     }
 
     override fun onDestroy() {
@@ -1922,6 +1940,7 @@ class BrowserActivity : Activity() {
             selectionBar.hide()
             geckoView.releaseSession()?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
             geckoView.setSession(s)
+            browserLayout.sessionChanged()
         }
         // 告诉内核当前标签最重要，退后台后尽量晚回收
         s.setPriorityHint(GeckoSession.PRIORITY_HIGH)
@@ -2969,7 +2988,8 @@ class BrowserActivity : Activity() {
         rootFrame = root
         Ui.applyInsets(root)
 
-        val browser = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val browser = AutoHideLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        browserLayout = browser
         progressBar = View(this).apply {
             visibility = View.GONE
             setBackgroundColor(PROGRESS_CONNECTING)
@@ -2982,6 +3002,7 @@ class BrowserActivity : Activity() {
         }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        browser.bind(pageFrame, geckoView) { canAutoHideBars() }
 
         // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
         selectionBar = SelectionBar(
@@ -3025,6 +3046,21 @@ class BrowserActivity : Activity() {
         // 联想框、书签/历史面板和下载页不在这里创建：见 requestDeferredUi。
         return root
     }
+
+    /** 只有正在看网页时才允许收起工具栏。 */
+    private fun canAutoHideBars(): Boolean =
+        !webFullScreen && geckoView.session != null &&
+            ::startPage.isInitialized && startPage.visibility != View.VISIBLE &&
+            ::emptyPage.isInitialized && emptyPage.visibility != View.VISIBLE &&
+            ::findBar.isInitialized && findBar.visibility != View.VISIBLE &&
+            ::translateBar.isInitialized && translateBar.visibility != View.VISIBLE &&
+            ::urlInput.isInitialized && !urlInput.hasFocus()
+
+    /** 切换页、书签 / 历史、下载页盖在网页上时，里面的滑动不算。 */
+    private fun overlayOpen(): Boolean =
+        (::switcher.isInitialized && switcher.visibility == View.VISIBLE) ||
+            (::listPage.isInitialized && listPage.visibility == View.VISIBLE) ||
+            (::downloadsPage.isInitialized && downloadsPage.view.visibility == View.VISIBLE)
 
     /**
      * 不参与首屏的界面等网页加载完再创建，不和网页抢主线程；没有网页要加载时在首帧之后创建。
