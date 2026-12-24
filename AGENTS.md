@@ -292,3 +292,7 @@
 - 正文按段落分块（每块最多约 `MAX_BLOCK` 字），用框架 `ListView` 只排版可见部分；分块每篇只做一次。文字选择只能在一个分块内，整篇用“复制”。
 - 字号记在 SharedPreferences `reader/size`，只在点 A−/A+ 时写；跟随系统深色模式；宽屏正文限宽 `MAX_WIDTH_DP`。
 
+## 网页字体等待时间（0.21.19）
+
+- `Gecko.runtime` 创建时写一次 `gfx.downloadable_fonts.fallback_delay=300`（内核默认 3000）：`font-display` 未写 / `block` 的网页字体超过 0.3 秒未到就先用系统字体显示，到了再替换。只在启动内核时调用一次，没有定时器和后台工作。
+- 依据 `FIREFOX_162_0_1_RELEASE` 的 `layout/style/nsFontFaceLoader.cpp`，升级 GeckoView 要重新核对。已知代价：版面可能跳动；图标字体慢时短暂显示方框或单词；`font-display: fallback` 的字体超过 0.3 秒才到时本次不替换。不要设成 0。没法编译验证，要实机测。

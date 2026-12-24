@@ -40,6 +40,10 @@ object Gecko {
 
     private const val SPECULATIVE_LIMIT = "network.http.speculative-parallel-limit"
 
+    /** 网页字体没到时文字最多隐藏多久（毫秒）；内核默认 3000。 */
+    private const val FONT_FALLBACK_DELAY_PREF = "gfx.downloadable_fonts.fallback_delay"
+    private const val FONT_FALLBACK_DELAY_MS = 300
+
     /** 常见的点击跟踪参数。内核按空格分隔读取；GeckoView 自带的列表接口用逗号拼接，这里不能用它。 */
     private const val TRACKING_PARAMS = "fbclid gclid dclid gbraid wbraid msclkid yclid twclid igshid mc_eid _hsenc"
 
@@ -64,6 +68,8 @@ object Gecko {
             TemporaryLocationStore.revokeLeftovers(context.applicationContext, created)
             applyPasskeys(context)
             applyAutoplay(context)
+            // 字体没下完先用系统字体显示，字体到了再换
+            setIntOrClear(FONT_FALLBACK_DELAY_PREF, true, FONT_FALLBACK_DELAY_MS)
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
