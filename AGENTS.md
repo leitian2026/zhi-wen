@@ -328,3 +328,10 @@
 ## TLS 会话票据写盘（0.22.1）
 
 启动内核时设 `network.ssl_tokens_cache_persistence=true`。内核在应用退后台和每日空闲时写盘，启动时在后台线程读回。这个值会留在内核配置里，撤销时要 `clearGeckoUserPref`，不能只删代码。
+
+## 存储与图标（0.22.41，以此为准）
+
+- 标签会话快照是单独文件 `filesDir/tab_sessions/<标签 id>`，不在 `tabs` 偏好里。启动只读当前标签的那个；其他标签用到或空闲预读时才读（`Tab.stateOnDisk`）。保存只写 `sessionStateDirty` 的标签；**作废快照时照旧置 `sessionStateDirty = true`**（setter 会同时清掉 `stateOnDisk`）。旧格式在 `TabStore.load` 搬进文件。备份格式不变（仍是 `tabs/session_<id>`），恢复成功后删快照目录。
+- `filesDir/favicons` 最多 500 个，超过时在写入新图标后删最早拉到的（清到 450），快捷方式图标保留。列表和起始页的图标用 `Favicons.loadAsync` 在后台读。
+- 历史写库在单独的写库线程（`History.saveIfDirty` 只提交任务）；读库和备份导出前先等写完。进程刚好被杀时可能丢最后一次改动。
+

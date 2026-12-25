@@ -244,6 +244,8 @@ class BrowserActivity : Activity() {
     private val iconQueued = HashSet<String>()
     /** 本次打开列表页期间确认过没有图标文件的网站，滚动时不再反复查磁盘。 */
     private val iconMissing = HashSet<String>()
+    /** 正在后台读图标文件的网站。 */
+    private val iconReading = HashSet<String>()
     private var iconFetching: String? = null
     private var listIconFetchControl: Favicons.FetchControl? = null
     private var iconPumpPosted = false
@@ -1178,7 +1180,7 @@ class BrowserActivity : Activity() {
     private fun requestSessionStatePreload() {
         if (sessionStatePreloadRequested || isDestroyed) return
         val tab = tabs.asSequence()
-            .filter { it !== current && it.session == null && it.sessionState == null && !it.sessionStateJson.isNullOrEmpty() }
+            .filter { it !== current && it.session == null && it.sessionState == null && (it.stateOnDisk || !it.sessionStateJson.isNullOrEmpty()) }
             .maxByOrNull { it.lastUsed } ?: return
         sessionStatePreloadRequested = true
         backgroundTaskScheduler.enqueueCancellable(
@@ -1257,13 +1259,16 @@ class BrowserActivity : Activity() {
     /** 延迟解析当前标签的快照；后台标签的快照字符串不在冷启动时逐个反序列化。 */
     private fun prepareSavedSessionState(tab: Tab): Boolean {
         if (tab.sessionState == null) {
+            // 冷启动 / 切到还没读过的标签：这时才读它这一个快照文件
             val savedJson = tab.sessionStateJson
+                ?: if (tab.stateOnDisk) tabStore.readSnapshot(tab.id) else null
             // 没有可读的快照时不动“待保存”标记，否则刚清掉的旧快照会从保存缓存里写回去。
             if (savedJson != null) {
                 val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
+                val wasDirty = tab.sessionStateDirty
                 tab.sessionState = restored
                 // 解析成功只是延迟恢复，不必重写；损坏的快照标记为待清除。
-                tab.sessionStateDirty = restored == null
+                tab.sessionStateDirty = wasDirty || restored == null
                 if (restored == null) tab.changed = true
             }
         }
@@ -1706,9 +1711,10 @@ class BrowserActivity : Activity() {
         val readFrom = android.os.SystemClock.elapsedRealtime()
         val saved = tabStore.load()
         if (diagOn) {
-            val chars = saved?.tabs?.sumOf { it.sessionStateJson?.length ?: 0 } ?: 0
-            diagEvent("标签读取解析 ${android.os.SystemClock.elapsedRealtime() - readFrom}ms，" +
-                "共 ${saved?.tabs?.size ?: 0} 个，会话快照合计 $chars 字符")
+            val elapsed = android.os.SystemClock.elapsedRealtime() - readFrom
+            val (files, bytes) = tabStore.snapshotStats()
+            diagEvent("标签读取解析 ${elapsed}ms，" +
+                "共 ${saved?.tabs?.size ?: 0} 个，快照文件 $files 个合计 $bytes 字节")
         }
         var wantedId: String? = null
         if (saved != null) {
@@ -4420,7 +4426,20 @@ class BrowserActivity : Activity() {
     }
 
     private fun bindTile(badge: TextView, label: TextView, sc: Shortcut) {
-        if (sc.icon == null) sc.icon = Favicons.load(this, sc.url)
+        showTileIcon(badge, sc)
+        label.text = sc.name
+        if (sc.icon != null) return
+        // 图标文件在后台读，读到了只换这一格
+        val url = sc.url
+        Favicons.loadAsync(this, url) { bmp ->
+            if (bmp != null && !isDestroyed && sc.url == url && sc.icon == null) {
+                sc.icon = bmp
+                showTileIcon(badge, sc)
+            }
+        }
+    }
+
+    private fun showTileIcon(badge: TextView, sc: Shortcut) {
         val icon = sc.icon
         if (icon != null) {
             badge.text = ""
@@ -4431,7 +4450,6 @@ class BrowserActivity : Activity() {
             badge.text = sc.name.take(1).uppercase()
             badge.background = rounded(SHORTCUT_COLORS[(sc.name.hashCode() and 0x7fffffff) % SHORTCUT_COLORS.size], 14)
         }
-        label.text = sc.name
     }
 
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
@@ -8673,19 +8691,35 @@ class BrowserActivity : Activity() {
         return String(Character.toChars(t.codePointAt(0))).uppercase()
     }
 
-    /** 先看内存里的小图，再看文件；都没有就排队去拉（拉不到之前先显示首字母）。 */
+    /** 先看内存里的小图；没有就在后台读文件，文件也没有才排队去拉（这之前先显示首字母）。 */
     private fun iconFor(site: String): Bitmap? {
         iconCache.get(site)?.let { return it }
-        if (site !in iconMissing) {
-            val bmp = Favicons.load(this, site)
-            if (bmp != null) {
-                iconCache.put(site, bmp)
-                return bmp
-            }
-            iconMissing.add(site)
+        if (site in iconMissing) {
+            queueIcon(site)
+        } else if (iconReading.add(site)) {
+            Favicons.loadAsync(this, site) { bmp -> onIconRead(site, bmp) }
         }
-        queueIcon(site)
         return null
+    }
+
+    private fun onIconRead(site: String, bmp: Bitmap?) {
+        iconReading.remove(site)
+        if (isDestroyed || listMode == LIST_NONE) return
+        if (bmp != null) {
+            iconCache.put(site, bmp)
+            refreshIconRows(site)
+        } else {
+            iconMissing.add(site)
+            if (isSiteVisible(site)) queueIcon(site)
+        }
+    }
+
+    /** 只刷新还在屏幕上、属于这个网站的那几行。 */
+    private fun refreshIconRows(site: String) {
+        for (i in 0 until listView.childCount) {
+            val h = listView.getChildAt(i).tag as? ListHolder ?: continue
+            if (h.site == site) bindRowIcon(h, h.title.text.toString(), site)
+        }
     }
 
     private fun queueIcon(site: String) {

@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * 历史记录：按账号分开保存（和账号隔离的初衷一致），最新的在最前面，同一账号下相同网址只留一条。
@@ -51,6 +52,9 @@ class History(context: Context) {
 
     /** 首次读取由 BrowserActivity 的空闲调度任务执行；网页完成回调不等待这次读取。 */
     private fun ensureLoaded() {
+        if (loaded) return
+        // 读库前等排队中的写入落盘（必须在锁外等：写入线程也要拿锁）
+        drain()
         synchronized(this) {
             if (loaded) return
             val pending = prefs.getString(KEY, null)
@@ -236,10 +240,7 @@ class History(context: Context) {
         saveIfDirty()
     }
 
-    /**
-     * 先在锁内取得不可变数据副本，再在锁外执行磁盘事务。
-     * 保存期间新到达的 record / 删除操作不会被旧快照的 clear() 误清掉。
-     */
+    /** 有待写的改动时交给写库线程；不在调用线程做磁盘事务。 */
     fun saveIfDirty() {
         val hasPendingRecords = synchronized(pendingRecordsLock) { pendingRecords.isNotEmpty() }
         if (!hasPendingRecords) {
@@ -247,6 +248,14 @@ class History(context: Context) {
                 if (changed.isEmpty() && removed.isEmpty()) return
             }
         }
+        writer.execute { runCatching { flush() } }
+    }
+
+    /**
+     * 只在写库线程跑：先在锁内取得不可变数据副本，再在锁外执行磁盘事务。
+     * 保存期间新到达的 record / 删除操作不会被旧快照的 clear() 误清掉。
+     */
+    private fun flush() {
         // 退出前确保加载期间排队的记录也被合并并写盘。
         ensureLoaded()
 
@@ -322,6 +331,18 @@ class History(context: Context) {
         @Volatile
         private var helper: Helper? = null
 
+        @Volatile
+        private var writerThread: Thread? = null
+        private val writer = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "history-write").also { writerThread = it }
+        }
+
+        /** 等排队中的写入做完；写库线程自己调用时直接返回。 */
+        private fun drain() {
+            if (Thread.currentThread() === writerThread) return
+            runCatching { writer.submit(Runnable { }).get() }
+        }
+
         private fun database(context: Context): SQLiteOpenHelper = helper ?: synchronized(this) {
             helper ?: Helper(context.applicationContext).also { helper = it }
         }
@@ -366,6 +387,7 @@ class History(context: Context) {
         /** 备份用：当前全部历史（旧格式 JSON）。还有没导入的内容时以它为准。读数据库失败会抛异常，备份随之中止。 */
         fun exportJson(context: Context): String {
             val app = context.applicationContext
+            drain()
             app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)?.let { return it }
             val result = ArrayList<Entry>()
             database(app).readableDatabase.query(

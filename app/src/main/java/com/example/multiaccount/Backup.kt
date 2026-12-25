@@ -97,6 +97,12 @@ object LocalBackup {
                     }
                 }
             }
+            // 会话快照存在单独的文件里，备份里仍按原来的 tabs/session_<id> 写
+            if (name == "tabs") {
+                for ((key, value) in TabStore.exportSnapshots(context)) {
+                    if (!values.has(key)) values.put(key, JSONObject().put("type", "string").put("value", value))
+                }
+            }
             prefs.put(name, values)
         }
         root.put("preferences", prefs)
@@ -305,6 +311,8 @@ object LocalBackup {
             }
             throw IllegalStateException("原数据已回滚。\n\n出错步骤：$step\n${describe(failure)}", failure)
         }
+        // 只在全部写成功后删本机旧快照；失败回滚时它们原样保留
+        TabStore.clearSnapshots(context)
     }
 
     private fun describe(e: Throwable): String =

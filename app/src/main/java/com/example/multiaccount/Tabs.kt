@@ -5,10 +5,13 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission
+import java.io.File
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -55,6 +58,14 @@ class Tab(val id: String, val envId: String, url: String?) {
     /** 只有快照本身变化时才重新序列化；普通标签字段变化不触碰大快照。 */
     @Volatile
     var sessionStateDirty = false
+        set(value) {
+            field = value
+            // 快照在内存里换过 / 作废过：磁盘上那份不再可信，不能再读回来
+            if (value) stateOnDisk = false
+        }
+    /** 磁盘上有这个标签的快照文件、内存里还没读。用到这个标签时才读。 */
+    @Volatile
+    var stateOnDisk = false
     @Volatile
     var sessionStateVersion = 0L
         private set
@@ -158,24 +169,23 @@ class Tab(val id: String, val envId: String, url: String?) {
 }
 
 /**
- * 标签列表，存在 SharedPreferences 里：`state` 是只含轻量字段的 JSON，每个标签的会话快照单独存一个键
- * （`session_<标签 id>`），冷启动不用把所有快照当 JSON 解析一遍。旧版写在 JSON 里的快照照常能读。
+ * 标签列表：轻量字段是 SharedPreferences `tabs` 里的一个 JSON（键 `state`）；每个标签的会话快照单独存一个文件
+ * （`filesDir/tab_sessions/<标签 id>`），用到哪个标签才读哪个，保存时只写变化了的。
+ * 旧版存在偏好里的快照（`session_<标签 id>` 键或 JSON 内的 `sessionState`）读到时搬进文件。
  * 正常只在 Activity 退到后台时写一次。
  */
 class TabStore(context: Context) {
 
     class Saved(val tabs: List<Tab>, val currentId: String?)
 
-    private val prefs =
-        context.applicationContext.getSharedPreferences("tabs", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val dir = snapshotDir(app)
     /** 上次读出 / 写入时的标签顺序和当前标签；null = 还没有。 */
     private var savedIds: List<String>? = null
     private var savedCurrent = ""
-    /** 上次落盘的快照 JSON；普通 onStop 不再对未变化的 Gecko SessionState 调用 toString()。 */
-    private val savedSessionStates = HashMap<String, String>()
-    private val stateIo = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "tab-state-io").apply { priority = Thread.MIN_PRIORITY }
-    }
+    /** 每次保存加一：迟到的后台保存结果不能覆盖更新的记录。 */
+    private var saveGeneration = 0
     private val pendingStateVersions = ConcurrentHashMap<String, Long>()
     /** 读到的是旧格式（快照在 JSON 里）：下次保存时即使没有变化也改写一次。 */
     private var legacyFormat = false
@@ -191,12 +201,23 @@ class TabStore(context: Context) {
         val noJs: Boolean,
         val pinned: Boolean,
         val dohErrorPage: Boolean,
-        val changed: Boolean,
         val stateDirty: Boolean,
         val state: GeckoSession.SessionState?,
         val stateVersion: Long,
         val cachedStateJson: String?
     )
+
+    /** 读一个标签的快照文件（只有几十到几百 KB）；没有或读不出返回 null。 */
+    fun readSnapshot(id: String): String? {
+        val file = snapshotFile(dir, id) ?: return null
+        return readFile(file)
+    }
+
+    /** 诊断模式用：快照文件数和总字节数。 */
+    fun snapshotStats(): Pair<Int, Long> {
+        val files = dir.listFiles() ?: return 0 to 0L
+        return files.size to files.sumOf { it.length() }
+    }
 
     /** Gecko SessionState 是不可变快照；JSON 转换放到低优先级线程，旧版本结果会被丢弃。 */
     fun serializeSessionStateAsync(tab: Tab, done: () -> Unit) {
@@ -237,25 +258,35 @@ class TabStore(context: Context) {
         }
     }
 
-    /** 只预解析一个最可能被切回的后台标签；由浏览器低优先级调度器调用。 */
+    /** 只预读预解析一个最可能被切回的后台标签；由浏览器低优先级调度器调用。 */
     fun preloadSessionState(tab: Tab, isCancelled: () -> Boolean = { false }, done: () -> Unit) {
-        val savedJson = synchronized(tab) {
-            if (tab.session != null || tab.sessionState != null) null else tab.sessionStateJson
+        var cached: String? = null
+        var fromDisk = false
+        synchronized(tab) {
+            if (tab.session == null && tab.sessionState == null) {
+                cached = tab.sessionStateJson
+                fromDisk = cached == null && tab.stateOnDisk
+            }
         }
-        if (savedJson.isNullOrEmpty()) {
+        val memory = cached
+        val disk = fromDisk
+        if (memory == null && !disk) {
             done()
             return
         }
         stateIo.execute {
-            val restored = runCatching { GeckoSession.SessionState.fromString(savedJson) }.getOrNull()
+            val text = memory ?: readSnapshot(tab.id)
+            val restored = text?.let { runCatching { GeckoSession.SessionState.fromString(it) }.getOrNull() }
             synchronized(tab) {
                 if (!isCancelled() && restored != null && tab.session == null &&
-                    tab.sessionState == null && tab.sessionStateJson == savedJson
+                    tab.sessionState == null && tab.sessionStateJson == memory &&
+                    (memory != null || tab.stateOnDisk)
                 ) {
+                    val wasDirty = tab.sessionStateDirty
                     tab.sessionState = restored
-                    // 这是从已有 JSON 建立内存缓存，不代表快照内容发生变化。
-                    tab.sessionStateJson = savedJson
-                    tab.sessionStateDirty = false
+                    // 这是从已有内容建立内存缓存，不代表快照内容发生变化。
+                    tab.sessionStateJson = text
+                    tab.sessionStateDirty = wasDirty
                 }
             }
             done()
@@ -269,8 +300,10 @@ class TabStore(context: Context) {
             val root = JSONObject(text)
             val arr = root.getJSONArray("tabs")
             val list = ArrayList<Tab>()
-            val loadedSessionStates = HashMap<String, String>()
             var legacy = false
+            val onDisk = HashSet<String>()
+            dir.list()?.forEach { if (!it.endsWith(".new")) onDisk.add(it.removeSuffix(".bak")) }
+            val migrated = ArrayList<String>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val url = o.optString("url", "")
@@ -281,21 +314,33 @@ class TabStore(context: Context) {
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
                 if (o.has("sessionState")) legacy = true
-                tab.sessionStateJson = if (o.has("sessionState")) {
-                    o.optString("sessionState", "").takeIf { it.isNotEmpty() }
+                val old = if (o.has("sessionState")) {
+                    o.optString("sessionState", "")
                 } else {
                     prefs.getString(SESSION_PREFIX + tab.id, null)
                 }
-                tab.sessionStateJson?.let { loadedSessionStates[tab.id] = it }
                 tab.sessionStateDirty = false
+                if (old.isNullOrEmpty()) {
+                    tab.stateOnDisk = tab.id in onDisk
+                } else if (runCatching { writeSnapshot(dir, tab.id, old) }.isSuccess) {
+                    // 旧格式只搬这一次
+                    tab.stateOnDisk = true
+                    migrated.add(SESSION_PREFIX + tab.id)
+                } else {
+                    tab.sessionStateJson = old
+                    tab.sessionStateDirty = true
+                }
                 tab.changed = false
                 list.add(tab)
+            }
+            if (migrated.isNotEmpty()) {
+                val editor = prefs.edit()
+                for (key in migrated) editor.remove(key)
+                editor.apply()
             }
             val currentId = root.optString("current", "")
             savedIds = list.map { it.id }
             savedCurrent = currentId
-            savedSessionStates.clear()
-            savedSessionStates.putAll(loadedSessionStates)
             legacyFormat = legacy
             Saved(list, currentId.ifEmpty { null })
         } catch (e: Exception) {
@@ -303,109 +348,138 @@ class TabStore(context: Context) {
         }
     }
 
+    private fun unchanged(tabs: List<Tab>, currentId: String): Boolean {
+        val ids = savedIds ?: return false
+        return !legacyFormat && currentId == savedCurrent && ids.size == tabs.size &&
+            tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
+    }
+
+    private fun capture(tabs: List<Tab>): List<SaveSnapshot> = tabs.map { tab ->
+        synchronized(tab) {
+            SaveSnapshot(
+                tab = tab,
+                id = tab.id,
+                envId = tab.envId,
+                url = tab.url,
+                title = tab.title,
+                desktop = tab.desktop,
+                noJs = tab.noJs,
+                pinned = tab.pinned,
+                dohErrorPage = tab.dohErrorPage,
+                stateDirty = tab.sessionStateDirty,
+                state = tab.sessionState,
+                stateVersion = tab.sessionStateVersion,
+                // 这里只取现成缓存；脏快照的序列化放在写盘那一步
+                cachedStateJson = tab.sessionStateJson
+            )
+        }
+    }
+
+    private class Written(val states: Map<String, String?>, val ok: Set<String>)
+
+    /**
+     * 先写变化了的快照文件，再提交标签列表，最后删掉已不存在标签的文件。
+     * 没变化的标签不读不写。返回 null = 标签列表提交失败。
+     */
+    private fun persist(snapshots: List<SaveSnapshot>, currentId: String): Written? = synchronized(writeLock) {
+        val arr = JSONArray()
+        val states = HashMap<String, String?>()
+        val ok = HashSet<String>()
+        for (snapshot in snapshots) {
+            val o = JSONObject()
+            o.put("id", snapshot.id)
+            o.put("env", snapshot.envId)
+            o.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
+            o.put("title", snapshot.title ?: "")
+            o.put("desktop", snapshot.desktop)
+            o.put("noJs", snapshot.noJs)
+            o.put("pinned", snapshot.pinned)
+            o.put("dohErrorPage", snapshot.dohErrorPage)
+            arr.put(o)
+            if (!snapshot.stateDirty) continue
+            val json = snapshot.cachedStateJson
+                ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
+            val value = json?.takeIf { it.isNotEmpty() }
+            val done = runCatching {
+                if (value != null) writeSnapshot(dir, snapshot.id, value) else deleteSnapshot(dir, snapshot.id)
+            }.isSuccess
+            states[snapshot.id] = value
+            // 有快照却没能序列化：保持待保存
+            if (done && (value != null || snapshot.state == null)) ok.add(snapshot.id)
+        }
+        val root = JSONObject()
+        root.put("tabs", arr)
+        root.put("current", currentId)
+        val index = root.toString()
+
+        val live = snapshots.mapTo(HashSet()) { it.id }
+        val editor = prefs.edit()
+        var dirty = false
+        if (prefs.getString(KEY, null) != index) {
+            editor.putString(KEY, index)
+            dirty = true
+        }
+        for (key in prefs.all.keys) {
+            if (!key.startsWith(SESSION_PREFIX)) continue
+            val id = key.removePrefix(SESSION_PREFIX)
+            if (id !in live || id in ok) {
+                editor.remove(key)
+                dirty = true
+            }
+        }
+        if (dirty && !editor.commit()) return@synchronized null
+        dir.listFiles()?.forEach {
+            if (it.name.removeSuffix(".bak").removeSuffix(".new") !in live) it.delete()
+        }
+        Written(states, ok)
+    }
+
+    /** 在主线程清掉确实没再变化过的标记。 */
+    private fun markSaved(snapshots: List<SaveSnapshot>, currentId: String, written: Written) {
+        legacyFormat = false
+        savedIds = snapshots.map { it.id }
+        savedCurrent = currentId
+        for (snapshot in snapshots) {
+            val tab = snapshot.tab
+            synchronized(tab) {
+                if (tab.url == snapshot.url &&
+                    tab.title == snapshot.title &&
+                    tab.desktop == snapshot.desktop &&
+                    tab.noJs == snapshot.noJs &&
+                    tab.pinned == snapshot.pinned &&
+                    tab.dohErrorPage == snapshot.dohErrorPage
+                ) {
+                    tab.changed = false
+                }
+                if (snapshot.stateDirty && snapshot.id in written.ok &&
+                    tab.sessionStateVersion == snapshot.stateVersion &&
+                    tab.sessionState === snapshot.state
+                ) {
+                    tab.sessionStateDirty = false
+                    if (tab.sessionStateJson == null) tab.sessionStateJson = written.states[snapshot.id]
+                }
+            }
+        }
+    }
+
     /**
      * 在主线程只捕获轻量标签字段和不可变 SessionState 引用；
-     * JSON 组装、SessionState 序列化及 SharedPreferences commit 全部在低优先级单线程执行。
+     * JSON 组装、SessionState 序列化及写盘全部在低优先级单线程执行。
      * 完成后回主线程按版本核对，只有未发生变化的字段才清除 dirty 标记。
      */
     fun saveAsync(tabs: List<Tab>, current: Tab?, done: () -> Unit = {}) {
         val currentId = current?.id ?: ""
-        val ids = savedIds
-        if (!legacyFormat && ids != null && currentId == savedCurrent && ids.size == tabs.size &&
-            tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
-        ) {
+        if (unchanged(tabs, currentId)) {
             done()
             return
         }
-
-        val previousSessionStates = HashMap(savedSessionStates)
-        val snapshots = tabs.map { tab ->
-            synchronized(tab) {
-                SaveSnapshot(
-                    tab = tab,
-                    id = tab.id,
-                    envId = tab.envId,
-                    url = tab.url,
-                    title = tab.title,
-                    desktop = tab.desktop,
-                    noJs = tab.noJs,
-                    pinned = tab.pinned,
-                    dohErrorPage = tab.dohErrorPage,
-                    changed = tab.changed,
-                    stateDirty = tab.sessionStateDirty,
-                    state = tab.sessionState,
-                    stateVersion = tab.sessionStateVersion,
-                    // 这里只取现成缓存；脏快照在下面的 stateIo 线程序列化（SessionState 是独立副本）。
-                    cachedStateJson = tab.sessionStateJson
-                )
-            }
-        }
-
+        val snapshots = capture(tabs)
+        val generation = ++saveGeneration
         try {
             stateIo.execute {
-                var committed = false
-                val nextSessionStates = HashMap<String, String>()
-                try {
-                    val arr = JSONArray()
-                    for (snapshot in snapshots) {
-                        val o = JSONObject()
-                        o.put("id", snapshot.id)
-                        o.put("env", snapshot.envId)
-                        o.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
-                        o.put("title", snapshot.title ?: "")
-                        o.put("desktop", snapshot.desktop)
-                        o.put("noJs", snapshot.noJs)
-                        o.put("pinned", snapshot.pinned)
-                        o.put("dohErrorPage", snapshot.dohErrorPage)
-
-                        val stateJson = snapshot.cachedStateJson
-                            ?: previousSessionStates[snapshot.id]?.takeUnless { snapshot.stateDirty }
-                            ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
-                            ?: ""
-                        if (stateJson.isNotEmpty()) nextSessionStates[snapshot.id] = stateJson
-                        arr.put(o)
-                    }
-                    val root = JSONObject()
-                    root.put("tabs", arr)
-                    root.put("current", currentId)
-                    committed = write(root.toString(), nextSessionStates)
-                } catch (_: Exception) {
-                    committed = false
-                }
-
+                val written = runCatching { persist(snapshots, currentId) }.getOrNull()
                 mainHandler.post {
-                    if (committed) {
-                        legacyFormat = false
-                        savedIds = snapshots.map { it.id }
-                        savedCurrent = currentId
-                        savedSessionStates.clear()
-                        savedSessionStates.putAll(nextSessionStates)
-                        for (snapshot in snapshots) {
-                            val tab = snapshot.tab
-                            synchronized(tab) {
-                                if (tab.id == snapshot.id &&
-                                    tab.envId == snapshot.envId &&
-                                    tab.url == snapshot.url &&
-                                    tab.title == snapshot.title &&
-                                    tab.desktop == snapshot.desktop &&
-                                    tab.noJs == snapshot.noJs &&
-                                    tab.pinned == snapshot.pinned &&
-                                    tab.dohErrorPage == snapshot.dohErrorPage
-                                ) {
-                                    tab.changed = false
-                                }
-                                if (tab.sessionStateVersion == snapshot.stateVersion &&
-                                    tab.sessionState === snapshot.state &&
-                                    (!snapshot.stateDirty || nextSessionStates.containsKey(snapshot.id))
-                                ) {
-                                    tab.sessionStateDirty = false
-                                    if (tab.sessionStateJson == null) {
-                                        tab.sessionStateJson = nextSessionStates[snapshot.id]
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    if (written != null && generation == saveGeneration) markSaved(snapshots, currentId, written)
                     done()
                 }
             }
@@ -414,135 +488,88 @@ class TabStore(context: Context) {
         }
     }
 
-    /** 先等排队中的后台保存写完（免得旧结果后写覆盖新结果），再同步保存一次。只在界面销毁时调用。 */
-    fun saveBlocking(tabs: List<Tab>, current: Tab?) {
-        runCatching { stateIo.submit(Runnable { }).get() }
-        save(tabs, current)
-    }
+    /** 界面销毁时调用。 */
+    fun saveBlocking(tabs: List<Tab>, current: Tab?) = save(tabs, current)
 
     /**
      * 内存压力或账号数据清理时需要立即持久化的同步兜底。
-     * 普通退后台保存仍使用 saveAsync，避免常规路径阻塞主线程。
+     * 先等排队中的后台保存写完（免得旧结果后写覆盖新结果）。普通退后台保存仍使用 saveAsync。
      */
     fun save(tabs: List<Tab>, current: Tab?) {
+        drain()
         val currentId = current?.id ?: ""
-        val ids = savedIds
-        if (!legacyFormat && ids != null && currentId == savedCurrent && ids.size == tabs.size &&
-            tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
-        ) return
-
-        data class ImmediateSnapshot(
-            val tab: Tab,
-            val id: String,
-            val envId: String,
-            val url: String?,
-            val title: String?,
-            val desktop: Boolean,
-            val noJs: Boolean,
-            val pinned: Boolean,
-            val dohErrorPage: Boolean,
-            val state: GeckoSession.SessionState?,
-            val stateVersion: Long,
-            val stateJson: String?
-        )
-
-        val previous = HashMap(savedSessionStates)
-        val snapshots = tabs.map { tab ->
-            synchronized(tab) {
-                val state = tab.sessionState
-                ImmediateSnapshot(
-                    tab = tab,
-                    id = tab.id,
-                    envId = tab.envId,
-                    url = tab.url,
-                    title = tab.title,
-                    desktop = tab.desktop,
-                    noJs = tab.noJs,
-                    pinned = tab.pinned,
-                    dohErrorPage = tab.dohErrorPage,
-                    state = state,
-                    stateVersion = tab.sessionStateVersion,
-                    stateJson = tab.sessionStateJson
-                        ?: if (tab.sessionStateDirty) state?.let { runCatching { it.toString() }.getOrNull() }
-                        else previous[tab.id]
-                )
-            }
-        }
-
-        try {
-            val arr = JSONArray()
-            val nextStates = HashMap<String, String>()
-            for (snapshot in snapshots) {
-                val stateJson = snapshot.stateJson ?: ""
-                val item = JSONObject()
-                item.put("id", snapshot.id)
-                item.put("env", snapshot.envId)
-                item.put("url", snapshot.url?.takeUnless { it.startsWith("about:") } ?: "")
-                item.put("title", snapshot.title ?: "")
-                item.put("desktop", snapshot.desktop)
-                item.put("noJs", snapshot.noJs)
-                item.put("pinned", snapshot.pinned)
-                item.put("dohErrorPage", snapshot.dohErrorPage)
-                if (stateJson.isNotEmpty()) nextStates[snapshot.id] = stateJson
-                arr.put(item)
-            }
-            val root = JSONObject()
-            root.put("tabs", arr)
-            root.put("current", currentId)
-            if (!write(root.toString(), nextStates)) return
-            legacyFormat = false
-
-            savedIds = snapshots.map { it.id }
-            savedCurrent = currentId
-            savedSessionStates.clear()
-            savedSessionStates.putAll(nextStates)
-            for (snapshot in snapshots) {
-                synchronized(snapshot.tab) {
-                    if (snapshot.tab.id == snapshot.id &&
-                        snapshot.tab.sessionStateVersion == snapshot.stateVersion &&
-                        snapshot.tab.sessionState === snapshot.state
-                    ) {
-                        snapshot.tab.changed = false
-                        snapshot.tab.sessionStateDirty = false
-                        if (snapshot.tab.sessionStateJson == null) {
-                            snapshot.tab.sessionStateJson = nextStates[snapshot.id]
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // 保留 dirty 标记，下次正常保存时重试。
-        }
-    }
-
-    /** 列表和快照在同一次 commit 里写入；只写有变化的键，删掉已不存在标签的快照。 */
-    @Synchronized
-    private fun write(json: String, states: Map<String, String>): Boolean {
-        val editor = prefs.edit()
-        var dirty = false
-        if (prefs.getString(KEY, null) != json) {
-            editor.putString(KEY, json)
-            dirty = true
-        }
-        for ((id, state) in states) {
-            val key = SESSION_PREFIX + id
-            if (prefs.getString(key, null) != state) {
-                editor.putString(key, state)
-                dirty = true
-            }
-        }
-        for (key in prefs.all.keys) {
-            if (key.startsWith(SESSION_PREFIX) && key.removePrefix(SESSION_PREFIX) !in states) {
-                editor.remove(key)
-                dirty = true
-            }
-        }
-        return !dirty || editor.commit()
+        if (unchanged(tabs, currentId)) return
+        val snapshots = capture(tabs)
+        saveGeneration++
+        // 失败时保留 dirty 标记，下次正常保存时重试。
+        val written = runCatching { persist(snapshots, currentId) }.getOrNull() ?: return
+        markSaved(snapshots, currentId, written)
     }
 
     companion object {
+        private const val PREFS = "tabs"
         private const val KEY = "state"
         private const val SESSION_PREFIX = "session_"
+        private const val SNAPSHOT_DIR = "tab_sessions"
+        private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
+        private val writeLock = Any()
+        private val stateIo = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "tab-state-io").apply { priority = Thread.MIN_PRIORITY }
+        }
+
+        private fun drain() {
+            runCatching { stateIo.submit(Runnable { }).get() }
+        }
+
+        private fun snapshotDir(context: Context) = File(context.applicationContext.filesDir, SNAPSHOT_DIR)
+
+        private fun snapshotFile(dir: File, id: String): File? =
+            if (SAFE_ID.matches(id)) File(dir, id) else null
+
+        private fun readFile(file: File): String? =
+            runCatching { String(AtomicFile(file).readFully(), Charsets.UTF_8) }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+
+        private fun writeSnapshot(dir: File, id: String, text: String) {
+            val file = snapshotFile(dir, id) ?: throw IOException("bad tab id")
+            dir.mkdirs()
+            val atomic = AtomicFile(file)
+            val out = atomic.startWrite()
+            try {
+                out.write(text.toByteArray(Charsets.UTF_8))
+                atomic.finishWrite(out)
+            } catch (e: IOException) {
+                atomic.failWrite(out)
+                throw e
+            }
+        }
+
+        private fun deleteSnapshot(dir: File, id: String) {
+            val file = snapshotFile(dir, id) ?: return
+            AtomicFile(file).delete()
+            File(dir, "$id.new").delete()
+            if (file.exists()) throw IOException("delete failed")
+        }
+
+        /** 备份用：全部快照，键名和旧版偏好里一致（`session_<标签 id>`），备份格式不变。 */
+        fun exportSnapshots(context: Context): Map<String, String> {
+            drain()
+            val result = HashMap<String, String>()
+            val dir = snapshotDir(context)
+            for (file in dir.listFiles() ?: return result) {
+                if (file.name.endsWith(".new")) continue
+                val id = file.name.removeSuffix(".bak")
+                val text = readFile(File(dir, id)) ?: continue
+                result[SESSION_PREFIX + id] = text
+            }
+            return result
+        }
+
+        /** 恢复备份成功后调用：旧快照全部作废，备份里的快照下次读标签时从偏好搬进文件。 */
+        fun clearSnapshots(context: Context) {
+            drain()
+            synchronized(writeLock) { snapshotDir(context).deleteRecursively() }
+        }
 
         fun newId(): String = UUID.randomUUID().toString().replace("-", "")
     }

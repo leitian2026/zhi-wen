@@ -3,12 +3,15 @@ package com.example.multiaccount
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Handler
+import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 /**
  * 快捷方式的网站图标：只在用户点了一个还没有图标的快捷方式时，在后台线程拉一次，存成应用私有目录里的 PNG。
@@ -40,6 +43,9 @@ object Favicons {
     private const val MAX_HTML = 256 * 1024
     private const val MAX_ICON = 1024 * 1024
     private const val OUT_SIZE = 128
+    /** 图标文件数超过这个就清理，一次清到 KEEP_FILES。 */
+    private const val MAX_FILES = 500
+    private const val KEEP_FILES = 450
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
@@ -70,6 +76,25 @@ object Favicons {
             )
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+    private val reader by lazy {
+        Executors.newSingleThreadExecutor { runnable ->
+            Thread({
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                runnable.run()
+            }, "favicon-read")
+        }
+    }
+
+    /** 在后台线程读已保存的图标，结果回到主线程；没有时给 null。 */
+    fun loadAsync(context: Context, url: String, done: (Bitmap?) -> Unit) {
+        val app = context.applicationContext
+        reader.execute {
+            val bmp = runCatching { load(app, url) }.getOrNull()
+            mainHandler.post { done(bmp) }
         }
     }
 
@@ -113,7 +138,7 @@ object Favicons {
                 if (control.isCancelled()) return false
                 val bmp = try { download(candidate, control) } catch (e: Exception) { null } ?: continue
                 if (control.isCancelled()) return false
-                save(file(context, url), bmp)
+                store(context, url, bmp)
                 return true
             }
             candidates.clear()
@@ -137,7 +162,7 @@ object Favicons {
                 if (control.isCancelled()) return false
                 val bmp = try { download(c, control) } catch (e: Exception) { null } ?: continue
                 if (control.isCancelled()) return false
-                save(file(context, url), bmp)
+                store(context, url, bmp)
                 return true
             }
             false
@@ -175,7 +200,15 @@ object Favicons {
         val conn = open(u, control)
         try {
             val bytes = readLimited(conn, MAX_ICON) ?: return null
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            // 先读尺寸再采样解码：网站给超大图时不在内存里整张展开
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= OUT_SIZE) sample *= 2
+            return BitmapFactory.decodeByteArray(
+                bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
+            )
         } finally {
             control.detach(conn)
             conn.disconnect()
@@ -205,6 +238,25 @@ object Favicons {
         val m = Regex("\\b$name\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", RegexOption.IGNORE_CASE)
             .find(tag) ?: return null
         return m.groups[1]?.value ?: m.groups[2]?.value ?: m.groups[3]?.value
+    }
+
+    private fun store(context: Context, url: String, bmp: Bitmap) {
+        val target = file(context, url)
+        save(target, bmp)
+        runCatching { prune(context, target) }
+    }
+
+    /** 只在刚写入一个图标后调用：超过上限时删最早拉到的，快捷方式的图标保留。 */
+    private fun prune(context: Context, fresh: File) {
+        val files = fresh.parentFile?.listFiles() ?: return
+        if (files.size <= MAX_FILES) return
+        val keep = ShortcutStore(context).load().mapTo(HashSet()) { file(context, it.url).name }
+        keep.add(fresh.name)
+        files.filter { it.name !in keep }
+            .map { it to it.lastModified() }
+            .sortedBy { it.second }
+            .take(files.size - KEEP_FILES)
+            .forEach { it.first.delete() }
     }
 
     private fun save(f: File, src: Bitmap) {
