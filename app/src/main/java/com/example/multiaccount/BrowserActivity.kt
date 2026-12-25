@@ -278,7 +278,7 @@ class BrowserActivity : Activity() {
 
     // 起始页快捷方式（所有账号共用一份；点开时用的是当前标签自己的账号会话）
     private lateinit var shortcutStore: ShortcutStore
-    private lateinit var startSearch: View
+    private lateinit var startSearchView: View
     private lateinit var shortcutGrid: GridLayout
     private val shortcuts = ArrayList<Shortcut>()
     private var shortcutsLoaded = false
@@ -3256,7 +3256,7 @@ class BrowserActivity : Activity() {
         if (::startPage.isInitialized) return
         startPage = buildStartPage()
         pageFrame.addView(startPage, pageFrame.indexOfChild(emptyPage), FrameLayout.LayoutParams(MATCH, MATCH))
-        setViewWidth(startSearch, if (tablet) dp(520) else MATCH)
+        setViewWidth(startSearchView, if (tablet) dp(520) else MATCH)
         // 账号名可能早就绑定过了（bindChip 不会重跑），这里补上大标题
         current?.let { envs[it.envId] }?.let {
             startTitle.text = it.name
@@ -3823,7 +3823,7 @@ class BrowserActivity : Activity() {
             background = rounded(Color.WHITE, 26).apply { setStroke(dp(1), DIVIDER) }
             setOnClickListener { focusUrl() }
         }
-        startSearch = search
+        startSearchView = search
         page.addView(search, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(52)
         ).apply { topMargin = dp(32) })
@@ -3989,7 +3989,7 @@ class BrowserActivity : Activity() {
         window.navigationBarColor = edge
         topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
         bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
-        if (::startSearch.isInitialized) setViewWidth(startSearch, if (wide) dp(520) else MATCH)
+        if (::startSearchView.isInitialized) setViewWidth(startSearchView, if (wide) dp(520) else MATCH)
         if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
         if (wide) ensureStrip()
         if (webFullScreen) {
