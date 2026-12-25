@@ -965,6 +965,13 @@ class BrowserActivity : Activity() {
         val startupFrom = android.os.SystemClock.elapsedRealtime()
         // 先启动 Gecko 内核：它的启动在自己的线程里进行，下面读存储、搭界面的时间正好和它重叠
         Gecko.runtime(this)
+        // 后台播放 / 画中画会让别的账号保持活跃，这时不自动填充密码
+        PasswordVault.otherAccountActive = { accountId ->
+            tabs.any { t ->
+                val s = t.session
+                t.envId != accountId && s != null && (holdsMedia(t) || PictureInPictureHost.isSource(s))
+            }
+        }
         // 内核启动时已经读过同一份偏好，这里只是取内存里的值
         diagOn = BrowserPrefs.diagnostics(this)
         if (diagOn && !startupTimed) {
@@ -1515,6 +1522,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        PasswordVault.otherAccountActive = null
         BrowserExtensions.setProcessStateListener(null)
         extensionProcessRecoveryDialog?.dismiss()
         extensionProcessRecoveryDialog = null
@@ -6994,7 +7002,7 @@ class BrowserActivity : Activity() {
             }
             var body = lines.joinToString("\n")
             if (body.length > DIAG_MAX_CHARS) body = body.takeLast(DIAG_MAX_CHARS)
-            val text = header + "\n\n" + memoryReport() + "\n\n" + (failure?.let { "读取系统日志失败：$it" }
+            val text = header + "\n\n" + memoryReport() + "\n\n" + exitReport() + "\n\n" + (failure?.let { "读取系统日志失败：$it" }
                 ?: "系统日志（本次启动以来，筛选后共 ${lines.size} 行）：\n$body")
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -7034,6 +7042,51 @@ class BrowserActivity : Activity() {
                 Toast.makeText(app, if (ok) "诊断日志已导出" else "导出失败：无法写入所选位置", Toast.LENGTH_SHORT).show()
             }
         }.start()
+    }
+
+    /** 导出诊断日志时读一次系统记下的本应用进程退出记录（Android 11+）。在导出线程里调用。 */
+    private fun exitReport(): String {
+        if (Build.VERSION.SDK_INT < 30) return "进程退出记录：需要 Android 11 及以上"
+        return try {
+            val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+            val list = am.getHistoricalProcessExitReasons(packageName, 0, 30)
+            val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
+            val out = StringBuilder("进程退出记录（系统保存，最新在前，共 ").append(list.size).append(" 条）：")
+            var traces = 0
+            for (info in list) {
+                val reason = when (info.reason) {
+                    android.app.ApplicationExitInfo.REASON_ANR -> "无响应 ANR"
+                    android.app.ApplicationExitInfo.REASON_CRASH -> "Java 崩溃"
+                    android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "原生崩溃"
+                    android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "低内存被杀"
+                    android.app.ApplicationExitInfo.REASON_SIGNALED -> "收到信号退出"
+                    android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "资源占用过高"
+                    android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "用户或系统要求停止"
+                    android.app.ApplicationExitInfo.REASON_EXIT_SELF -> "进程自行退出"
+                    else -> "其他(${info.reason})"
+                }
+                out.append('\n').append(fmt.format(Date(info.timestamp))).append(' ').append(reason)
+                    .append("，进程 ").append(info.processName)
+                    .append("，状态 ").append(info.status)
+                    .append("，PSS ").append(info.pss / 1024).append("MB")
+                info.description?.let { out.append("，").append(it) }
+                // 只给最近 3 条无响应附主线程堆栈
+                if (info.reason == android.app.ApplicationExitInfo.REASON_ANR && traces < 3) {
+                    traces++
+                    try {
+                        info.traceInputStream?.bufferedReader()?.useLines { lines ->
+                            lines.dropWhile { !it.startsWith("\"main\"") }.take(40)
+                                .forEach { out.append("\n    ").append(it) }
+                        }
+                    } catch (e: Exception) {
+                        out.append("\n    堆栈读取失败：").append(e.message)
+                    }
+                }
+            }
+            out.toString()
+        } catch (e: Exception) {
+            "读取进程退出记录失败：${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     /** 导出诊断日志时读一次本应用各进程的内存（PSS）。在导出线程里调用。 */

@@ -27,6 +27,10 @@ data class SavedLogin(val id:String,val accountId:String,val origin:String,val f
 /** 按浏览器账号隔离的本地密码库；密码字段使用 Android Keystore AES-GCM 加密。 */
 object PasswordVault {
     @Volatile var activeAccountId:String? = null
+    /** 由主界面设置：除给定账号外，是否还有别的账号的会话处于活跃状态。只在主线程调用。 */
+    var otherAccountActive:((String)->Boolean)? = null
+    /** 内核取密码时不说明是哪个标签在请求：别的账号也有活跃会话时，一律不给。 */
+    private fun mayFill(accountId:String)=otherAccountActive?.invoke(accountId)!=true
     @Volatile private var appContext:Context? = null
     private val pendingSaveAccounts=ConcurrentHashMap<String,String>()
     @Volatile private var cachedKey:SecretKey?=null
@@ -250,14 +254,14 @@ object PasswordVault {
         Thread {
             val entries:Array<Autocomplete.LoginEntry> =
                 try { load().map{toGecko(it)}.toTypedArray() } catch(_:Exception) { emptyArray() }
-            main.post { result.complete(if(activeAccountId==accountId) entries else emptyArray()) }
+            main.post { result.complete(if(activeAccountId==accountId && mayFill(accountId)) entries else emptyArray()) }
         }.start()
         return result
     }
     val storageDelegate=object:Autocomplete.StorageDelegate{
         override fun onLoginFetch(domain:String):GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
-            if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
+            if(id.isNullOrBlank()||ctx==null||!mayFill(id))return GeckoResult.fromValue(emptyArray())
             val hostName=domainHost(domain) ?: return GeckoResult.fromValue(emptyArray())
             // 同一网站可保存多组账号；全部返回给 GeckoView，由 onLoginSelect 让用户选择。
             // 只匹配完全相同的主机名，不向相邻子域名泄露凭据。
@@ -265,7 +269,7 @@ object PasswordVault {
         }
         override fun onLoginFetch():GeckoResult<Array<Autocomplete.LoginEntry>>{
             val id=activeAccountId;val ctx=appContext
-            if(id.isNullOrBlank()||ctx==null)return GeckoResult.fromValue(emptyArray())
+            if(id.isNullOrBlank()||ctx==null||!mayFill(id))return GeckoResult.fromValue(emptyArray())
             return fetchInBackground(id) { list(ctx,id) }
         }
         override fun onLoginSave(login:Autocomplete.LoginEntry){
