@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 0.22.25：设置、密码管理、扩展设置页旋转 / 分屏不重建（Manifest `configChanges`，不含字体、密度、深色、语言，这些仍会重建）；固定尺寸的标签数量框和扩展角标文字用 dp 单位。
 - 0.22.24：下载结束核对 content-length（压缩传输不核对），不足记失败；文件名过滤控制 / 方向字符并限长；删账号、清网站数据（可选）时清该账号下载记录，文件保留；网页翻译的节点检查用 `requestIdleCallback` 分批；改内置扩展脚本要同时升 manifest 版本。
 - 顶栏覆盖试验（0.22.20）：`AutoHideLayout` 不再移动网页视图，顶栏用 `translationZ` 盖在网页上；动态工具栏高度与裁剪只算底栏。已知缺陷：顶栏展开时挡住网页顶部。本文旧的“网页跟着顶栏下移”描述以此为准。
 - 用户同意的白底三处（0.22.19）：`selectTab` 新建会话、`sessionOpened` 用 `coverUntilFirstPaint(白)`；`onFullScreen` 只用 `setClearColor(白)`，不能用盖层（无新首帧会一直盖住视频）。`coverUntilFirstPaint(TRANSPARENT)` 会被记住并成为下一会话底色（显黑）。

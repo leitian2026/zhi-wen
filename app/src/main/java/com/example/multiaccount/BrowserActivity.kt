@@ -3025,7 +3025,7 @@ class BrowserActivity : Activity() {
         val size = if (n > 99) 8f else if (n > 9) 10f else 11f
         for (t in tabCountTexts) {
             t.text = text
-            t.textSize = size
+            t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size)
         }
     }
 
@@ -3551,7 +3551,8 @@ class BrowserActivity : Activity() {
             setOnClickListener { showSwitcher() }
         }
         val countText = TextView(this).apply {
-            textSize = 11f
+            // 框是固定的 18dp：文字按 dp 计，不随系统字体放大
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
             gravity = Gravity.CENTER
@@ -5700,7 +5701,7 @@ class BrowserActivity : Activity() {
         if (badge == null) {
             badge = TextView(this).apply {
                 tag = "extension-badge"
-                textSize = 10f
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 10f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 isSingleLine = true

@@ -26,10 +26,12 @@
 
         <activity
             android:name=".PasswordsActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
 
         <activity
             android:name=".SettingsActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
 
         <activity
@@ -38,6 +40,7 @@
 
         <activity
             android:name=".ExtensionOptionsActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false" />
 
         <activity
