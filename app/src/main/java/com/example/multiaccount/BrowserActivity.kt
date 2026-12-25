@@ -116,8 +116,10 @@ class BrowserActivity : Activity() {
     private lateinit var tabStore: TabStore
     private lateinit var closedTabStore: ClosedTabStore
     private lateinit var prompts: Prompts
-    /** 切换页里每个标签卡片的缩略图视图（每次打开切换页重建）。 */
-    private val thumbViews = HashMap<String, ImageView>()
+    /** 切换页列表的数据；只在打开切换页期间非空。 */
+    private val switcherItems = ArrayList<Tab>()
+    private var switcherPosition = 0
+    private var switcherOffset = 0
 
     private lateinit var geckoView: GeckoView
     private lateinit var pageFrame: FrameLayout
@@ -184,7 +186,8 @@ class BrowserActivity : Activity() {
     private lateinit var switcher: View
     private lateinit var downloadBarView: View
     private lateinit var switcherTitle: TextView
-    private lateinit var switcherList: LinearLayout
+    private lateinit var switcherList: ListView
+    private lateinit var switcherEmpty: TextView
     private lateinit var switcherAddTabButton: View
     private lateinit var phoneAddTabButton: View
     private lateinit var phoneRefreshButton: ImageView
@@ -224,6 +227,8 @@ class BrowserActivity : Activity() {
     private lateinit var bookmarkStore: BookmarkStore
     private val bookmarks = ArrayList<Bookmark>()
     private var bookmarkUrlCache: HashSet<String>? = null
+    /** 只改了“上次打开时间 / 新标记”、还没写盘；退到后台时一起写。 */
+    private var bookmarksDirty = false
     private val bookmarkFolders = ArrayList<BookmarkFolder>()
     /** 书签页当前打开的文件夹 id；null = 最外层。 */
     private var listFolder: String? = null
@@ -237,6 +242,8 @@ class BrowserActivity : Activity() {
     private val iconCache = LruCache<String, Bitmap>(ICON_CACHE)
     private val iconQueue = ArrayDeque<String>()
     private val iconQueued = HashSet<String>()
+    /** 本次打开列表页期间确认过没有图标文件的网站，滚动时不再反复查磁盘。 */
+    private val iconMissing = HashSet<String>()
     private var iconFetching: String? = null
     private var listIconFetchControl: Favicons.FetchControl? = null
     private var iconPumpPosted = false
@@ -1451,6 +1458,7 @@ class BrowserActivity : Activity() {
         PasswordVault.activeAccountId = null
         tabStore.saveAsync(tabs, current)
         history.saveIfDirty()
+        if (bookmarksDirty) saveBookmarks()
         stoppedAt = android.os.SystemClock.elapsedRealtime()
         lateStateSaves = MAX_LATE_STATE_SAVES
         super.onStop()
@@ -1508,7 +1516,7 @@ class BrowserActivity : Activity() {
     private fun releaseTabThumb(tab: Tab) {
         val bitmap = tab.thumb
         tab.thumb = null
-        thumbViews[tab.id]?.setImageDrawable(null)
+        thumbViewFor(tab)?.setImageDrawable(null)
         if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
     }
 
@@ -1822,7 +1830,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 只在标签切换页里调用。关闭的是当前标签时，等离开切换页再决定显示哪一个。 */
-    private fun closeTab(tab: Tab, card: View) {
+    private fun closeTab(tab: Tab) {
         if (tab.pinned) {
             Toast.makeText(this, "标签已锁定，请先解除锁定", Toast.LENGTH_SHORT).show()
             return
@@ -1834,10 +1842,7 @@ class BrowserActivity : Activity() {
         forgetTabState(tab)
         removeStripTab(tab)
         releaseTabThumb(tab)
-        thumbViews.remove(tab.id)
-        switcherList.removeView(card)
-        switcherTitle.text = "标签页 · ${tabs.size}"
-        if (tabs.isEmpty()) switcherList.addView(emptyHint())
+        removeSwitcherCard(tab)
         updateTabCount()
     }
 
@@ -2431,6 +2436,7 @@ class BrowserActivity : Activity() {
         needEnvRefresh = false
         // 书签 / 历史被备份整份换掉了，“上次同步时的样子”作废：不清的话，备份里没有的条目会被当成用户删除而同步出去
         ListSync.State(this).clearMeta()
+        bookmarksDirty = false
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
         hideSwitcher()
         hideDownloadsPage()
@@ -2439,12 +2445,10 @@ class BrowserActivity : Activity() {
             discardSession(tab)
             forgetTabState(tab)
             releaseTabThumb(tab)
-            thumbViews.remove(tab.id)
             removeStripTab(tab)
         }
         tabs.clear()
         current = null
-        thumbViews.clear()
         envs = envStore.load().associateBy { it.id }
 
         shortcuts.clear()
@@ -2484,7 +2488,7 @@ class BrowserActivity : Activity() {
             tabs.remove(t)
             forgetTabState(t)
             releaseTabThumb(t)
-            thumbViews.remove(t.id)
+            removeSwitcherCard(t)
             removeStripTab(t)
         }
         clearDeletedData()
@@ -2689,13 +2693,11 @@ class BrowserActivity : Activity() {
         endUrlEdit()
         ensureSwitcher()
         switcherTitle.text = "标签页 · ${tabs.size}"
-        switcherList.removeAllViews()
-        thumbViews.clear()
-        if (tabs.isEmpty()) {
-            switcherList.addView(emptyHint())
-        } else {
-            for (t in tabs) switcherList.addView(tabCard(t), cardParams())
-        }
+        switcherItems.clear()
+        switcherItems.addAll(tabs)
+        switcherEmpty.visibility = if (tabs.isEmpty()) View.VISIBLE else View.GONE
+        switcherList.adapter = switcherAdapter
+        switcherList.setSelectionFromTop(switcherPosition, switcherOffset)
         // 只给当前标签截一张图（打开切换页时一次）；其他标签用它们上次被截的图
         captureThumb(current)
         switcher.visibility = View.VISIBLE
@@ -2719,7 +2721,7 @@ class BrowserActivity : Activity() {
                         val previous = tab.thumb
                         tab.thumb = scaled
                         if (previous != null && previous !== scaled && !previous.isRecycled) previous.recycle()
-                        thumbViews[tab.id]?.setImageBitmap(scaled)
+                        thumbViewFor(tab)?.setImageBitmap(scaled)
                     } else {
                         bmp.recycle()
                     }
@@ -2740,6 +2742,32 @@ class BrowserActivity : Activity() {
         }
     }
 
+    private val switcherAdapter = object : BaseAdapter() {
+        override fun getCount(): Int = switcherItems.size
+        override fun getItem(position: Int): Any = switcherItems[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View =
+            tabCard(switcherItems[position])
+    }
+
+    /** 正在屏幕上的那张卡片的缩略图；没显示返回 null。 */
+    private fun thumbViewFor(tab: Tab): ImageView? {
+        if (!::switcherList.isInitialized) return null
+        for (i in 0 until switcherList.childCount) {
+            val card = switcherList.getChildAt(i) as? ViewGroup ?: continue
+            if (card.tag === tab) return card.getChildAt(0) as? ImageView
+        }
+        return null
+    }
+
+    /** 标签被移除后，从打开着的切换页里去掉它。 */
+    private fun removeSwitcherCard(tab: Tab) {
+        if (!switcherItems.remove(tab)) return
+        switcherAdapter.notifyDataSetChanged()
+        switcherTitle.text = "标签页 · ${tabs.size}"
+        switcherEmpty.visibility = if (tabs.isEmpty()) View.VISIBLE else View.GONE
+    }
+
     private fun tabCard(tab: Tab): View {
         val env = envs[tab.envId]
         val color = env?.color ?: BLUE
@@ -2757,16 +2785,12 @@ class BrowserActivity : Activity() {
                 selectTab(tab)
                 hideSwitcher()
             }
-            setOnLongClickListener { view ->
+            setOnLongClickListener {
                 tab.pinned = !tab.pinned
                 updateStripLock(tab)
                 Toast.makeText(this@BrowserActivity, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
-                // 只换这一张卡片
-                val index = switcherList.indexOfChild(view)
-                if (index >= 0) {
-                    switcherList.removeViewAt(index)
-                    switcherList.addView(tabCard(tab), index, cardParams())
-                }
+                // 只重建看得见的那几张
+                switcherAdapter.notifyDataSetChanged()
                 true
             }
         }
@@ -2781,7 +2805,7 @@ class BrowserActivity : Activity() {
             clipToOutline = true
             tab.thumb?.let { setImageBitmap(it) }
         }
-        thumbViews[tab.id] = thumb
+        card.tag = tab
         card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(TextView(this).apply {
@@ -2815,7 +2839,7 @@ class BrowserActivity : Activity() {
         }
         card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         card.addView(
-            iconButton(Icon.Kind.CLOSE, "关闭标签") { closeTab(tab, card) },
+            iconButton(Icon.Kind.CLOSE, "关闭标签") { closeTab(tab) },
             LinearLayout.LayoutParams(dp(44), dp(44))
         )
         return card
@@ -2828,10 +2852,6 @@ class BrowserActivity : Activity() {
         gravity = Gravity.CENTER
         setPadding(0, dp(48), 0, 0)
     }
-
-    private fun cardParams() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-    ).apply { bottomMargin = dp(10) }
 
     private fun hostOf(url: String): String = Uri.parse(url).host ?: url
 
@@ -3337,9 +3357,13 @@ class BrowserActivity : Activity() {
     private fun hideSwitcher() {
         if (!::switcher.isInitialized) return
         switcher.visibility = View.GONE
-        // 卡片下次打开时会重建，关页后不留着
-        if (switcherList.childCount > 0) switcherList.removeAllViews()
-        thumbViews.clear()
+        // 卡片下次打开时会重建，关页后不留着；只记住滚动位置
+        if (switcherList.adapter != null) {
+            switcherPosition = switcherList.firstVisiblePosition
+            switcherOffset = (switcherList.getChildAt(0)?.top ?: switcherList.paddingTop) - switcherList.paddingTop
+            switcherList.adapter = null
+            switcherItems.clear()
+        }
     }
 
     /** 页内查找栏第一次使用时才创建；盖在进度线上面、联想框下面。 */
@@ -3560,7 +3584,6 @@ class BrowserActivity : Activity() {
                         return
                     }
                     updateSuggestions()
-                    val typed = s?.toString().orEmpty().trim()
                 }
             })
         }
@@ -3831,13 +3854,20 @@ class BrowserActivity : Activity() {
         box.addView(header, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         box.addView(View(this).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(MATCH, dp(1)))
 
-        val scroll = ScrollView(this)
-        switcherList = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        // ListView：只建看得见的卡片
+        switcherList = ListView(this).apply {
             setPadding(dp(12), dp(12), dp(12), dp(16))
+            clipToPadding = false
+            selector = ColorDrawable(Color.TRANSPARENT)
+            divider = ColorDrawable(Color.TRANSPARENT)
+            dividerHeight = dp(10)
         }
-        scroll.addView(switcherList)
-        box.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        switcherEmpty = emptyHint()
+        switcherEmpty.visibility = View.GONE
+        val body = FrameLayout(this)
+        body.addView(switcherList, FrameLayout.LayoutParams(MATCH, MATCH))
+        body.addView(switcherEmpty, FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        box.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f))
         return box
     }
 
@@ -4029,18 +4059,25 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 账号名控件当前按哪种布局摆放；null = 还没摆过。 */
+    private var chipPlacedWide: Boolean? = null
+
     /** 按屏幕宽度切换手机 / 平板布局。只改显示状态；标签条的视图第一次变宽时才创建。 */
     @Suppress("DEPRECATION")
     private fun applyLayoutMode() {
         val wide = resources.configuration.screenWidthDp >= TABLET_DP
+        val moveChip = chipPlacedWide != wide
+        chipPlacedWide = wide
         tablet = wide
         val vis = if (wide) View.VISIBLE else View.GONE
         // 平板把账号标识放到地址栏之后、刷新按钮之前；手机仍留在最左侧。
-        topBar.removeView(chip)
-        val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
-        topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
-            if (wide) leftMargin = dp(2)
-        })
+        if (moveChip) {
+            topBar.removeView(chip)
+            val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
+            topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
+                if (wide) leftMargin = dp(2)
+            })
+        }
         tabStrip.visibility = vis
         for (v in tabletOnly) v.visibility = vis
         // 状态栏 / 导航栏 / 窗口底色跟着标签条走（手机仍是白色）。
@@ -4291,13 +4328,8 @@ class BrowserActivity : Activity() {
         forgetTabState(tab)
         syncBackgroundTaskScheduler()
         releaseTabThumb(tab)
-        // 切换页开着时网页可能自己关掉标签：它的卡片（缩略图的父视图）一起移除，免得点到已关闭的标签
-        val card = thumbViews.remove(tab.id)?.parent as? View
-        if (card != null && card.parent === switcherList) {
-            switcherList.removeView(card)
-            switcherTitle.text = "标签页 · ${tabs.size}"
-            if (tabs.isEmpty()) switcherList.addView(emptyHint())
-        }
+        // 切换页开着时网页可能自己关掉标签：它的卡片一起移除，免得点到已关闭的标签
+        removeSwitcherCard(tab)
         removeStripTab(tab)
         if (wasCurrent) {
             // 网页开出来的标签关掉后，优先回到打开它的那个标签
@@ -8213,6 +8245,7 @@ class BrowserActivity : Activity() {
         iconQueue.clear()
         iconQueued.clear()
         iconCache.evictAll()
+        iconMissing.clear()
     }
 
     /** 返回箭头 / 返回键：逐级返回父文件夹，根目录再关闭列表页。 */
@@ -8239,7 +8272,7 @@ class BrowserActivity : Activity() {
             ROW_FOLDER -> {
                 val f = row.ref as? BookmarkFolder ?: return
                 f.opened = System.currentTimeMillis()
-                saveBookmarks()
+                bookmarksDirty = true
                 listFolder = f.id
                 showCurrentList()
             }
@@ -8253,7 +8286,7 @@ class BrowserActivity : Activity() {
                     (row.ref as? Bookmark)?.let {
                         it.opened = System.currentTimeMillis()
                         it.isNew = false
-                        saveBookmarks()
+                        bookmarksDirty = true
                     }
                 }
                 closeList()
@@ -8266,6 +8299,7 @@ class BrowserActivity : Activity() {
         bookmarkUrlCache = null
         invalidateSuggestionCache()
         bookmarkStore.save(bookmarks, bookmarkFolders)
+        bookmarksDirty = false
     }
 
     /**
@@ -8642,10 +8676,13 @@ class BrowserActivity : Activity() {
     /** 先看内存里的小图，再看文件；都没有就排队去拉（拉不到之前先显示首字母）。 */
     private fun iconFor(site: String): Bitmap? {
         iconCache.get(site)?.let { return it }
-        val bmp = Favicons.load(this, site)
-        if (bmp != null) {
-            iconCache.put(site, bmp)
-            return bmp
+        if (site !in iconMissing) {
+            val bmp = Favicons.load(this, site)
+            if (bmp != null) {
+                iconCache.put(site, bmp)
+                return bmp
+            }
+            iconMissing.add(site)
         }
         queueIcon(site)
         return null
@@ -8714,6 +8751,7 @@ class BrowserActivity : Activity() {
         }
         if (isDestroyed) return
         if (bmp != null) {
+            iconMissing.remove(site)
             iconCache.put(site, bmp)
             // 只刷新还在屏幕上、属于这个网站的那几行
             for (i in 0 until listView.childCount) {

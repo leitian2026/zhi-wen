@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Color
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -36,6 +38,22 @@ class PasswordsActivity : Activity() {
     private var cachedUnreadableCount = 0
     private var cachedAuditText = ""
     private var cachedAuditColor = Color.GRAY
+    /** 后台读取的批次号：离开页面或发起新的读取后，旧结果直接丢弃。 */
+    private var loadGeneration = 0
+    private var loading = false
+    /** 已建好的卡片按网站分组；搜索时只切换显示，不重建。 */
+    private class HostGroup(val header: View) { val cards = ArrayList<Pair<SavedLogin, View>>() }
+    private val groups = ArrayList<HostGroup>()
+    private var auditView: View? = null
+    private var emptyView: TextView? = null
+
+    private class VaultData(
+        val logins: List<SavedLogin>,
+        val sorted: List<SavedLogin>,
+        val unreadable: Int,
+        val auditText: String,
+        val auditColor: Int
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,7 +108,7 @@ class PasswordsActivity : Activity() {
 
         searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = refresh()
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = applyFilter()
             override fun afterTextChanged(s: Editable?) = Unit
         })
 
@@ -101,7 +119,7 @@ class PasswordsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!unlocked && !authInProgress) requestDeviceAuthentication()
-        if (unlocked && ::rows.isInitialized) { if (cachedLogins == null) reloadData() else refresh() }
+        if (unlocked && ::rows.isInitialized && cachedLogins == null && !loading) reloadData()
     }
 
     override fun onPause() {
@@ -161,6 +179,11 @@ class PasswordsActivity : Activity() {
     }
 
     private fun clearMemoryCache() {
+        loadGeneration++
+        loading = false
+        groups.clear()
+        auditView = null
+        emptyView = null
         cachedLogins = null
         cachedSortedLogins = null
         cachedUnreadableCount = 0
@@ -170,53 +193,88 @@ class PasswordsActivity : Activity() {
 
     private fun reloadData() {
         if (!unlocked) return
-        val snapshot = PasswordVault.listWithIntegrity(this, accountId)
-        cachedLogins = snapshot.first
-        cachedUnreadableCount = snapshot.second
-        val data = cachedLogins.orEmpty()
-        cachedSortedLogins = data.sortedWith(compareBy<SavedLogin> {
+        val generation = ++loadGeneration
+        loading = true
+        if (cachedLogins == null) showMessage("正在读取…")
+        val app = applicationContext
+        val account = accountId
+        // 逐条解密要调用系统密钥库，放到一次性后台线程
+        Thread {
+            val result = runCatching { readVault(app, account) }
+            runOnUiThread {
+                if (isDestroyed || generation != loadGeneration) return@runOnUiThread
+                loading = false
+                if (!unlocked) return@runOnUiThread
+                val data = result.getOrNull()
+                if (data == null) {
+                    showMessage("读取密码失败，请返回后重试")
+                    return@runOnUiThread
+                }
+                cachedLogins = data.logins
+                cachedSortedLogins = data.sorted
+                cachedUnreadableCount = data.unreadable
+                cachedAuditText = data.auditText
+                cachedAuditColor = data.auditColor
+                refresh()
+            }
+        }.start()
+    }
+
+    private fun readVault(app: Context, account: String): VaultData {
+        val snapshot = PasswordVault.listWithIntegrity(app, account)
+        val data = snapshot.first
+        val sorted = data.sortedWith(compareBy<SavedLogin> {
             try { java.net.URI(it.origin).host?.lowercase(Locale.ROOT) ?: it.origin.lowercase(Locale.ROOT) }
             catch (_: Exception) { it.origin.lowercase(Locale.ROOT) }
         }.thenByDescending { it.updatedAt })
         val weakCount = data.count { isWeakPassword(it.password) }
         val duplicateCount = data.map { it.password }.let { it.size - it.toSet().size }
-        cachedAuditText = when {
+        val auditText = when {
             data.isEmpty() -> ""
             weakCount == 0 && duplicateCount == 0 -> "安全检查：未发现明显的弱密码或重复密码"
             else -> "安全检查：$weakCount 条弱密码，$duplicateCount 条重复密码。建议修改为不同的强密码。"
         }
-        cachedAuditColor = if (weakCount == 0 && duplicateCount == 0) Color.rgb(45, 125, 75) else Color.rgb(180, 90, 35)
-        refresh()
+        val auditColor = if (weakCount == 0 && duplicateCount == 0) Color.rgb(45, 125, 75) else Color.rgb(180, 90, 35)
+        return VaultData(data, sorted, snapshot.second, auditText, auditColor)
     }
 
+    private fun showMessage(message: String) {
+        groups.clear()
+        auditView = null
+        emptyView = null
+        rows.removeAllViews()
+        rows.addView(text(message, 14f, Color.GRAY).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 12)) })
+    }
+
+    /** 数据变化时建一次全部卡片；搜索只走 applyFilter()。 */
     private fun refresh() {
         if (!unlocked) return
         rows.removeAllViews()
-        val query = if (::searchInput.isInitialized) searchInput.text.toString().trim() else ""
+        groups.clear()
+        auditView = null
+        emptyView = null
         if (cachedUnreadableCount > 0) {
             rows.addView(text("密码库异常：有 $cachedUnreadableCount 条记录无法解密，已暂时隐藏。请勿清除应用数据或卸载应用；如果有此前的加密备份，请保留并通过备份恢复。当前备份也会因这些记录而被阻止，避免生成不完整文件。", 13f, Color.rgb(175, 55, 45)).apply {
                 setPadding(Ui.dp(context, 12), Ui.dp(context, 10), Ui.dp(context, 12), Ui.dp(context, 10))
                 setBackgroundColor(Color.rgb(255, 238, 235))
             })
         }
-        val data = cachedSortedLogins.orEmpty().filter {
-            query.isBlank() || it.origin.contains(query, ignoreCase = true) || it.username.contains(query, ignoreCase = true)
-        }
+        val data = cachedSortedLogins.orEmpty()
         if (data.isNotEmpty() && cachedAuditText.isNotEmpty()) {
-            rows.addView(text(cachedAuditText, 13f, cachedAuditColor).apply {
+            auditView = text(cachedAuditText, 13f, cachedAuditColor).apply {
                 setPadding(Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 4), Ui.dp(context, 12))
-            })
+            }.also { rows.addView(it) }
         }
-        if (data.isEmpty()) {
-            val message = if (query.isBlank()) "暂无密码。登录网站并确认保存后，密码会显示在这里。" else "没有找到匹配的登录信息。"
-            rows.addView(text(message, 14f, Color.GRAY).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 12)) })
-            return
-        }
+        emptyView = text("", 14f, Color.GRAY).apply {
+            setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 12))
+        }.also { rows.addView(it) }
         var previousHost = ""
         for (item in data) {
             val host = try { java.net.URI(item.origin).host ?: item.origin } catch (_: Exception) { item.origin }
             if (host != previousHost) {
-                rows.addView(text(host, 14f, Color.rgb(35, 105, 190), true).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 6)) })
+                val header = text(host, 14f, Color.rgb(35, 105, 190), true).apply { setPadding(Ui.dp(context, 4), Ui.dp(context, 12), Ui.dp(context, 4), Ui.dp(context, 6)) }
+                rows.addView(header)
+                groups.add(HostGroup(header))
                 previousHost = host
             }
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(Ui.dp(context, 14), Ui.dp(context, 10), Ui.dp(context, 14), Ui.dp(context, 8)); setBackgroundColor(Color.WHITE) }
@@ -230,7 +288,31 @@ class PasswordsActivity : Activity() {
             actions.addView(actionText("删除") { confirmDelete(item) })
             card.addView(actions)
             rows.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.dp(this@PasswordsActivity, 5) })
+            groups.last().cards.add(item to card)
         }
+        applyFilter()
+    }
+
+    private fun applyFilter() {
+        val empty = emptyView ?: return
+        val query = searchInput.text.toString().trim()
+        var any = false
+        for (group in groups) {
+            var groupShown = false
+            for ((item, card) in group.cards) {
+                val show = query.isBlank() || item.origin.contains(query, ignoreCase = true) ||
+                    item.username.contains(query, ignoreCase = true)
+                card.visibility = if (show) View.VISIBLE else View.GONE
+                if (show) groupShown = true
+            }
+            group.header.visibility = if (groupShown) View.VISIBLE else View.GONE
+            if (groupShown) any = true
+        }
+        auditView?.visibility = if (any) View.VISIBLE else View.GONE
+        if (!any) {
+            empty.text = if (query.isBlank()) "暂无密码。登录网站并确认保存后，密码会显示在这里。" else "没有找到匹配的登录信息。"
+        }
+        empty.visibility = if (any) View.GONE else View.VISIBLE
     }
     private fun showDetails(item: SavedLogin) {
         val content = LinearLayout(this).apply {

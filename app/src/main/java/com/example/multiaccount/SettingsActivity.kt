@@ -824,13 +824,45 @@ class SettingsActivity : Activity() {
         }
         if (requestCode != REQ_EDGE_BOOKMARKS || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
+        importEdgeBookmarks(uri)
+    }
+
+    /**
+     * 读文件和解析网页放到一次性后台线程；合并和保存回到主线程，且只在本页还在时做：
+     * 本页被关掉说明浏览器界面已经回来并读过书签，这时再写会和它互相覆盖。
+     */
+    private fun importEdgeBookmarks(uri: Uri) {
+        val progress = AlertDialog.Builder(this)
+            .setMessage("正在导入书签…")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        val app = applicationContext
+        Thread {
+            val parsed = runCatching {
+                val html = app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    val text = it.readText()
+                    if (text.length > 10 * 1024 * 1024) throw IllegalArgumentException("文件超过 10 MB")
+                    text
+                } ?: throw IllegalArgumentException("无法读取文件")
+                EdgeBookmarkImporter.parse(html)
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    Toast.makeText(app, "导入已中断，请重新导入", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                progress.dismiss()
+                parsed.fold(
+                    { mergeEdgeBookmarks(it) },
+                    { e -> Toast.makeText(this, "导入失败：${e.message ?: "文件格式无效"}", Toast.LENGTH_LONG).show() }
+                )
+            }
+        }.start()
+    }
+
+    private fun mergeEdgeBookmarks(entries: List<EdgeBookmarkImporter.Entry>) {
         try {
-            val html = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                val text = it.readText()
-                if (text.length > 10 * 1024 * 1024) throw IllegalArgumentException("文件超过 10 MB")
-                text
-            } ?: throw IllegalArgumentException("无法读取文件")
-            val entries = EdgeBookmarkImporter.parse(html)
             if (entries.isEmpty()) {
                 Toast.makeText(this, "没有找到可导入的 HTTP/HTTPS 书签", Toast.LENGTH_LONG).show()
                 return
