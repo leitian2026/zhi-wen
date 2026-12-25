@@ -173,6 +173,9 @@ class SettingsActivity : Activity() {
             switchRow("通行密钥", "关闭时安全密钥也停用；改完后刷新网页", BrowserPrefs.passkeys(this)) { on ->
                 BrowserPrefs.setPasskeys(this, on)
                 Gecko.applyPasskeys(this)
+            },
+            settingRow("网站权限", "跨站存储、DRM、局域网访问等；可撤销", itemText("管理", 13f, Color.rgb(35, 105, 190))) {
+                showSitePermissions()
             }
         ))
 
@@ -636,6 +639,72 @@ class SettingsActivity : Activity() {
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun sitePermissionName(type: Int): String? {
+        return when (type) {
+            org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS -> "跨站存储访问"
+            org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS -> "DRM 内容播放"
+            org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> "持久存储"
+            org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> "访问局域网"
+            org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> "访问本机服务"
+            else -> null
+        }
+    }
+
+    /** 内核按账号保存的网站权限（摄像头 / 麦克风 / 定位在地址栏盾牌里管理）。只在点开时读取一次。 */
+    private fun showSitePermissions() {
+        val runtime = Gecko.runtime(applicationContext)
+        runtime.storageController.getAllPermissions().accept({ permissions ->
+            val saved = permissions.orEmpty().filter {
+                !it.privateMode && sitePermissionName(it.permission) != null &&
+                    it.value != org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (saved.isEmpty()) {
+                    AlertDialog.Builder(this)
+                        .setTitle("网站权限")
+                        .setMessage("目前没有保存的网站权限。")
+                        .setPositiveButton("完成", null)
+                        .show()
+                    return@runOnUiThread
+                }
+                val names = store.load().associate { it.id to it.name }
+                val labels = saved.map { permission ->
+                    val account = permission.contextId?.let { names[it] } ?: "默认环境"
+                    val host = Uri.parse(permission.uri).host ?: permission.uri
+                    val third = permission.thirdPartyOrigin?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
+                    val state = if (permission.value == org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW) "已允许" else "已拒绝"
+                    "$account · $host\n${sitePermissionName(permission.permission)}$third · $state"
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("网站权限")
+                    .setItems(labels.toTypedArray()) { _, which ->
+                        AlertDialog.Builder(this)
+                            .setTitle("撤销权限")
+                            .setMessage(labels[which] + "\n\n撤销后，网站下次需要时会重新询问。")
+                            .setPositiveButton("撤销") { _, _ ->
+                                runtime.storageController.setPermission(
+                                    saved[which],
+                                    org.mozilla.geckoview.GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                                )
+                                // 重新列一次：撤掉的条目应当消失
+                                showSitePermissions()
+                            }
+                            .setNegativeButton("取消", null)
+                            .show()
+                    }
+                    .setNegativeButton("关闭", null)
+                    .show()
+            }
+        }, { error ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, "读取网站权限失败：${error?.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
     }
 
     private fun showTrackingExceptions() {

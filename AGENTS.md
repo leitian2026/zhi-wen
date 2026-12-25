@@ -84,6 +84,8 @@
 
 - 数据与存储（0.22.45）：① 历史同步按 `Env.syncKey` 对应账号（首次同步时定为当时的名称，重名的加本机 id，改名不变）；本机已删账号的记录不生成删除墓碑。② 恢复备份在覆盖数据前 `ListSync.State.clearMeta()`。③ 备份文件读写走 `BackupActivity.fileIo`。④ Android 10 以下下载先写 `.zwpart`，记录带 `path`。⑤ 手动添加 / 改名密码记录时查重。没法编译验证，要实机测。
 
+- 隔离（0.22.46）：① 扩展弹窗 / `ExtensionOptionsActivity` 的会话没有账号容器，主框架的 http(s) 导航一律拦下改到账号标签（内嵌框架未拦）。② 扩展全局生效，无法按账号停用，只在安装提示和开页面时说明。③ 设置页“网站权限”可撤销内核按账号保存的权限。④ 删账号时同步标识记入 `envs/retired_sync_keys`，不再分配。
+
 ## 已知限制
 
 - **清除账号网站数据**（设置 → 账号 → 清除网站数据）：只清这一个账号的 Cookie、网站存储和缓存（`clearDataForSessionContext` 不能选类型，是整个账号的网站数据一起清），账号和标签保留；确认框另有两个默认不勾选的选项，可同时清除该账号的历史记录和最近关闭记录，书签、快捷方式不受影响。设置页确认后调 `EnvStore.requestWipe`（记入 `pending_wipe` 及可选清理集合，和删账号的 `pending_clear` 分开）；`BrowserActivity.wipePendingData`（`clearDeletedData` 末尾调用，onCreate 和从设置页回来的 `reconcileEnvs` 都会走）先 `discardSession` 关掉该账号所有标签的会话（标签和网址保留），再清数据；当前标签属于该账号的话清完 `selectTab` 重新加载。`clearDataForSessionContext` 返回 void，没有完成回调：靠“先关会话、再清、再开新会话”的调用顺序，没法编译 / 静态验证，要实机测（清完重新加载的页面是不是已退出登录）。只在用户确认后做一次，没有后台工作。

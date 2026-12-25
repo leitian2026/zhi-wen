@@ -261,6 +261,7 @@ class ExtensionsActivity : Activity() {
         if (parts.isEmpty()) parts.add("该扩展没有声明额外权限。")
         parts.add("")
         parts.add("扩展可能读取或修改其获准访问的网站数据。只安装你信任的扩展。")
+        parts.add("扩展不按账号隔离：它对所有账号生效，可能看到并关联不同账号里的数据。")
         return parts.joinToString("\n")
     }
 

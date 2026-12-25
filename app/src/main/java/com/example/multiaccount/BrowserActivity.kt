@@ -483,6 +483,9 @@ class BrowserActivity : Activity() {
             tab.session = session
             tabs.add(tab)
             if (stripBuilt) addStripTab(tab)
+            envs[envId]?.let {
+                Toast.makeText(this@BrowserActivity, "扩展在账号“${it.name}”里打开了页面", Toast.LENGTH_SHORT).show()
+            }
             if (createDetails.active == true || current == null) {
                 hideSwitcher()
                 selectTab(tab)
@@ -6164,6 +6167,19 @@ class BrowserActivity : Activity() {
         try { session.close() } catch (_: Exception) { }
     }
 
+    private fun isWebUrl(url: String) =
+        url.startsWith("http://", true) || url.startsWith("https://", true)
+
+    private fun openFromExtensionPopup(url: String) {
+        // 等内核回调返回后再关弹窗会话
+        window.decorView.post {
+            if (isDestroyed) return@post
+            val envId = current?.envId ?: return@post
+            extensionPopup?.dismiss()
+            openTab(envId, url)
+        }
+    }
+
     private fun toggleExtensionPopup(extension: WebExtension, force: Boolean): GeckoResult<GeckoSession>? {
         val existing = extensionPopupSession
         if (existing != null) {
@@ -6191,6 +6207,22 @@ class BrowserActivity : Activity() {
         session.setContentDelegate(object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) {
                 if (extensionPopupSession === session) extensionPopup?.dismiss()
+            }
+        })
+        // 弹窗会话不属于任何账号：里面要打开网页时拦下，改到当前账号的标签里
+        session.setNavigationDelegate(object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                if (!isWebUrl(request.uri)) return null
+                if (request.hasUserGesture) openFromExtensionPopup(request.uri)
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (isWebUrl(uri)) openFromExtensionPopup(uri)
+                return null
             }
         })
         session.open(Gecko.runtime(this))

@@ -1,5 +1,9 @@
 package com.example.multiaccount
 
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.AllowOrDeny
+import android.net.Uri
+import android.content.Intent
 import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
@@ -57,9 +61,32 @@ class ExtensionOptionsActivity : Activity() {
 
         val page = GeckoSession()
         session = page
+        // 设置页会话不属于任何账号：里面的网页链接交给浏览器，先选账号再打开
+        page.setNavigationDelegate(object : GeckoSession.NavigationDelegate {
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                if (!isWebUrl(request.uri)) return null
+                if (request.hasUserGesture) openInBrowser(request.uri)
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+                if (isWebUrl(uri)) openInBrowser(uri)
+                return null
+            }
+        })
         page.open(Gecko.runtime(this))
         view.setSession(page)
         page.loadUri(url)
+    }
+
+    private fun isWebUrl(url: String) =
+        url.startsWith("http://", true) || url.startsWith("https://", true)
+
+    private fun openInBrowser(url: String) {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url), this, BrowserActivity::class.java))
     }
 
     override fun onDestroy() {

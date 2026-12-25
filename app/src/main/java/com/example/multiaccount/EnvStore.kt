@@ -94,6 +94,7 @@ class EnvStore(context: Context) {
         val list = load()
         if (list.all { it.syncKey != null }) return list
         val used = list.mapNotNullTo(HashSet()) { it.syncKey }
+        used.addAll(prefs.getStringSet(KEY_RETIRED, null) ?: emptySet())
         val result = list.map { env ->
             if (env.syncKey != null) env else {
                 val key = if (env.name in used) env.name + "\u0002" + env.id else env.name
@@ -114,7 +115,17 @@ class EnvStore(context: Context) {
      * 清数据必须在这个账号的所有会话关闭之后做（官方文档要求），由 BrowserActivity 负责。
      */
     fun remove(id: String) {
-        save(load().filter { it.id != id })
+        val list = load()
+        list.firstOrNull { it.id == id }?.let { env ->
+            // 同步过历史的标识记为停用：以后同名的新账号不能把旧账号的历史从别的设备拉回来
+            val key = env.syncKey ?: env.name.takeIf { ListSync.State(app).meta(true).isNotEmpty() }
+            if (key != null) {
+                val retired = HashSet<String>(prefs.getStringSet(KEY_RETIRED, null) ?: emptySet())
+                retired.add(key)
+                prefs.edit().putStringSet(KEY_RETIRED, retired).apply()
+            }
+        }
+        save(list.filter { it.id != id })
         val pending = HashSet<String>(prefs.getStringSet(KEY_PENDING, null) ?: emptySet())
         pending.add(id)
         prefs.edit().putStringSet(KEY_PENDING, pending).apply()
@@ -203,6 +214,7 @@ class EnvStore(context: Context) {
     private companion object {
         const val KEY = "list"
         const val KEY_PENDING = "pending_clear"
+        const val KEY_RETIRED = "retired_sync_keys"
         const val KEY_WIPE = "pending_wipe"
         const val KEY_WIPE_HISTORY = "pending_wipe_history"
         const val KEY_WIPE_CLOSED = "pending_wipe_closed"
