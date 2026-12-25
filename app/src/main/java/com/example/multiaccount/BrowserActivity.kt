@@ -376,6 +376,8 @@ class BrowserActivity : Activity() {
     private val extensionActionViews = LinkedHashMap<String, FrameLayout>()
     // 用户主动刷新期间，扩展可能短暂回报空角标；保留原数字直到刷新结束。
     private val refreshingTabs = HashSet<String>()
+    /** 已发出刷新、内核还没回报开始加载的标签 → 发出时间；期间忽略连点。 */
+    private val reloadSentAt = HashMap<String, Long>()
     private var extensionPopup: PopupWindow? = null
     /** 扩展进程被 GeckoView 禁用后的单次人工恢复提示。 */
     private var extensionProcessRecoveryDialog: AlertDialog? = null
@@ -964,6 +966,7 @@ class BrowserActivity : Activity() {
 
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
+            reloadSentAt.remove(tab.id)
             sessionOpened(tab, session)
             if (tab !== current && !holdsMedia(tab) && !tab.finishInBackground &&
                 !PictureInPictureHost.isSource(session) && !isLocalErrorPage(url)
@@ -1937,6 +1940,7 @@ class BrowserActivity : Activity() {
         pageLoadStartedAt.remove(tab.id)
         pageLoadDurations.remove(tab.id)
         refreshingTabs.remove(tab.id)
+        reloadSentAt.remove(tab.id)
         diagLoadStarted.remove(tab.id)
         diagProgressLogged.remove(tab.id)
     }
@@ -1996,6 +2000,7 @@ class BrowserActivity : Activity() {
             tab.changed = true
         }
         tab.restoringSessionState = false
+        reloadSentAt.remove(tab.id)
         PictureInPictureHost.closeForSource(session)
         prompts.releaseUploads(tab.id)
         tab.pendingUri = null
@@ -2270,6 +2275,7 @@ class BrowserActivity : Activity() {
         tab.pendingUri = null
         tab.loading = false
         tab.finishInBackground = false
+        reloadSentAt.remove(tab.id)
         syncBackgroundTaskScheduler()
         prompts.releaseUploads(tab.id)
         translationInjector.cancel(tab.id)
@@ -3257,6 +3263,11 @@ class BrowserActivity : Activity() {
                 selectTab(tab)
                 return
             }
+            val now = android.os.SystemClock.elapsedRealtime()
+            val sent = reloadSentAt[tab.id]
+            // 时间上限是兜底：刷新被离开页面确认框等拦下、没有任何回调时，按钮不会一直点不动
+            if (sent != null && now - sent < RELOAD_REPEAT_MS) return
+            reloadSentAt[tab.id] = now
             refreshingTabs.add(tab.id)
             session.reload()
             return
@@ -6108,21 +6119,29 @@ class BrowserActivity : Activity() {
                 setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 10f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                isSingleLine = true
-                minWidth = dp(16)
-                maxWidth = dp(26)
+                maxLines = 1
                 setPadding(dp(2), 0, dp(2), 0)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
             button.addView(badge, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(16), Gravity.TOP or Gravity.END
+                dp(16), dp(16), Gravity.TOP or Gravity.END
             ).apply {
                 topMargin = dp(7)
                 marginEnd = dp(2)
             })
         }
         val shownText = badgeText.take(4)
-        if (badge.text.toString() != shownText) badge.text = shownText
+        if (badge.text.toString() != shownText) {
+            badge.text = shownText
+            // 宽高固定时改文字只重画；只有需要的宽度变了才重新布局
+            val width = (kotlin.math.ceil(badge.paint.measureText(shownText)).toInt() + dp(4))
+                .coerceIn(dp(16), dp(26))
+            val params = badge.layoutParams
+            if (params.width != width) {
+                params.width = width
+                badge.layoutParams = params
+            }
+        }
         val textColor = action.badgeTextColor ?: Color.WHITE
         if (badge.currentTextColor != textColor) badge.setTextColor(textColor)
         val backgroundColor = action.badgeBackgroundColor ?: BLUE
@@ -9078,6 +9097,7 @@ class BrowserActivity : Activity() {
         private const val ICON_CACHE = 64
         /** 地址栏联想最多显示几条。 */
         private const val SUGGEST_MAX = 6
+        private const val RELOAD_REPEAT_MS = 1500L
         private const val STRIP_H = 40
         private const val TAB_W = 176
         private const val TILE_DP = 50

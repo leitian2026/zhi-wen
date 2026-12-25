@@ -276,29 +276,39 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         topExtra = 0
         bottomExtra = 0
-        val p = page ?: return
-        if (mode != OFF && canHide()) {
-            val pageIndex = indexOfChild(p)
-            for (i in 0 until childCount) {
-                val child = getChildAt(i)
-                if (i == pageIndex || child.visibility == View.GONE) continue
-                if (i > pageIndex) bottomExtra += child.measuredHeight
-                else if (mode == BOTH) topExtra += child.measuredHeight
+        val p = page
+        if (p == null || mode == OFF || !canHide()) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            if (p != null) {
+                cancelToolbarAnimation()
+                offset = 0f
             }
+            return
+        }
+        // 自己量一遍：每个子视图只量一次。先量各条栏，网页区域按“剩余高度 + 要收起的高度”直接量
+        val pageIndex = indexOfChild(p)
+        var used = paddingTop + paddingBottom
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (i == pageIndex || child.visibility == View.GONE) continue
+            measureChildWithMargins(child, widthMeasureSpec, 0, heightMeasureSpec, used)
+            used += child.measuredHeight
+            if (i > pageIndex) bottomExtra += child.measuredHeight
+            else if (mode == BOTH) topExtra += child.measuredHeight
         }
         val extra = topExtra + bottomExtra
         if (extra == 0) {
             cancelToolbarAnimation()
             offset = 0f
-            return
         }
+        val height = MeasureSpec.getSize(heightMeasureSpec)
         p.measure(
-            MeasureSpec.makeMeasureSpec(p.measuredWidth, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(p.measuredHeight + extra, MeasureSpec.EXACTLY)
+            getChildMeasureSpec(widthMeasureSpec, paddingLeft + paddingRight, p.layoutParams.width),
+            MeasureSpec.makeMeasureSpec((height - used).coerceAtLeast(0) + extra, MeasureSpec.EXACTLY)
         )
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), height)
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
