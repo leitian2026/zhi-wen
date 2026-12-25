@@ -122,6 +122,9 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         pageScrollY = y
     }
 
+    /** 当前 GeckoView 文档的滚动位置；仅诊断采样读取，不触发额外回调。 */
+    fun pageScrollPosition(): Int? = pageScrollY
+
     private var tracking = false
     private var downAt = 0L
     private var downOffset = 0f

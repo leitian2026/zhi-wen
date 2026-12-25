@@ -218,7 +218,7 @@ class SettingsActivity : Activity() {
             },
             settingRow("导入 Edge 收藏夹", "选择 HTML 文件，跳过重复网址", valueText("")) { chooseEdgeBookmarks() },
             settingRow("设为默认浏览器", "打开系统设置", valueText("")) { openDefaultAppsSettings() },
-            switchRow("诊断模式", "开启后菜单里可导出诊断日志", BrowserPrefs.diagnostics(this)) { on ->
+            switchRow("诊断模式", "开启后记录网页、视频和纵向滑动性能；可导出诊断日志", BrowserPrefs.diagnostics(this)) { on ->
                 BrowserPrefs.setDiagnostics(this, on)
             }
         ))

@@ -365,6 +365,12 @@ class BrowserActivity : Activity() {
     /** 诊断模式开着时记录的关键事件（只在主线程读写，最多 DIAG_EVENT_MAX 条，进程结束就没了）。 */
     private val diagEvents = ArrayList<String>()
     private val diagScrolls = ArrayList<String>() // 单独存放，免得挤掉关键事件
+    /** 只在诊断模式下，对用户实际纵向滑动做短时帧与滚动响应采样。 */
+    private val scrollPerfDiag = ScrollPerfDiag(
+        activity = this,
+        pageScrollPosition = { if (::browserLayout.isInitialized) browserLayout.pageScrollPosition() else null },
+        onLine = { diagScroll(it) }
+    )
     private val diagEventTime = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     /** 每次导航从用户点击开始的单调时钟基准；只在诊断模式下记录。 */
     private val diagLoadStarted = HashMap<String, Long>()
@@ -483,7 +489,10 @@ class BrowserActivity : Activity() {
     /** 仅诊断模式使用：记录网页滚动位置。 */
     private val diagScrollDelegate = object : GeckoSession.ScrollDelegate {
         override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-            if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrolled(scrollY)
+            if (::geckoView.isInitialized && geckoView.session === session) {
+                browserLayout.pageScrolled(scrollY)
+                scrollPerfDiag.onWebScrollChanged(scrollY)
+            }
         }
     }
 
@@ -1517,6 +1526,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (diagOn) scrollPerfDiag.onTouchEvent(ev)
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             lastDownX = ev.rawX
             lastDownY = ev.rawY
@@ -1547,6 +1557,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        scrollPerfDiag.release()
         PasswordVault.otherAccountActive = null
         BrowserExtensions.setProcessStateListener(null)
         extensionProcessRecoveryDialog?.dismiss()
@@ -7206,6 +7217,7 @@ class BrowserActivity : Activity() {
         sb.append("\n收进主菜单的扩展动作数：").append(extensionMenuActions.size)
         sb.append("\n扩展弹窗：").append(if (extensionPopup?.isShowing == true) "显示中" else "未显示")
         sb.append("，残留会话 ").append(if (extensionPopupSession != null) "有" else "无")
+        sb.append("\n滑动诊断说明：仅在诊断模式下采集纵向滑动；窗口帧耗时不覆盖 GeckoView 独立合成器的全部帧，触摸到下一帧及滚动位置更新延迟用于近似评估跟手响应。")
         sb.append("\n关键事件记录（最近 ").append(diagEvents.size).append(" 条，旧的在前）：")
         if (diagEvents.isEmpty()) sb.append("\n  （没有）")
         for (e in diagEvents) sb.append("\n  ").append(e)
