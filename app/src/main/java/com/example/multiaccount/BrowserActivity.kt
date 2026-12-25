@@ -618,6 +618,7 @@ class BrowserActivity : Activity() {
                 if (!uri.isNullOrBlank()) {
                     tab.url = uri
                     tab.title = "HTTPS-only 模式"
+                    tab.blockedPage = true
                     updateStripLabel(tab)
                     if (tab === current) updateLocation(tab, true)
                 }
@@ -631,6 +632,7 @@ class BrowserActivity : Activity() {
                 if (!uri.isNullOrBlank()) {
                     tab.url = uri
                     tab.title = "已拦截危险网站"
+                    tab.blockedPage = true
                     updateStripLabel(tab)
                     if (tab === current) updateLocation(tab, true)
                 }
@@ -868,6 +870,7 @@ class BrowserActivity : Activity() {
                 return
             }
             if (!isKeptUrlErrorPage(url)) tab.dohErrorPage = false
+            if (url != HTTPS_ONLY_ERROR_PAGE && url != SAFE_BROWSING_ERROR_PAGE) tab.blockedPage = false
             // 当前会话开始新的真实导航时，取消尚未完成的文件选择复制。
             prompts.cancelPendingFile(session)
             // 快照恢复触发的首次真实导航保留状态；之后的新导航清除旧快照。
@@ -933,10 +936,14 @@ class BrowserActivity : Activity() {
             }
             tab.loading = false
             tab.progress = 100
+            // 停止、失败和本地错误页不算加载成功：不显示耗时，不写历史
+            val loaded = success && !tab.dohErrorPage && !tab.blockedPage
             pageLoadStartedAt.remove(tab.id)?.let { started ->
-                pageLoadDurations[tab.id] = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+                if (loaded) {
+                    pageLoadDurations[tab.id] = (android.os.SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
+                }
             }
-            if (success && !tab.dohErrorPage) recordHistory(tab)
+            if (loaded) recordHistory(tab)
             val iconJob = iconAfterLoad.remove(tab.id)
             if (success) iconJob?.invoke()
             if (tab === current) updatePageTime(tab)
@@ -1577,6 +1584,8 @@ class BrowserActivity : Activity() {
             closeSwitcher()
             return
         }
+        // 地址栏还在编辑：返回只退出编辑，不动网页
+        if (endUrlEdit()) return
         if (findBar.visibility == View.VISIBLE) {
             closeFind()
             return
@@ -2576,6 +2585,7 @@ class BrowserActivity : Activity() {
     // ───────────────────────── 标签切换页 ─────────────────────────
 
     private fun showSwitcher() {
+        endUrlEdit()
         switcherTitle.text = "标签页 · ${tabs.size}"
         switcherList.removeAllViews()
         thumbViews.clear()
@@ -3015,6 +3025,7 @@ class BrowserActivity : Activity() {
         tab.pendingUri = null
         tab.session?.stop()
         tab.loading = false
+        pageLoadStartedAt.remove(tab.id)
         syncBackgroundTaskScheduler()
         tab.progress = 0
         if (tab === current) {
@@ -4178,6 +4189,7 @@ class BrowserActivity : Activity() {
         badge.foreground = tileRipple()
         item.setOnClickListener {
             current?.let { tab ->
+                endUrlEdit()
                 diagLoadBegin(tab, "点击起始页快捷方式", sc.url)
                 load(tab, sc.url)
                 if (sc.icon == null) {
@@ -4386,6 +4398,7 @@ class BrowserActivity : Activity() {
     private fun navForwardEnabled(tab: Tab) = tab.url != null && tab.canGoForward
 
     private fun goBack() {
+        endUrlEdit()
         val tab = current ?: return
         if (tab.atHome) {
             restoreFromHome(tab)
@@ -4399,6 +4412,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun goForward() {
+        endUrlEdit()
         val tab = current ?: return
         if (tab.url != null && tab.canGoForward) tab.session?.goForward()
     }
@@ -4443,6 +4457,7 @@ class BrowserActivity : Activity() {
     private fun load(tab: Tab, uri: String) {
         tab.autoReloaded = false
         tab.dohErrorPage = false
+        tab.blockedPage = false
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null
         tab.sessionStateJson = null
@@ -4546,8 +4561,18 @@ class BrowserActivity : Activity() {
 
     /** 收起键盘，把焦点还给网页区域（地址栏不要自己抢回焦点，否则底栏会一直藏着）。 */
     private fun releaseUrlFocus() {
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
         urlInput.clearFocus()
         if (!geckoView.requestFocus()) pageFrame.requestFocus()
+    }
+
+    /** 地址栏有焦点时退出编辑（收键盘、恢复当前网址）；返回是否做了事。 */
+    private fun endUrlEdit(): Boolean {
+        if (!::urlInput.isInitialized || !urlInput.hasFocus()) return false
+        releaseUrlFocus()
+        current?.let { updateLocation(it, false) }
+        return true
     }
 
     private fun loadFromInput() {
@@ -5865,6 +5890,7 @@ class BrowserActivity : Activity() {
      * 第一排四个常用入口；下面固定四列网格。扩展动作统一追加在内置功能之后。
      */
     private fun showBrowserMenu(anchor: View) {
+        endUrlEdit()
         collectExtensionMenuActions()
         val tab = current
         val hasPage = tab?.url != null
@@ -7776,6 +7802,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun showList(mode: Int) {
+        endUrlEdit()
         ensureSecondaryPages()
         val tab = current
         if (mode == LIST_HISTORY && tab == null) {

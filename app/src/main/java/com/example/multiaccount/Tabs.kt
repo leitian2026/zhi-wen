@@ -98,6 +98,9 @@ class Tab(val id: String, val envId: String, url: String?) {
                 changed = true
             }
         }
+    /** 当前显示的是 HTTPS-only / 危险网站拦截页：不写历史、不显示耗时。只在内存里。 */
+    var blockedPage = false
+
     /** 当前标签正在显示 DoH 失败页；独立于网页标题，随标签状态保存。 */
     var dohErrorPage: Boolean = false
         set(value) {
