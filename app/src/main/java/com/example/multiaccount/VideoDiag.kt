@@ -106,7 +106,7 @@ class VideoDiag(
                     val text = data.optString("text")
                     if (!wanted || text.isEmpty()) return
                     if (data.optString("kind") == "timing") {
-                        onLine("网页耗时 ${tabId.take(8)} ${text.take(1400)}")
+                        onLine("网页耗时 ${tabId.take(8)} ${text.take(2000)}")
                     } else {
                         onLine("视频 ${tabId.take(8)} ${text.take(300)}")
                     }

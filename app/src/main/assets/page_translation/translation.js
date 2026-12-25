@@ -9,6 +9,11 @@ export function createTranslationRuntime(port) {
   let nextRequestId = 1;
   let inFlight = null;
   let idleSent = false;
+  // 待检查的文本节点：分批处理，批与批之间让网页响应操作
+  const SCAN_SLICE = 200;
+  const scan = [];
+  let scanIndex = 0;
+  let scanHandle = 0;
 
   function splitText(value, maxLength) {
     const parts = [];
@@ -83,7 +88,35 @@ export function createTranslationRuntime(port) {
     if (root.nodeType === Node.ELEMENT_NODE && root.closest && root.closest(ignored)) return;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
-    while ((node = walker.nextNode())) addTextNode(node);
+    // 这里只收集节点（开销小）；样式和布局相关的检查放到分批处理里
+    while ((node = walker.nextNode())) scan.push(node);
+    scheduleScan();
+  }
+
+  function scheduleScan() {
+    if (!active || scanHandle || scanIndex >= scan.length) return;
+    // 一次性回调，有节点待处理时才排；timeout 保证忙碌的网页上也能继续
+    scanHandle = requestIdleCallback(scanSlice, { timeout: 200 });
+  }
+
+  function scanSlice() {
+    scanHandle = 0;
+    if (!active) return;
+    const end = Math.min(scan.length, scanIndex + SCAN_SLICE);
+    while (active && scanIndex < end) addTextNode(scan[scanIndex++]);
+    if (scanIndex < scan.length) {
+      scheduleScan();
+      return;
+    }
+    clearScan();
+    pump();
+  }
+
+  function clearScan() {
+    if (scanHandle) cancelIdleCallback(scanHandle);
+    scanHandle = 0;
+    scan.length = 0;
+    scanIndex = 0;
   }
 
   // 队列翻完了通知浏览器一次（翻译栏的按钮据此从“翻译中…”变成“显示原文”）
@@ -96,7 +129,8 @@ export function createTranslationRuntime(port) {
   function pump() {
     if (!active || inFlight) return;
     if (queue.length === 0) {
-      notifyIdle();
+      // 还有节点没扫完时不能报“完成”
+      if (scanIndex >= scan.length) notifyIdle();
       return;
     }
     idleSent = false;
@@ -125,6 +159,7 @@ export function createTranslationRuntime(port) {
     if (observer) observer.disconnect();
     observer = null;
     queue.length = 0;
+    clearScan();
     inFlight = null;
     try { port.postMessage({ type: "failed", message }); } catch (_) {}
   }
@@ -135,6 +170,7 @@ export function createTranslationRuntime(port) {
     if (observer) observer.disconnect();
     observer = null;
     queue.length = 0;
+    clearScan();
     inFlight = null;
     for (const [node, record] of records) {
       if (node.isConnected && record.translated && node.nodeValue === record.translated) {

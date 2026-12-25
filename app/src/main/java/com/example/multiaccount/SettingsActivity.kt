@@ -478,22 +478,29 @@ class SettingsActivity : Activity() {
             setTextColor(Color.rgb(45, 55, 68))
             isChecked = false
         }
+        val clearDownloads = CheckBox(this).apply {
+            text = "同时清除该账号的下载记录（文件保留）"
+            textSize = 14f
+            setTextColor(Color.rgb(45, 55, 68))
+            isChecked = false
+        }
         val options = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(context, 24), Ui.dp(context, 4), Ui.dp(context, 24), Ui.dp(context, 8))
             addView(clearHistory)
             addView(clearRecentlyClosed)
+            addView(clearDownloads)
         }
         AlertDialog.Builder(this)
             .setTitle("清除网站数据")
             .setMessage(
                 "会清除“${env.name}”里所有网站的 Cookie（登录状态）、网站存储和缓存，" +
                     "该账号需要重新登录各个网站。账号和它的标签会保留，标签会重新加载。" +
-                    "下面两项默认不勾选；不勾选时，历史记录和最近关闭记录保持不变。"
+                    "下面三项默认不勾选；不勾选时，历史记录、最近关闭记录和下载记录保持不变。"
             )
             .setView(options)
             .setPositiveButton("清除") { _, _ ->
-                store.requestWipe(env.id, clearHistory.isChecked, clearRecentlyClosed.isChecked)
+                store.requestWipe(env.id, clearHistory.isChecked, clearRecentlyClosed.isChecked, clearDownloads.isChecked)
                 Toast.makeText(this, "返回浏览器后清除", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("取消", null)
@@ -503,7 +510,7 @@ class SettingsActivity : Activity() {
     private fun confirmDelete(env: Env) {
         AlertDialog.Builder(this)
             .setTitle("删除账号")
-            .setMessage("删除“${env.name}”会关闭它的所有标签，并清除该账号里所有登录状态和网站数据，且无法恢复。")
+            .setMessage("删除“${env.name}”会关闭它的所有标签，并清除该账号里所有登录状态、网站数据和下载记录（下载的文件保留），且无法恢复。")
             .setPositiveButton("删除") { _, _ ->
                 store.remove(env.id)
                 refreshAccounts()

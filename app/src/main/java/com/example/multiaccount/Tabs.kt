@@ -42,6 +42,10 @@ class Tab(val id: String, val envId: String, url: String?) {
             return hostValue
         }
     var session: GeckoSession? = null
+    /** 页面正在播放媒体（MediaSession 的播放 / 暂停事件）。只在内存里。 */
+    var mediaPlaying = false
+    /** 上次切走 / 退后台 / 回前台时正在播放、因而保活：之后短暂暂停（换下一集）不算停。只在内存里。 */
+    var mediaHeld = false
     /** 当前页面的跟踪防护权限对象，携带账号 contextId；仅用于用户主动管理本站例外。 */
     var trackingPermission: ContentPermission? = null
     var trackingProtectionExcluded: Boolean = false

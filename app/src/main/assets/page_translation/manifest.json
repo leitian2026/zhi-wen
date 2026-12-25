@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "知文安全浏览器网页翻译",
-  "version": "1.5",
+  "version": "1.6",
   "description": "按用户请求翻译网页文本",
   "browser_specific_settings": {
     "gecko": {

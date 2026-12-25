@@ -12,11 +12,12 @@ import java.util.UUID
  */
 data class Env(val id: String, val name: String, val lastUrl: String?, val color: Int = 0)
 
-/** 待清理账号的网站数据，以及用户额外勾选的历史 / 最近关闭记录清理范围。 */
+/** 待清理账号的网站数据，以及用户额外勾选的历史 / 最近关闭 / 下载记录清理范围。 */
 data class PendingAccountWipe(
     val id: String,
     val clearHistory: Boolean,
-    val clearRecentlyClosed: Boolean
+    val clearRecentlyClosed: Boolean,
+    val clearDownloads: Boolean
 )
 
 /** 账号列表，存在 SharedPreferences 里（一个 JSON 字符串）。每次操作只在用户点击时读写一次。 */
@@ -105,17 +106,20 @@ class EnvStore(context: Context) {
      * 记下“这个账号的网站数据要清掉，但账号保留”。和 remove 一样，真正清数据由 BrowserActivity
      * 在关闭该账号所有会话之后做。
      */
-    fun requestWipe(id: String, clearHistory: Boolean = false, clearRecentlyClosed: Boolean = false) {
+    fun requestWipe(id: String, clearHistory: Boolean = false, clearRecentlyClosed: Boolean = false, clearDownloads: Boolean = false) {
         val pending = HashSet<String>(prefs.getStringSet(KEY_WIPE, null) ?: emptySet())
         val history = HashSet<String>(prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet())
         val closed = HashSet<String>(prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet())
+        val downloads = HashSet<String>(prefs.getStringSet(KEY_WIPE_DOWNLOADS, null) ?: emptySet())
         pending.add(id)
+        if (clearDownloads) downloads.add(id) else downloads.remove(id)
         if (clearHistory) history.add(id) else history.remove(id)
         if (clearRecentlyClosed) closed.add(id) else closed.remove(id)
         prefs.edit()
             .putStringSet(KEY_WIPE, pending)
             .putStringSet(KEY_WIPE_HISTORY, history)
             .putStringSet(KEY_WIPE_CLOSED, closed)
+            .putStringSet(KEY_WIPE_DOWNLOADS, downloads)
             .apply()
     }
 
@@ -124,7 +128,8 @@ class EnvStore(context: Context) {
         val ids = prefs.getStringSet(KEY_WIPE, null) ?: emptySet()
         val history = prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet()
         val closed = prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet()
-        return ids.map { PendingAccountWipe(it, it in history, it in closed) }
+        val downloads = prefs.getStringSet(KEY_WIPE_DOWNLOADS, null) ?: emptySet()
+        return ids.map { PendingAccountWipe(it, it in history, it in closed, it in downloads) }
     }
 
     /** 只确认已完成的账号清理请求，不影响其他待处理账号。 */
@@ -134,12 +139,15 @@ class EnvStore(context: Context) {
         val pending = HashSet(prefs.getStringSet(KEY_WIPE, null) ?: emptySet())
         val history = HashSet(prefs.getStringSet(KEY_WIPE_HISTORY, null) ?: emptySet())
         val closed = HashSet(prefs.getStringSet(KEY_WIPE_CLOSED, null) ?: emptySet())
-        val changed = pending.removeAll(completed) or history.removeAll(completed) or closed.removeAll(completed)
+        val downloads = HashSet(prefs.getStringSet(KEY_WIPE_DOWNLOADS, null) ?: emptySet())
+        val changed = pending.removeAll(completed) or history.removeAll(completed) or
+            closed.removeAll(completed) or downloads.removeAll(completed)
         if (!changed) return
         prefs.edit().apply {
             if (pending.isEmpty()) remove(KEY_WIPE) else putStringSet(KEY_WIPE, pending)
             if (history.isEmpty()) remove(KEY_WIPE_HISTORY) else putStringSet(KEY_WIPE_HISTORY, history)
             if (closed.isEmpty()) remove(KEY_WIPE_CLOSED) else putStringSet(KEY_WIPE_CLOSED, closed)
+            if (downloads.isEmpty()) remove(KEY_WIPE_DOWNLOADS) else putStringSet(KEY_WIPE_DOWNLOADS, downloads)
         }.apply()
     }
 
@@ -165,6 +173,7 @@ class EnvStore(context: Context) {
         const val KEY_WIPE = "pending_wipe"
         const val KEY_WIPE_HISTORY = "pending_wipe_history"
         const val KEY_WIPE_CLOSED = "pending_wipe_closed"
+        const val KEY_WIPE_DOWNLOADS = "pending_wipe_downloads"
 
         val PALETTE = listOf(
             Color.rgb(35, 105, 190),

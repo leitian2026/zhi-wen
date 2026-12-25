@@ -19,7 +19,7 @@
 
 - `BrowserActivity.kt`：唯一的主界面，也是启动入口（没有“环境首页”了）。**手机布局**：顶部是当前标签的「账号名（带账号颜色）+ 地址栏」，底部是「菜单 刷新 后退 前进 新建标签 标签数」（菜单里有“起始页”，没有刷新）；点标签数进入全屏的**标签切换页**（卡片列表，每张卡片带账号颜色，可关闭 / 新建）。新建标签先选账号（也可以当场新建账号）。
   - 多标签：一个标签 = 一个 `Tab`（见 `Tabs.kt`）。只有当前标签的 `GeckoSession` 挂在唯一的 `GeckoView` 上并 `setActive(true)`，其他标签 `setActive(false)`。
-  - 非当前标签调用 `setActive(false)` 后，`GeckoSessionSettings.suspendMediaWhenInactive(true)` 会暂停其媒体播放；GeckoView 同时降低非活跃会话的内存占用并冻结页面脚本活动。设置“后台标签继续播放媒体”时，现有逻辑保持后台会话 active，因此仍可继续播放。
+  - 非当前标签调用 `setActive(false)` 后，`GeckoSessionSettings.suspendMediaWhenInactive(true)` 会暂停其媒体播放；GeckoView 同时降低非活跃会话的内存占用并冻结页面脚本活动。设置“后台标签继续播放媒体”时，只有正在播放媒体的标签保持 active（0.22.24：按 MediaSession 的播放 / 暂停事件记 `Tab.mediaPlaying`，切标签 / 退后台 / 回前台时定下 `mediaHeld`；保活标签不回收、不占后台名额，其余照常暂停和回收；不上报媒体事件的网页会被暂停）。
   - 应用界面整个不可见时（`onTrimMemory` 的 `UI_HIDDEN` / `BACKGROUND`，打开应用内的设置等页面不算）只留 `MAX_BACKGROUND_HIDDEN`（2）个后台会话。当前标签的会话设 `setPriorityHint(PRIORITY_HIGH)`（`attach` 里设，换下时降回默认）。
   - 后台最多保留 `MAX_BACKGROUND`（4）个还活着的会话（不含当前标签），超过的按 `lastUsed` 最久没用的 `close()`；标签和网址保留，并保存 GeckoView `SessionState`，再次选择时优先恢复后退历史、滚动位置、缩放和表单数据；没有有效快照时才按网址重新加载，登录状态在存储里，不受影响。
   - 还没打开过网页的新标签不创建会话（显示起始页）。会话的 `contextId` = 账号 id，这是存储隔离的唯一依据，同账号的多个标签共享登录。
@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 0.22.24：下载结束核对 content-length（压缩传输不核对），不足记失败；文件名过滤控制 / 方向字符并限长；删账号、清网站数据（可选）时清该账号下载记录，文件保留；网页翻译的节点检查用 `requestIdleCallback` 分批；改内置扩展脚本要同时升 manifest 版本。
 - 顶栏覆盖试验（0.22.20）：`AutoHideLayout` 不再移动网页视图，顶栏用 `translationZ` 盖在网页上；动态工具栏高度与裁剪只算底栏。已知缺陷：顶栏展开时挡住网页顶部。本文旧的“网页跟着顶栏下移”描述以此为准。
 - 用户同意的白底三处（0.22.19）：`selectTab` 新建会话、`sessionOpened` 用 `coverUntilFirstPaint(白)`；`onFullScreen` 只用 `setClearColor(白)`，不能用盖层（无新首帧会一直盖住视频）。`coverUntilFirstPaint(TRANSPARENT)` 会被记住并成为下一会话底色（显黑）。
 - 手势触发收起 / 展开（0.22.17）：垂直手势越过 24dp 阈值后启动独立的 Choreographer 平滑动画；使用真实帧时间和 cubic ease-out，反向手势从当前进度反向，不跟随手指或网页惯性滚动。动画完成或取消后移除帧回调；`ScrollDelegate` 不驱动工具栏。0.22.18：同方向的手势不重启正在进行的动画；重启时第一帧就前进；系统关闭动画时直接到位。

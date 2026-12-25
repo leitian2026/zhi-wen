@@ -51,7 +51,7 @@ object Downloads {
         if (name.isNullOrBlank()) {
             name = try { Uri.parse(response.uri).lastPathSegment } catch (e: Exception) { null }
         }
-        var safe = (name ?: "").replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "download" }
+        var safe = sanitize(name ?: "").ifBlank { "download" }
         if (!safe.contains('.')) {
             val ext = mimeOf(response)?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             if (ext != null) safe = "$safe.$ext"
@@ -94,9 +94,41 @@ object Downloads {
         return done
     }
 
-    /** 文件名里不能出现的字符换成 _，去掉首尾空白；空了就用 fallback。 */
-    fun cleanName(raw: String, fallback: String): String =
-        raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { fallback }
+    /** 清理过的文件名；清完什么都不剩就用 fallback。 */
+    fun cleanName(raw: String, fallback: String): String = sanitize(raw).ifBlank { fallback }
+
+    /**
+     * 路径和保留字符换成 _；去掉控制字符和改变文字方向的字符（能让扩展名看起来是假的）；
+     * "." / ".." 不能当文件名；UTF-8 超过 MAX_NAME_BYTES 字节时截短主名、保留扩展名。
+     */
+    private fun sanitize(raw: String): String {
+        val name = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .filterNot { Character.isISOControl(it) || isDirectionControl(it) }
+            .toString()
+            .trim()
+        if (name == "." || name == "..") return ""
+        if (name.toByteArray(Charsets.UTF_8).size <= MAX_NAME_BYTES) return name
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0 && name.length - dot <= MAX_EXT_CHARS) name.substring(dot) else ""
+        val budget = MAX_NAME_BYTES - ext.toByteArray(Charsets.UTF_8).size
+        val base = name.substring(0, name.length - ext.length)
+        var end = 0
+        var bytes = 0
+        while (end < base.length) {
+            val next = end + Character.charCount(base.codePointAt(end))
+            bytes += base.substring(end, next).toByteArray(Charsets.UTF_8).size
+            if (bytes > budget) break
+            end = next
+        }
+        return base.substring(0, end).trim() + ext
+    }
+
+    private fun isDirectionControl(c: Char): Boolean =
+        c == '\u061C' || c == '\u200E' || c == '\u200F' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
+
+    /** 文件系统上限 255 字节，留出系统追加“ (1)”和扩展名的余量。 */
+    private const val MAX_NAME_BYTES = 200
+    private const val MAX_EXT_CHARS = 20
 
     /** “下载”文件夹里是不是已经有这个名字的文件（Android 10+ 只能查到本应用保存的）。在主线程调用一次查询，只在弹窗 / 重命名时用。 */
     fun exists(app: Context, name: String): Boolean = try {
@@ -151,6 +183,13 @@ object Downloads {
         val body = response.body ?: return null
         val total = totalOf(response)
         val mime = mimeFor(response, name)
+        // 压缩传输时内核解压后的字节数和 content-length 对不上，这种响应不核对
+        val encoding = header(response, "content-encoding")?.trim()?.lowercase()
+        val expected = if (encoding.isNullOrEmpty() || encoding == "identity") total else -1L
+        fun complete(bytes: Long): Long {
+            if (expected > 0 && bytes < expected) throw IOException("incomplete")
+            return bytes
+        }
         return try {
             body.use { input ->
                 if (Build.VERSION.SDK_INT >= 29) {
@@ -165,7 +204,7 @@ object Downloads {
                         ?: throw IOException("insert failed")
                     try {
                         val out = resolver.openOutputStream(uri) ?: throw IOException("no stream")
-                        val bytes = out.use { copy(input, it, total, cancel, awaitResume, onProgress) }
+                        val bytes = complete(out.use { copy(input, it, total, cancel, awaitResume, onProgress) })
                         values.clear()
                         values.put(MediaStore.Downloads.IS_PENDING, 0)
                         resolver.update(uri, values, null, null)
@@ -187,7 +226,7 @@ object Downloads {
                         n++
                     }
                     try {
-                        val bytes = f.outputStream().use { copy(input, it, total, cancel, awaitResume, onProgress) }
+                        val bytes = complete(f.outputStream().use { copy(input, it, total, cancel, awaitResume, onProgress) })
                         Saved(null, bytes)
                     } catch (e: Exception) {
                         f.delete()
@@ -206,9 +245,9 @@ class DownloadItem(
     val id: Long,
     var name: String,
     val mime: String,
-    /** 下载来源账号；旧记录没有该字段时保持 null，不猜测归属。 */
-    val envId: String? = null,
-    val envName: String? = null
+    /** 下载来源账号；旧记录没有该字段时保持 null，不猜测归属。账号数据被清掉时置空。 */
+    var envId: String? = null,
+    var envName: String? = null
 ) {
     var state = RUNNING
     /** 已下载字节。 */
@@ -421,6 +460,23 @@ object DownloadCenter {
         item.name = newName
         persist(app)
         listener?.onItemChanged(item)
+    }
+
+    /**
+     * 主线程。删账号 / 清网站数据时：删掉这个账号已结束的记录（文件保留）；
+     * 还在下载的不打断，只去掉账号归属。
+     */
+    fun removeEnv(app: Context, envId: String) {
+        ensureLoaded(app)
+        if (items.none { it.envId == envId }) return
+        items.removeAll { it.envId == envId && it.state != DownloadItem.RUNNING }
+        for (item in items) {
+            if (item.envId != envId) continue
+            item.envId = null
+            item.envName = null
+        }
+        persist(app)
+        listener?.onListChanged()
     }
 
     /** 清掉所有已结束的记录（文件保留）。 */

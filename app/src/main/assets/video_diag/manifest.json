@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "知文安全浏览器网页诊断",
-  "version": "1.1",
+  "version": "1.2",
   "description": "仅诊断模式启用：记录网页加载分段耗时和 YouTube 视频时间点",
   "browser_specific_settings": { "gecko": { "id": "video-diag@multiaccount.local" } },
   "permissions": ["nativeMessaging", "nativeMessagingFromContent", "geckoViewAddons"],

@@ -445,7 +445,7 @@ class BrowserActivity : Activity() {
                 switcher.visibility = View.GONE
                 selectTab(tab)
             } else {
-                session.setActive(BrowserPrefs.keepBackgroundMedia(this@BrowserActivity) && isStarted)
+                session.setActive(holdsMedia(tab) && isStarted)
                 updateTabCount()
             }
             return GeckoResult.fromValue(session)
@@ -545,6 +545,23 @@ class BrowserActivity : Activity() {
                 } else {
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
+        }
+
+        // 只记状态：是否保活在切标签 / 退后台 / 回前台时决定，播放列表换集的短暂暂停不会被立刻停掉
+        override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+            if (tab.session === session) tab.mediaPlaying = true
+        }
+
+        override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+            if (tab.session === session) tab.mediaPlaying = false
+        }
+
+        override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+            if (tab.session === session) tab.mediaPlaying = false
+        }
+
+        override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+            if (tab.session === session) tab.mediaPlaying = false
         }
     }
 
@@ -783,7 +800,7 @@ class BrowserActivity : Activity() {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this@BrowserActivity) &&
+            if (tab !== current && !holdsMedia(tab) &&
                 !PictureInPictureHost.isSource(session)
             ) {
                 // 后台标签发生了新导航，旧页面快照不再对应当前网址。
@@ -1351,10 +1368,10 @@ class BrowserActivity : Activity() {
         }
         if (level < TRIM_MEMORY_RUNNING_LOW) return
         for (tab in tabs) releaseTabThumb(tab)
-        if (!BrowserPrefs.keepBackgroundMedia(this)) {
-            for (tab in tabs) {
-                if (tab !== current && tab.session != null && !PictureInPictureHost.isSource(tab.session!!)) discardSession(tab)
-            }
+        for (tab in tabs) {
+            if (tab !== current && tab.session != null && !holdsMedia(tab) &&
+                !PictureInPictureHost.isSource(tab.session!!)
+            ) discardSession(tab)
         }
         // 系统确实报告内存压力时，先把最近的会话快照落盘，避免进程随后被杀而丢失恢复点。
         tabStore.save(tabs, current)
@@ -1581,7 +1598,8 @@ class BrowserActivity : Activity() {
             if (webFullScreen && fullScreenSession === prev.session) exitWebFullScreen()
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
             val prevIsPipSource = prev.session?.let { PictureInPictureHost.isSource(it) } == true
-            if (!keepBg && !prevIsPipSource && prev.url != null && (prev.loading || prev.pendingUri != null)) {
+            prev.mediaHeld = keepBg && prev.mediaPlaying
+            if (!prev.mediaHeld && !prevIsPipSource && prev.url != null && (prev.loading || prev.pendingUri != null)) {
                 // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
                 // 旧快照可能仍指向上一次完成的页面，不能在切回时优先恢复它。
                 prev.sessionState = null
@@ -1597,7 +1615,7 @@ class BrowserActivity : Activity() {
             }
             // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
             // 画中画来源始终保持活跃，否则小窗里的视频会跟着暂停
-            val prevActive = prevIsPipSource || (keepBg && isStarted)
+            val prevActive = prevIsPipSource || (prev.mediaHeld && isStarted)
             prev.session?.let { holdActive(it, prevActive) }
             prev.session?.setActive(prevActive)
             prev.session?.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
@@ -1803,6 +1821,8 @@ class BrowserActivity : Activity() {
             // 标签切到后台并 setActive(false) 后，暂停该页媒体；后台媒体播放开关通过保持 session active 来保留播放。
             .suspendMediaWhenInactive(true)
             .build()
+        tab.mediaPlaying = false
+        tab.mediaHeld = false
         val s = GeckoSession(settings)
         if (tab.noJs) s.settings.setAllowJavascript(false)
         s.setNavigationDelegate(NavDelegate(tab))
@@ -2034,6 +2054,8 @@ class BrowserActivity : Activity() {
         if (fullScreenSession === s) setWebFullScreen(s, false)
         extensionSessionActions.remove(s)
         tab.session = null
+        tab.mediaPlaying = false
+        tab.mediaHeld = false
         tab.awaitingOpen = false
         tab.canGoBack = false
         tab.canGoForward = false
@@ -2045,18 +2067,24 @@ class BrowserActivity : Activity() {
         s.close()
     }
 
-    /** 同步会话活跃状态；后台媒体开关开启时，前台期间所有已保留标签都保持 active。 */
     private fun syncBackgroundTaskScheduler() {
         backgroundTaskScheduler.setForegroundLoading(externalChoicePending || tabs.any { it.loading })
     }
 
+    /** 后台媒体开关开着、且这个标签正在播放（或已因播放被保活）。先看内存标记，多数标签不用读偏好。 */
+    private fun holdsMedia(tab: Tab): Boolean =
+        (tab.mediaPlaying || tab.mediaHeld) && BrowserPrefs.keepBackgroundMedia(this)
+
+    /** 同步会话活跃状态；后台媒体开关开启时，只有正在播放媒体的标签在后台保持 active。 */
     private fun syncSessionActivity() {
         val keepBackground = BrowserPrefs.keepBackgroundMedia(this)
         for (tab in tabs) {
             val session = tab.session ?: continue
             val pipActive = PictureInPictureHost.isSource(session)
-            if (tab !== current) holdActive(session, keepBackground || pipActive)
-            session.setActive((isStarted && tab === current) || keepBackground || pipActive)
+            val keep = keepBackground && tab.mediaPlaying
+            tab.mediaHeld = keep
+            if (tab !== current) holdActive(session, keep || pipActive)
+            session.setActive((isStarted && tab === current) || keep || pipActive)
         }
     }
 
@@ -2091,7 +2119,7 @@ class BrowserActivity : Activity() {
         override fun onPipClosed(source: GeckoSession) {
             clearHold(source)
             val tab = tabs.firstOrNull { it.session === source } ?: return
-            source.setActive((isStarted && tab === current) || BrowserPrefs.keepBackgroundMedia(this@BrowserActivity))
+            source.setActive((isStarted && tab === current) || holdsMedia(tab))
         }
     }
 
@@ -2230,16 +2258,17 @@ class BrowserActivity : Activity() {
             clone?.let { runCatching { it.close() } }
             PictureInPictureHost.cancelPrepare(session)
             session.sessionPictureInPicture.setKeepActive(false)
-            session.setActive((isStarted && tab === current) || BrowserPrefs.keepBackgroundMedia(this))
+            session.setActive((isStarted && tab === current) || holdsMedia(tab))
             Toast.makeText(this, "无法开启画中画：${error.message ?: "启动失败"}", Toast.LENGTH_SHORT).show()
         }
     }
 
-    /** 默认后台最多保留 limit 个会话；开启后台媒体播放时不回收标签会话。 */
+    /** 后台最多保留 limit 个会话；因播放媒体而保活的标签不回收，也不占名额。 */
     private fun trimBackground(limit: Int = MAX_BACKGROUND) {
-        if (BrowserPrefs.keepBackgroundMedia(this)) return
         while (true) {
-            val live = tabs.filter { it.session != null && it !== current && !PictureInPictureHost.isSource(it.session!!) }
+            val live = tabs.filter {
+                it.session != null && it !== current && !holdsMedia(it) && !PictureInPictureHost.isSource(it.session!!)
+            }
             if (live.size <= limit) return
             val victim = live.minByOrNull { it.lastUsed } ?: return
             discardSession(victim)
@@ -2333,6 +2362,7 @@ class BrowserActivity : Activity() {
                     PasswordVault.removeAccount(this, id)
                     history.removeEnvs(listOf(id))
                     closedTabStore.removeEnvs(listOf(id))
+                    DownloadCenter.removeEnv(applicationContext, id)
                     completed.add(id)
                 } catch (_: Exception) {
                     // 保留失败账号的请求，下次启动继续清理；不影响其他账号。
@@ -2381,6 +2411,7 @@ class BrowserActivity : Activity() {
                 SiteMediaPermissionStore.removeAccount(this, id)
                 if (request.clearHistory) history.removeEnvs(listOf(id))
                 if (request.clearRecentlyClosed) closedTabStore.removeEnvs(listOf(id))
+                if (request.clearDownloads) DownloadCenter.removeEnv(applicationContext, id)
                 completed.add(id)
             } catch (_: Exception) {
                 // 失败账号保留请求；其他账号仍可独立完成。
@@ -4434,7 +4465,7 @@ class BrowserActivity : Activity() {
             syncBackgroundTaskScheduler()
             return // 期间又发起了新的加载，只认最后一次
         }
-        if (tab !== current && !BrowserPrefs.keepBackgroundMedia(this) &&
+        if (tab !== current && !holdsMedia(tab) &&
             tab.session?.let { PictureInPictureHost.isSource(it) } != true
         ) {
             tab.pendingUri = null
