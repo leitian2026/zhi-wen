@@ -13,8 +13,9 @@ import kotlin.math.roundToInt
 /**
  * 主界面的竖向容器，支持“滑动时收起工具栏”。
  *
- * 开启且正在显示网页时，网页区域延伸到要收起的栏后面，收起 / 展开只移动视图、不重新排版；
- * 用 GeckoView 的动态工具栏接口告诉内核栏有多高、当前遮住多少。
+ * 开启且正在显示网页时，网页区域按“栏收起后”的高度排版，收起 / 展开只移动视图、不重新排版：
+ * 网页跟着顶栏上下移动，底栏盖在网页上面；
+ * 用 GeckoView 的动态工具栏接口告诉内核两条栏一共多高、当前收起多少，网页的底部固定栏停在底栏上方。
  * 关闭时（默认）和普通 LinearLayout 一样。垂直手势越过阈值后，工具栏按方向平滑动画收起 / 展开。
  * 动画只在触发后逐帧运行，完成或中断后立即停止帧回调。
  */
@@ -169,11 +170,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         )
     }
 
-    /** 网页区域里贴顶的细控件（进度条），要跟着顶栏下沿走。 */
-    private var underTopBar: View? = null
-
-    fun bind(page: View, web: GeckoView, underTopBar: View, canHide: () -> Boolean) {
-        this.underTopBar = underTopBar
+    fun bind(page: View, web: GeckoView, canHide: () -> Boolean) {
         this.page = page
         this.web = web
         this.canHide = canHide
@@ -210,9 +207,9 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
         p.getLocationOnScreen(at)
-        // 网页视图不移动：上边被顶栏盖住，下边伸到底栏后面
-        val visibleTop = at[1] + topExtra * (1f - fraction())
-        val visibleBottom = at[1] + p.height - bottomExtra * (1f - fraction())
+        // at[1] 已含网页视图的下移量：上边紧贴顶栏，下边有一截在底栏后面和屏幕外
+        val visibleTop = at[1].toFloat()
+        val visibleBottom = at[1] + p.height - (topExtra + bottomExtra) * (1f - fraction())
         if (x < at[0] || x > at[0] + p.width || y < visibleTop || y > visibleBottom) return
         startX = x
         startY = y
@@ -346,11 +343,10 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 只移动视图；传给内核的值没变就不调用。 */
     private fun apply() {
         val p = page ?: return
-        // 网页视图固定不动，顶栏盖在上面收起（避免网页固定底栏跳动）。
+        // 网页视图跟着顶栏走；底栏盖在网页上面。
         offset = offset.coerceIn(0f, scrollRange())
         val f = fraction()
-        p.translationY = 0f
-        underTopBar?.translationY = topExtra * (1f - f)
+        p.translationY = topExtra * (1f - f)
         val pageIndex = indexOfChild(p)
         for (i in 0 until childCount) {
             if (i == pageIndex) continue
@@ -360,13 +356,14 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
             bar.translationZ = if (i < pageIndex && topExtra > 0) 1f else 0f
         }
         val view = web ?: return
-        if (appliedMax != bottomExtra) {
-            appliedMax = bottomExtra
-            view.setDynamicToolbarMaxHeight(bottomExtra)
+        val extra = topExtra + bottomExtra
+        if (appliedMax != extra) {
+            appliedMax = extra
+            view.setDynamicToolbarMaxHeight(extra)
             // GeckoView 重设最大高度会把内部 clipping 清零，本地缓存必须同步失效。
             appliedClip = UNKNOWN
         }
-        val clip = -(bottomExtra * f).roundToInt()
+        val clip = -(extra * f).roundToInt()
         if (appliedClip != clip) {
             appliedClip = clip
             view.setVerticalClipping(clip)

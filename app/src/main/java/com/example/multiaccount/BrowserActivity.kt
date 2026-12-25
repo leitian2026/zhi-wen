@@ -3396,7 +3396,7 @@ class BrowserActivity : Activity() {
         }
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
-        browser.bind(pageFrame, geckoView, progressBar) { canAutoHideBars() }
+        browser.bind(pageFrame, geckoView) { canAutoHideBars() }
 
         // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
         selectionBar = SelectionBar(
