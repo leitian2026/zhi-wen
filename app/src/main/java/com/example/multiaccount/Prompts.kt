@@ -54,7 +54,9 @@ class Prompts(private val activity: Activity) {
     private class PendingFile(
         val session: GeckoSession,
         val prompt: GeckoSession.PromptDelegate.FilePrompt,
-        val reply: Reply
+        val reply: Reply,
+        /** 发起上传的标签自己的缓存目录。 */
+        val dir: File
     ) {
         val cancelled = AtomicBoolean(false)
         @Volatile var outputFiles: List<File> = emptyList()
@@ -63,6 +65,8 @@ class Prompts(private val activity: Activity) {
     private class Leaf(val choice: GeckoSession.PromptDelegate.ChoicePrompt.Choice, val label: String)
 
     private var pendingFile: PendingFile? = null
+    /** 上个进程遗留的上传缓存在第一次选文件时清一次，启动时不做。 */
+    private var leftoversCleared = false
     /** 同一时间只显示一个弹窗放行确认框，防止网页连续弹。 */
     private var popupAsking = false
 
@@ -74,9 +78,18 @@ class Prompts(private val activity: Activity) {
         pending.outputFiles.forEach { file ->
             try { file.delete() } catch (_: Exception) { }
         }
-        File(activity.cacheDir, UPLOAD_DIR).deleteRecursively()
+        pending.dir.deleteRecursively()
         pendingFile = null
         pending.reply.send { pending.prompt.dismiss() }
+    }
+
+    /** 每个标签一个上传缓存目录：一个标签选文件不会删掉或覆盖别的标签（别的账号）已选的文件。 */
+    private fun uploadDir(key: String) = File(File(activity.cacheDir, UPLOAD_DIR), key)
+
+    /** 标签的会话关闭时调用：停掉它还没完成的复制，删掉它的缓存文件。 */
+    fun releaseUploads(key: String) {
+        if (pendingFile?.dir?.name == key) cancelPendingFile()
+        uploadDir(key).deleteRecursively()
     }
 
     private fun usable() = !activity.isFinishing && !activity.isDestroyed
@@ -90,7 +103,8 @@ class Prompts(private val activity: Activity) {
     fun delegate(
         fallbackTitle: () -> String,
         isCurrent: (GeckoSession) -> Boolean,
-        accountId: () -> String
+        accountId: () -> String,
+        uploadKey: String
     ): GeckoSession.PromptDelegate =
         object : GeckoSession.PromptDelegate {
 
@@ -532,8 +546,13 @@ class Prompts(private val activity: Activity) {
                 prompt: GeckoSession.PromptDelegate.FilePrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse>? {
                 if (!usable() || pendingFile != null) return null
-                // 上一次选的文件拷贝在缓存里，网页早已读完，这里清掉
-                File(activity.cacheDir, UPLOAD_DIR).deleteRecursively()
+                if (!leftoversCleared) {
+                    leftoversCleared = true
+                    File(activity.cacheDir, UPLOAD_DIR).deleteRecursively()
+                }
+                // 只清本标签上一次选的文件
+                val dir = uploadDir(uploadKey)
+                dir.deleteRecursively()
 
                 val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
                 val types = prompt.mimeTypes?.filter { it.contains('/') } ?: emptyList()
@@ -554,7 +573,7 @@ class Prompts(private val activity: Activity) {
                 } catch (e: Exception) {
                     return null
                 }
-                pendingFile = PendingFile(session, prompt, Reply(result))
+                pendingFile = PendingFile(session, prompt, Reply(result), dir)
                 return result
             }
         }
@@ -738,7 +757,7 @@ class Prompts(private val activity: Activity) {
                     .replace(Regex("[\\\\/:*?\"<>|]"), "_")
                     .ifBlank { "file" }
                 // 每个文件放在自己的子目录里，保证网页看到的文件名就是原名
-                val dir = File(File(app.cacheDir, UPLOAD_DIR), i.toString())
+                val dir = File(pending.dir, i.toString())
                 dir.mkdirs()
                 val out = File(dir, safe)
                 partial = out

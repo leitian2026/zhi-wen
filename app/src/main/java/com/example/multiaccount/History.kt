@@ -164,6 +164,8 @@ class History(context: Context) {
         synchronized(this) {
             if (list.remove(entry)) forget(entry)
         }
+        // 删除是用户主动操作：立即写盘，不能等退到后台（进程先被杀的话删掉的记录会回来）
+        saveIfDirty()
     }
 
     private fun markChanged(entry: Entry) {
@@ -191,6 +193,8 @@ class History(context: Context) {
                 }
             }
         }
+        // 清空历史 / 删除账号：立即写盘
+        saveIfDirty()
     }
 
     /** 清空一个账号的历史。 */

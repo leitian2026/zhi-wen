@@ -1832,8 +1832,10 @@ class BrowserActivity : Activity() {
         })
         s.setPromptDelegate(prompts.delegate(
             { tab.url?.let { hostOf(it) } ?: "网页提示" },
-            { tab === current && tab.session === it }
-        ) { tab.envId })
+            { tab === current && tab.session === it },
+            { tab.envId },
+            tab.id
+        ))
         videoDiag.bind(tab.id, s)
         return s
     }
@@ -2007,6 +2009,7 @@ class BrowserActivity : Activity() {
         tab.pendingUri = null
         tab.loading = false
         syncBackgroundTaskScheduler()
+        prompts.releaseUploads(tab.id)
         translationInjector.cancel(tab.id)
         youtubeChatInjector.cancel(tab.id)
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
