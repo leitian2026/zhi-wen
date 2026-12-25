@@ -8,7 +8,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 
 /**
- * 视频诊断扩展（assets/video_diag）的开关和消息接收：只在诊断模式开着时启用，关掉后停用。
+ * 网页诊断扩展（assets/video_diag：YouTube 视频事件 + 普通网页加载分段耗时）的开关和消息接收：只在诊断模式开着时启用，关掉后停用。
  * 全部在主线程，只由启动、从设置页返回和 GeckoView 回调驱动。诊断模式从没开过时什么都不做。
  */
 class VideoDiag(
@@ -102,8 +102,14 @@ class VideoDiag(
             if (port.sender.session !== session) return
             port.setDelegate(object : WebExtension.PortDelegate {
                 override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                    val text = (message as? JSONObject)?.optString("text").orEmpty()
-                    if (wanted && text.isNotEmpty()) onLine("视频 ${tabId.take(8)} ${text.take(300)}")
+                    val data = message as? JSONObject ?: return
+                    val text = data.optString("text")
+                    if (!wanted || text.isEmpty()) return
+                    if (data.optString("kind") == "timing") {
+                        onLine("网页耗时 ${tabId.take(8)} ${text.take(1400)}")
+                    } else {
+                        onLine("视频 ${tabId.take(8)} ${text.take(300)}")
+                    }
                 }
             })
         }

@@ -186,11 +186,19 @@ class TabStore(context: Context) {
     /** Gecko SessionState 是不可变快照；JSON 转换放到低优先级线程，旧版本结果会被丢弃。 */
     fun serializeSessionStateAsync(tab: Tab, done: () -> Unit) {
         val snapshot = synchronized(tab) {
-            val state = tab.sessionState ?: return
-            if (!tab.sessionStateDirty) return
-            val version = tab.sessionStateVersion
-            pendingStateVersions[tab.id] = version
-            state to version
+            val state = tab.sessionState
+            if (state == null || !tab.sessionStateDirty) {
+                null
+            } else {
+                val version = tab.sessionStateVersion
+                pendingStateVersions[tab.id] = version
+                state to version
+            }
+        }
+        // 排队期间快照可能已被清掉或保存过：也要回调，否则调度器一直占着运行槽
+        if (snapshot == null) {
+            done()
+            return
         }
         stateIo.execute {
             try {

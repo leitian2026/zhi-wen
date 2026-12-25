@@ -1339,6 +1339,7 @@ class BrowserActivity : Activity() {
      */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (diagOn) diagEvent("内存回调 onTrimMemory level=$level，存活会话 ${tabs.count { it.session != null }}/标签 ${tabs.size}")
         // 进入后台即可释放纯显示用途的缩略图；保留会话与快照，避免回来重建当前网页。
         if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) {
             for (tab in tabs) releaseTabThumb(tab)
@@ -1356,6 +1357,11 @@ class BrowserActivity : Activity() {
         }
         // 系统确实报告内存压力时，先把最近的会话快照落盘，避免进程随后被杀而丢失恢复点。
         tabStore.save(tabs, current)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (diagOn) diagEvent("内存回调 onLowMemory，存活会话 ${tabs.count { it.session != null }}/标签 ${tabs.size}")
     }
 
     private fun releaseTabThumb(tab: Tab) {
@@ -1539,7 +1545,13 @@ class BrowserActivity : Activity() {
 
     /** 读出上次保存的标签，返回应该显示的那一个。第一次升级时，用旧版每个账号最后访问的网址生成标签。 */
     private fun restoreTabs(): Tab? {
+        val readFrom = android.os.SystemClock.elapsedRealtime()
         val saved = tabStore.load()
+        if (diagOn) {
+            val chars = saved?.tabs?.sumOf { it.sessionStateJson?.length ?: 0 } ?: 0
+            diagEvent("标签读取解析 ${android.os.SystemClock.elapsedRealtime() - readFrom}ms，" +
+                "共 ${saved?.tabs?.size ?: 0} 个，会话快照合计 $chars 字符")
+        }
         var wantedId: String? = null
         if (saved != null) {
             for (t in saved.tabs) if (envs.containsKey(t.envId)) tabs.add(t)
@@ -4390,9 +4402,13 @@ class BrowserActivity : Activity() {
         tab.pendingUri = uri
         diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
         val choreographer = Choreographer.getInstance()
+        // 帧回调在当帧绘制之前执行：第一次回调后这一帧才画，第二次回调时界面反馈已经提交
         choreographer.postFrameCallback {
-            diagLoadEvent(tab, "首帧回调执行，准备 startLoad")
-            startLoad(tab, uri)
+            diagLoadEvent(tab, "第一帧回调执行")
+            choreographer.postFrameCallback {
+                diagLoadEvent(tab, "第二帧回调执行，准备 startLoad")
+                startLoad(tab, uri)
+            }
         }
     }
 
@@ -5311,7 +5327,10 @@ class BrowserActivity : Activity() {
 
     private fun requestSessionStateSerialization() {
         if (sessionStateSerializationQueued || isDestroyed) return
-        val tab = tabs.firstOrNull { it.sessionStateDirty && it.sessionState != null } ?: return
+        // 已经序列化过的（sessionStateJson 非空）跳过；dirty 要等落盘后才清
+        val tab = tabs.firstOrNull {
+            it.sessionStateDirty && it.sessionState != null && it.sessionStateJson == null
+        } ?: return
         sessionStateSerializationQueued = true
         backgroundTaskScheduler.enqueue(
             "session-state-serialize:" + tab.id,
@@ -6864,7 +6883,7 @@ class BrowserActivity : Activity() {
             }
             var body = lines.joinToString("\n")
             if (body.length > DIAG_MAX_CHARS) body = body.takeLast(DIAG_MAX_CHARS)
-            val text = header + "\n\n" + (failure?.let { "读取系统日志失败：$it" }
+            val text = header + "\n\n" + memoryReport() + "\n\n" + (failure?.let { "读取系统日志失败：$it" }
                 ?: "系统日志（本次启动以来，筛选后共 ${lines.size} 行）：\n$body")
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -6904,6 +6923,23 @@ class BrowserActivity : Activity() {
                 Toast.makeText(app, if (ok) "诊断日志已导出" else "导出失败：无法写入所选位置", Toast.LENGTH_SHORT).show()
             }
         }.start()
+    }
+
+    /** 导出诊断日志时读一次本应用各进程的内存（PSS）。在导出线程里调用。 */
+    private fun memoryReport(): String = try {
+        val manager = applicationContext.getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        val processes = manager.runningAppProcesses.orEmpty()
+        val infos = manager.getProcessMemoryInfo(IntArray(processes.size) { processes[it].pid })
+        var total = 0
+        val sb = StringBuilder("进程内存 PSS（系统限频，可能是几分钟前的值；部分内核子进程可能列不出）：")
+        for (i in processes.indices) {
+            val pss = infos.getOrNull(i)?.totalPss ?: continue
+            total += pss
+            sb.append("\n  ").append(processes[i].processName).append(' ').append(pss / 1024).append("MB")
+        }
+        sb.append("\n  合计 ").append(total / 1024).append("MB").toString()
+    } catch (e: Exception) {
+        "进程内存读取失败：${e.javaClass.simpleName}"
     }
 
     /** 当前状态摘要：版本、设备、所有标签、扩展状态、弹窗状态和关键事件记录（网址只写域名）。 */
