@@ -158,6 +158,9 @@ class BrowserActivity : Activity() {
     /** 诊断模式开启时常驻显示在地址栏工具栏，手机和平板都可见。 */
     private lateinit var diagnosticStatus: FrameLayout
     private var starState = -1
+    /** 盾牌当前画的颜色和说明；没变就不重画。 */
+    private var shieldColor: Int? = null
+    private var shieldDescription: String? = null
     private lateinit var chip: TextView
     private lateinit var backButton: ImageView
     private lateinit var forwardButton: ImageView
@@ -179,6 +182,7 @@ class BrowserActivity : Activity() {
     private lateinit var bottomBar: LinearLayout
     private val tabCountTexts = ArrayList<TextView>()
     private lateinit var switcher: View
+    private lateinit var downloadBarView: View
     private lateinit var switcherTitle: TextView
     private lateinit var switcherList: LinearLayout
     private lateinit var switcherAddTabButton: View
@@ -451,7 +455,7 @@ class BrowserActivity : Activity() {
             tabs.add(tab)
             if (stripBuilt) addStripTab(tab)
             if (createDetails.active == true || current == null) {
-                switcher.visibility = View.GONE
+                hideSwitcher()
                 selectTab(tab)
             } else {
                 session.setActive(holdsMedia(tab) && isStarted)
@@ -997,6 +1001,8 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val startupFrom = android.os.SystemClock.elapsedRealtime()
+        // 标签偏好文件由系统在后台线程读入：最先发起，和内核启动重叠
+        tabStore = TabStore(this)
         // 先启动 Gecko 内核：它的启动在自己的线程里进行，下面读存储、搭界面的时间正好和它重叠
         Gecko.runtime(this)
         // 后台播放 / 画中画会让别的账号保持活跃，这时不自动填充密码
@@ -1014,7 +1020,6 @@ class BrowserActivity : Activity() {
         startupTimed = true
         diagStartup("内核启动调用返回", startupFrom)
         envStore = EnvStore(this)
-        tabStore = TabStore(this)
         closedTabStore = ClosedTabStore(this)
         prompts = Prompts(this)
         shortcutStore = ShortcutStore(this)
@@ -1306,7 +1311,7 @@ class BrowserActivity : Activity() {
         val url = pendingExternalUrl ?: return
         pendingExternalUrl = null
         // 盖在网页上的面板先收起来，免得新标签被挡住
-        if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+        hideSwitcher()
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
         hideDownloadsPage()
         hideSuggestions()
@@ -1625,13 +1630,13 @@ class BrowserActivity : Activity() {
             listBackAction()
             return
         }
-        if (switcher.visibility == View.VISIBLE) {
+        if (switcherShowing()) {
             closeSwitcher()
             return
         }
         // 地址栏还在编辑：返回只退出编辑，不动网页
         if (endUrlEdit()) return
-        if (findBar.visibility == View.VISIBLE) {
+        if (findBarShowing()) {
             closeFind()
             return
         }
@@ -1776,7 +1781,7 @@ class BrowserActivity : Activity() {
         val tab = Tab(TabStore.newId(), envId, url)
         tabs.add(tab)
         if (stripBuilt) addStripTab(tab)
-        switcher.visibility = View.GONE
+        hideSwitcher()
         selectTab(tab)
     }
 
@@ -1817,7 +1822,7 @@ class BrowserActivity : Activity() {
         tab.noJs = item.noJs
         tabs.add(tab)
         if (stripBuilt) addStripTab(tab)
-        switcher.visibility = View.GONE
+        hideSwitcher()
         selectTab(tab)
     }
 
@@ -1993,7 +1998,7 @@ class BrowserActivity : Activity() {
         tab.session = s
         tabs.add(tab)
         if (stripBuilt) addStripTab(tab)
-        switcher.visibility = View.GONE
+        hideSwitcher()
         selectTab(tab)
         return s
     }
@@ -2205,7 +2210,7 @@ class BrowserActivity : Activity() {
     private val pipListener = object : PictureInPictureHost.Listener {
         override fun onPipExpand(source: GeckoSession) {
             val tab = tabs.firstOrNull { it.session === source } ?: return
-            if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+            hideSwitcher()
             if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
             hideDownloadsPage()
             hideSuggestions()
@@ -2378,7 +2383,7 @@ class BrowserActivity : Activity() {
         // 书签 / 历史被备份整份换掉了，“上次同步时的样子”作废：不清的话，备份里没有的条目会被当成用户删除而同步出去
         ListSync.State(this).clearMeta()
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) closeList()
-        if (switcher.visibility == View.VISIBLE) switcher.visibility = View.GONE
+        hideSwitcher()
         hideDownloadsPage()
         hideSuggestions()
         for (tab in tabs.toList()) {
@@ -2397,7 +2402,7 @@ class BrowserActivity : Activity() {
         shortcutsLoaded = true
         if (::shortcutGrid.isInitialized) {
             shortcutGrid.removeAllViews()
-            if (startPage.visibility == View.VISIBLE) ensureStartPageContent()
+            if (startPageShowing()) ensureStartPageContent()
         }
 
         bookmarks.clear()
@@ -2631,6 +2636,7 @@ class BrowserActivity : Activity() {
 
     private fun showSwitcher() {
         endUrlEdit()
+        ensureSwitcher()
         switcherTitle.text = "标签页 · ${tabs.size}"
         switcherList.removeAllViews()
         thumbViews.clear()
@@ -2648,7 +2654,7 @@ class BrowserActivity : Activity() {
     private fun captureThumb(tab: Tab?) {
         if (tab == null || tab !== current || tab.url == null || !tab.painted) return
         val s = tab.session ?: return
-        if (geckoView.session !== s || startPage.visibility == View.VISIBLE) return
+        if (geckoView.session !== s || startPageShowing()) return
         try {
             geckoView.capturePixels().accept(
                 GeckoResult.Consumer<Bitmap> { bmp ->
@@ -2671,7 +2677,7 @@ class BrowserActivity : Activity() {
 
     /** 不选标签直接离开切换页。如果当前标签在里面被关掉了，显示最近用过的那个。 */
     private fun closeSwitcher() {
-        switcher.visibility = View.GONE
+        hideSwitcher()
         if (current == null) {
             val next = tabs.maxByOrNull { it.lastUsed }
             if (next != null) selectTab(next) else updateChrome()
@@ -2693,7 +2699,7 @@ class BrowserActivity : Activity() {
             }
             setOnClickListener {
                 selectTab(tab)
-                switcher.visibility = View.GONE
+                hideSwitcher()
             }
             setOnLongClickListener {
                 tab.pinned = !tab.pinned
@@ -2874,7 +2880,7 @@ class BrowserActivity : Activity() {
             updateUrlPadding(false)
             updateStar()
             updateTrackingShield()
-            startPage.visibility = View.GONE
+            if (::startPage.isInitialized) startPage.visibility = View.GONE
             emptyPage.visibility = View.VISIBLE
             setBackEnabled(false)
             setForwardEnabled(false)
@@ -3022,10 +3028,12 @@ class BrowserActivity : Activity() {
     /** 网址变化：起始页 / 网页切换，地址栏文字。输入中不动地址栏。 */
     private fun updateLocation(tab: Tab, urlChanged: Boolean = true) {
         val blank = tab.url == null
-        startPage.animate().cancel()
-        startPage.alpha = 1f
         if (blank) ensureStartPageContent()
-        startPage.visibility = if (blank) View.VISIBLE else View.GONE
+        if (::startPage.isInitialized) {
+            startPage.animate().cancel()
+            startPage.alpha = 1f
+            startPage.visibility = if (blank) View.VISIBLE else View.GONE
+        }
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             // 地址栏展示时隐藏 HTTP(S) 协议头，给网址和右侧页面耗时留出空间；Tab.url 始终保留完整地址。
@@ -3158,8 +3166,10 @@ class BrowserActivity : Activity() {
         val key = env.name + "\u0000" + env.color
         if (key == shownChipKey) return
         shownChipKey = key
-        startTitle.text = env.name
-        startTitle.setTextColor(env.color)
+        if (::startTitle.isInitialized) {
+            startTitle.text = env.name
+            startTitle.setTextColor(env.color)
+        }
         chip.text = chipName(env.name)
         chip.contentDescription = "${env.name}，新建标签"
         chip.setTextColor(env.color)
@@ -3223,43 +3233,76 @@ class BrowserActivity : Activity() {
         buildUrlActionsBar()
         browser.addView(buildTranslateBar(), 2, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        startPage = buildStartPage()
-        pageFrame.addView(startPage, FrameLayout.LayoutParams(MATCH, MATCH))
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
         pageFrame.addView(progressBar, FrameLayout.LayoutParams(MATCH, dp(1), Gravity.TOP))
-        pageFrame.addView(
-            buildFindBar(),
-            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
-        )
         browser.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(browser, FrameLayout.LayoutParams(MATCH, MATCH))
+        downloadBarView = buildDownloadBar()
         root.addView(
-            buildDownloadBar(),
+            downloadBarView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             ).apply { setMargins(dp(12), 0, dp(12), dp(DOWNLOAD_BAR_BOTTOM_DP)) }
         )
 
-        switcher = buildSwitcher()
-        root.addView(switcher, FrameLayout.LayoutParams(MATCH, MATCH))
-        // 联想框、书签/历史面板和下载页不在这里创建：见 requestDeferredUi。
+        // 联想框不在这里创建（见 requestDeferredUi）；起始页、切换页、查找栏、书签/历史面板和下载页第一次用到时才创建。
         return root
     }
+
+    /** 起始页第一次要显示时才创建；插在空白页下面，层级和启动时就创建一样。 */
+    private fun ensureStartPage() {
+        if (::startPage.isInitialized) return
+        startPage = buildStartPage()
+        pageFrame.addView(startPage, pageFrame.indexOfChild(emptyPage), FrameLayout.LayoutParams(MATCH, MATCH))
+        setViewWidth(startSearch, if (tablet) dp(520) else MATCH)
+        // 账号名可能早就绑定过了（bindChip 不会重跑），这里补上大标题
+        current?.let { envs[it.envId] }?.let {
+            startTitle.text = it.name
+            startTitle.setTextColor(it.color)
+        }
+    }
+
+    private fun startPageShowing(): Boolean = ::startPage.isInitialized && startPage.visibility == View.VISIBLE
+
+    /** 切换页第一次打开时才创建；紧跟在下载提示条上面、书签 / 下载页下面。 */
+    private fun ensureSwitcher() {
+        if (::switcher.isInitialized) return
+        switcher = buildSwitcher()
+        rootFrame.addView(switcher, rootFrame.indexOfChild(downloadBarView) + 1, FrameLayout.LayoutParams(MATCH, MATCH))
+    }
+
+    private fun switcherShowing(): Boolean = ::switcher.isInitialized && switcher.visibility == View.VISIBLE
+
+    private fun hideSwitcher() {
+        if (::switcher.isInitialized) switcher.visibility = View.GONE
+    }
+
+    /** 页内查找栏第一次使用时才创建；盖在进度线上面、联想框下面。 */
+    private fun ensureFindBar() {
+        if (::findBar.isInitialized) return
+        val bar = buildFindBar()
+        pageFrame.addView(
+            bar, pageFrame.indexOfChild(progressBar) + 1,
+            FrameLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+        )
+    }
+
+    private fun findBarShowing(): Boolean = ::findBar.isInitialized && findBar.visibility == View.VISIBLE
 
     /** 只有正在看网页时才允许收起工具栏。 */
     private fun canAutoHideBars(): Boolean =
         !webFullScreen && geckoView.session != null &&
-            ::startPage.isInitialized && startPage.visibility != View.VISIBLE &&
+            !startPageShowing() &&
             ::emptyPage.isInitialized && emptyPage.visibility != View.VISIBLE &&
-            ::findBar.isInitialized && findBar.visibility != View.VISIBLE &&
+            !findBarShowing() &&
             ::translateBar.isInitialized && translateBar.visibility != View.VISIBLE &&
             ::urlInput.isInitialized && !urlInput.hasFocus()
 
     /** 切换页、书签 / 历史、下载页盖在网页上时，里面的滑动不算。 */
     private fun overlayOpen(): Boolean =
-        (::switcher.isInitialized && switcher.visibility == View.VISIBLE) ||
+        switcherShowing() ||
             (::listPage.isInitialized && listPage.visibility == View.VISIBLE) ||
             (::downloadsPage.isInitialized && downloadsPage.view.visibility == View.VISIBLE)
 
@@ -3281,7 +3324,6 @@ class BrowserActivity : Activity() {
                     requestDeferredUi()
                 } else {
                     ensureDeferredChrome()
-                    ensureSecondaryPages()
                 }
             }
         }
@@ -3947,7 +3989,7 @@ class BrowserActivity : Activity() {
         window.navigationBarColor = edge
         topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
         bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
-        setViewWidth(startSearch, if (wide) dp(520) else MATCH)
+        if (::startSearch.isInitialized) setViewWidth(startSearch, if (wide) dp(520) else MATCH)
         if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
         if (wide) ensureStrip()
         if (webFullScreen) {
@@ -4207,6 +4249,7 @@ class BrowserActivity : Activity() {
     private fun ensureStartPageContent() {
         // 起始页可能一直停留而没有网页首绘；显示起始页本身也应触发书签预加载。
         requestBookmarkPreloadAfterFirstPaint()
+        ensureStartPage()
         if (!shortcutsLoaded) {
             shortcuts.clear()
             shortcuts.addAll(shortcutStore.load())
@@ -4297,7 +4340,7 @@ class BrowserActivity : Activity() {
     /** 点击快捷方式打开的网页加载成功后，如果还没有图标就在后台线程拉一次；成功后只刷新这一格。失败不记录、不重试，下次点击再试。 */
     /** 起始页显示出来时，拉之前记下的图标；网页加载期间保留队列，不发起额外网络请求。 */
     private fun fetchWantedIcons() {
-        if (current?.loading == true || iconFetchInFlight || startPage.visibility != View.VISIBLE || iconsWanted.isEmpty()) return
+        if (current?.loading == true || iconFetchInFlight || !startPageShowing() || iconsWanted.isEmpty()) return
         backgroundTaskScheduler.enqueue(
             "shortcut-icon",
             BackgroundTaskScheduler.Priority.VISIBLE_PAGE_ICON
@@ -4560,7 +4603,7 @@ class BrowserActivity : Activity() {
         if (tab === current) updateLocation(tab)
         // 从起始页打开：网页区域还留着上一个网页的画面，盖白色；内核画出新页面时自动撤掉
         if (old == null && tab === current) geckoView.coverUntilFirstPaint(Color.WHITE)
-        // 再做重活（创建会话、第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
+        // 需要新建会话时（第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
         // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
         tab.loading = true
         // load() 已经提交导航意图；不要等 Gecko onPageStart 才暂停后台任务。
@@ -4575,6 +4618,11 @@ class BrowserActivity : Activity() {
             showConnectingProgress()
         }
         tab.pendingUri = uri
+        // 会话已经在（且已打开）：没有重活要让路，直接加载，不再白等两帧
+        if (tab.session != null && !tab.awaitingOpen) {
+            startLoad(tab, uri)
+            return
+        }
         diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
         val choreographer = Choreographer.getInstance()
         // 帧回调在当帧绘制之前执行：第一次回调后这一帧才画，第二次回调时界面反馈已经提交
@@ -5513,8 +5561,9 @@ class BrowserActivity : Activity() {
     private fun requestSessionStateSerialization() {
         if (sessionStateSerializationQueued || isDestroyed) return
         // 已经序列化过的（sessionStateJson 非空）跳过；dirty 要等落盘后才清
+        // 当前标签不提前序列化：一滚动快照就过期；退后台时 saveAsync 会在后台线程处理它
         val tab = tabs.firstOrNull {
-            it.sessionStateDirty && it.sessionState != null && it.sessionStateJson == null
+            it !== current && it.sessionStateDirty && it.sessionState != null && it.sessionStateJson == null
         } ?: return
         sessionStateSerializationQueued = true
         backgroundTaskScheduler.enqueue(
@@ -5536,7 +5585,7 @@ class BrowserActivity : Activity() {
         if (loading) return
         requestSessionStateSerialization()
         if (extensionsLoadPending) requestInstalledExtensionsLoad()
-        if (startPage.visibility == View.VISIBLE && iconsWanted.isNotEmpty()) fetchWantedIcons()
+        if (startPageShowing() && iconsWanted.isNotEmpty()) fetchWantedIcons()
         if (listMode != LIST_NONE && iconQueue.isNotEmpty()) pumpIcons()
     }
 
@@ -6078,12 +6127,19 @@ class BrowserActivity : Activity() {
             tab?.trackingProtectionExcluded == true -> Color.rgb(210, 125, 35)
             else -> Color.rgb(35, 145, 92)
         }
-        trackingShieldButton.setImageDrawable(Icon(Icon.Kind.SHIELD, color, dp(22)))
-        trackingShieldButton.contentDescription = when {
+        if (color != shieldColor) {
+            shieldColor = color
+            trackingShieldButton.setImageDrawable(Icon(Icon.Kind.SHIELD, color, dp(22)))
+        }
+        val description = when {
             !hasSite -> "网站防护与权限"
             !enabled -> "跟踪防护已关闭"
             tab?.trackingProtectionExcluded == true -> "此网站已暂停跟踪防护"
             else -> "网站防护与权限"
+        }
+        if (description != shieldDescription) {
+            shieldDescription = description
+            trackingShieldButton.contentDescription = description
         }
     }
 
@@ -7326,6 +7382,7 @@ class BrowserActivity : Activity() {
 
     private fun openFind() {
         val s = current?.session ?: return
+        ensureFindBar()
         findBar.visibility = View.VISIBLE
         findCount.text = ""
         try {

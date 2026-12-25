@@ -155,7 +155,11 @@ class Tab(val id: String, val envId: String, url: String?) {
     val atHome: Boolean get() = url == null && homeFrom != null
 }
 
-/** 标签列表，存在 SharedPreferences 里（一个 JSON 字符串）。只在 Activity 退到后台时写一次。 */
+/**
+ * 标签列表，存在 SharedPreferences 里：`state` 是只含轻量字段的 JSON，每个标签的会话快照单独存一个键
+ * （`session_<标签 id>`），冷启动不用把所有快照当 JSON 解析一遍。旧版写在 JSON 里的快照照常能读。
+ * 正常只在 Activity 退到后台时写一次。
+ */
 class TabStore(context: Context) {
 
     class Saved(val tabs: List<Tab>, val currentId: String?)
@@ -171,6 +175,8 @@ class TabStore(context: Context) {
         Thread(runnable, "tab-state-io").apply { priority = Thread.MIN_PRIORITY }
     }
     private val pendingStateVersions = ConcurrentHashMap<String, Long>()
+    /** 读到的是旧格式（快照在 JSON 里）：下次保存时即使没有变化也改写一次。 */
+    private var legacyFormat = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private data class SaveSnapshot(
@@ -262,6 +268,7 @@ class TabStore(context: Context) {
             val arr = root.getJSONArray("tabs")
             val list = ArrayList<Tab>()
             val loadedSessionStates = HashMap<String, String>()
+            var legacy = false
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val url = o.optString("url", "")
@@ -271,7 +278,12 @@ class TabStore(context: Context) {
                 tab.noJs = o.optBoolean("noJs", false)
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
-                tab.sessionStateJson = o.optString("sessionState", "").takeIf { it.isNotEmpty() }
+                if (o.has("sessionState")) legacy = true
+                tab.sessionStateJson = if (o.has("sessionState")) {
+                    o.optString("sessionState", "").takeIf { it.isNotEmpty() }
+                } else {
+                    prefs.getString(SESSION_PREFIX + tab.id, null)
+                }
                 tab.sessionStateJson?.let { loadedSessionStates[tab.id] = it }
                 tab.sessionStateDirty = false
                 tab.changed = false
@@ -282,6 +294,7 @@ class TabStore(context: Context) {
             savedCurrent = currentId
             savedSessionStates.clear()
             savedSessionStates.putAll(loadedSessionStates)
+            legacyFormat = legacy
             Saved(list, currentId.ifEmpty { null })
         } catch (e: Exception) {
             null
@@ -296,7 +309,7 @@ class TabStore(context: Context) {
     fun saveAsync(tabs: List<Tab>, current: Tab?, done: () -> Unit = {}) {
         val currentId = current?.id ?: ""
         val ids = savedIds
-        if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
+        if (!legacyFormat && ids != null && currentId == savedCurrent && ids.size == tabs.size &&
             tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
         ) {
             done()
@@ -347,22 +360,20 @@ class TabStore(context: Context) {
                             ?: previousSessionStates[snapshot.id]?.takeUnless { snapshot.stateDirty }
                             ?: snapshot.state?.let { runCatching { it.toString() }.getOrNull() }
                             ?: ""
-                        o.put("sessionState", stateJson)
                         if (stateJson.isNotEmpty()) nextSessionStates[snapshot.id] = stateJson
                         arr.put(o)
                     }
                     val root = JSONObject()
                     root.put("tabs", arr)
                     root.put("current", currentId)
-                    val json = root.toString()
-                    committed = if (prefs.getString(KEY, null) == json) true
-                        else prefs.edit().putString(KEY, json).commit()
+                    committed = write(root.toString(), nextSessionStates)
                 } catch (_: Exception) {
                     committed = false
                 }
 
                 mainHandler.post {
                     if (committed) {
+                        legacyFormat = false
                         savedIds = snapshots.map { it.id }
                         savedCurrent = currentId
                         savedSessionStates.clear()
@@ -408,7 +419,7 @@ class TabStore(context: Context) {
     fun save(tabs: List<Tab>, current: Tab?) {
         val currentId = current?.id ?: ""
         val ids = savedIds
-        if (ids != null && currentId == savedCurrent && ids.size == tabs.size &&
+        if (!legacyFormat && ids != null && currentId == savedCurrent && ids.size == tabs.size &&
             tabs.indices.all { !tabs[it].changed && !tabs[it].sessionStateDirty && tabs[it].id == ids[it] }
         ) return
 
@@ -464,17 +475,14 @@ class TabStore(context: Context) {
                 item.put("noJs", snapshot.noJs)
                 item.put("pinned", snapshot.pinned)
                 item.put("dohErrorPage", snapshot.dohErrorPage)
-                item.put("sessionState", stateJson)
                 if (stateJson.isNotEmpty()) nextStates[snapshot.id] = stateJson
                 arr.put(item)
             }
             val root = JSONObject()
             root.put("tabs", arr)
             root.put("current", currentId)
-            val json = root.toString()
-            val committed = prefs.getString(KEY, null) == json ||
-                prefs.edit().putString(KEY, json).commit()
-            if (!committed) return
+            if (!write(root.toString(), nextStates)) return
+            legacyFormat = false
 
             savedIds = snapshots.map { it.id }
             savedCurrent = currentId
@@ -499,8 +507,34 @@ class TabStore(context: Context) {
         }
     }
 
+    /** 列表和快照在同一次 commit 里写入；只写有变化的键，删掉已不存在标签的快照。 */
+    @Synchronized
+    private fun write(json: String, states: Map<String, String>): Boolean {
+        val editor = prefs.edit()
+        var dirty = false
+        if (prefs.getString(KEY, null) != json) {
+            editor.putString(KEY, json)
+            dirty = true
+        }
+        for ((id, state) in states) {
+            val key = SESSION_PREFIX + id
+            if (prefs.getString(key, null) != state) {
+                editor.putString(key, state)
+                dirty = true
+            }
+        }
+        for (key in prefs.all.keys) {
+            if (key.startsWith(SESSION_PREFIX) && key.removePrefix(SESSION_PREFIX) !in states) {
+                editor.remove(key)
+                dirty = true
+            }
+        }
+        return !dirty || editor.commit()
+    }
+
     companion object {
         private const val KEY = "state"
+        private const val SESSION_PREFIX = "session_"
 
         fun newId(): String = UUID.randomUUID().toString().replace("-", "")
     }
