@@ -47,7 +47,7 @@ object ListSync {
     private const val PLAIN_LIMIT = 32 * 1024 * 1024
 
     /**
-     * key：书签 "b:" + 网址；文件夹 "f:" + 名称；历史 "h:" + 账号名称 + "\n" + 网址。
+     * key：书签 "b:" + 网址；文件夹 "f:" + 名称；历史 "h:" + 账号同步标识（Env.syncKey）+ "\n" + 网址。
      * owner：书签所在文件夹的名称（最外层为 null）。title：书签 / 历史的标题，文件夹的名称。
      * mt：修改时间；历史的 mt 就是最近一次访问时间。added / ot：书签和文件夹的添加时间、手动顺序时间。
      */
@@ -112,7 +112,7 @@ object ListSync {
 
         /** 从备份恢复后调用：本机数据被整份换掉，之前记的同步状态作废。 */
         fun clearMeta() {
-            prefs.edit().remove("bm_meta").remove("hist_meta").remove("bm_up").remove("hist_up").apply()
+            prefs.edit().remove("bm_meta").remove("hist_meta").remove("bm_up").remove("hist_up").commit()
         }
 
         fun lastUpload(history: Boolean): String =
@@ -252,7 +252,7 @@ object ListSync {
     }
 
     /**
-     * envName：账号 id → 账号名称。历史靠账号名称对应（各设备的账号 id 是随机的）。
+     * envName：账号 id → 账号同步标识。历史靠这个标识对应（各设备的账号 id 是随机的）。
      * 因为总数超过 max 条时最旧的会被挤掉，这些“挤掉”的不能当成用户删除：比本机现有最旧一条还旧的，不记删除。
      */
     fun historyRecords(entries: List<History.Entry>, envName: Map<String, String>, meta: Map<String, Meta>, now: Long, max: Int): List<Rec> {
@@ -267,7 +267,10 @@ object ListSync {
             out.add(Rec(key, K_HIST, maxOf(e.time, 1L), false, e.title))
         }
         val full = entries.size >= max
-        addDeleted(out, seen, meta, now) { m -> full && m.mt <= oldest }
+        // 本机已经没有的账号（删掉了）：它的记录不当成用户删除，免得连带删掉别的设备上的历史
+        val localKeys = envName.values.toHashSet()
+        val own = meta.filter { (k, m) -> m.dead || (k.indexOf('\n') > 2 && envOf(k) in localKeys) }
+        addDeleted(out, seen, own, now) { m -> full && m.mt <= oldest }
         return out
     }
 

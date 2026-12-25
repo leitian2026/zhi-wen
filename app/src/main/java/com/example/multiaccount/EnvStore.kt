@@ -10,7 +10,14 @@ import java.util.UUID
  * 一个独立的登录账号（内部仍叫 Env）。id 同时用作 GeckoView 的存储隔离 ID（contextId），创建后不可改。
  * color 是账号颜色，0 表示还没分配（读取时会自动补上并保存一次）。
  */
-data class Env(val id: String, val name: String, val lastUrl: String?, val color: Int = 0)
+data class Env(
+    val id: String,
+    val name: String,
+    val lastUrl: String?,
+    val color: Int = 0,
+    /** 历史同步用的固定标识：第一次同步时定下（一般等于当时的名称），之后改名不变；null = 还没定。 */
+    val syncKey: String? = null
+)
 
 /** 待清理账号的网站数据，以及用户额外勾选的历史 / 最近关闭 / 下载记录清理范围。 */
 data class PendingAccountWipe(
@@ -23,8 +30,8 @@ data class PendingAccountWipe(
 /** 账号列表，存在 SharedPreferences 里（一个 JSON 字符串）。每次操作只在用户点击时读写一次。 */
 class EnvStore(context: Context) {
 
-    private val prefs =
-        context.applicationContext.getSharedPreferences("envs", Context.MODE_PRIVATE)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("envs", Context.MODE_PRIVATE)
 
     fun load(): List<Env> {
         val text = prefs.getString(KEY, null) ?: return emptyList()
@@ -37,7 +44,8 @@ class EnvStore(context: Context) {
                 val url = o.optString("url", "")
                 val color = o.optInt("color", 0)
                 if (color == 0) missingColor = true
-                result.add(Env(o.getString("id"), o.getString("name"), url.ifEmpty { null }, color))
+                val syncKey = o.optString("sync", "").ifEmpty { null }
+                result.add(Env(o.getString("id"), o.getString("name"), url.ifEmpty { null }, color, syncKey))
             }
         } catch (e: Exception) {
             return emptyList()
@@ -70,7 +78,31 @@ class EnvStore(context: Context) {
     }
 
     fun rename(id: String, name: String) {
-        save(load().map { if (it.id == id) it.copy(name = name) else it })
+        var list = load()
+        // 同步过历史、但这个账号还没定标识（旧版本同步的）：改名前先按旧名称定下来
+        if (ListSync.State(app).meta(true).isNotEmpty() && list.any { it.id == id && it.syncKey == null }) {
+            list = assignSyncKeys()
+        }
+        save(list.map { if (it.id == id) it.copy(name = name) else it })
+    }
+
+    /**
+     * 给还没有同步标识的账号定下标识并保存。标识一般就是当时的名称（和旧版云端文件兼容）；
+     * 名称已被别的账号占用时加上本机账号 id，宁可不和别的设备对应，也不把两个账号的历史混在一起。
+     */
+    fun assignSyncKeys(): List<Env> {
+        val list = load()
+        if (list.all { it.syncKey != null }) return list
+        val used = list.mapNotNullTo(HashSet()) { it.syncKey }
+        val result = list.map { env ->
+            if (env.syncKey != null) env else {
+                val key = if (env.name in used) env.name + "\u0002" + env.id else env.name
+                used.add(key)
+                env.copy(syncKey = key)
+            }
+        }
+        save(result)
+        return result
     }
 
     fun updateUrl(id: String, url: String?) {
@@ -162,6 +194,7 @@ class EnvStore(context: Context) {
             o.put("name", e.name)
             o.put("url", e.lastUrl ?: "")
             o.put("color", e.color)
+            if (e.syncKey != null) o.put("sync", e.syncKey)
             arr.put(o)
         }
         prefs.edit().putString(KEY, arr.toString()).apply()

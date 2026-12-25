@@ -8450,9 +8450,12 @@ class BrowserActivity : Activity() {
         val state = ListSync.State(this)
         val envNameById = HashMap<String, String>()
         val envIdByName = HashMap<String, String>()
+        // 历史按固定的同步标识对应账号（不是当前名称）：改名、重名都不会串账号
+        if (!isBookmarks) envs = envStore.assignSyncKeys().associateBy { it.id }
         for (e in envs.values) {
-            envNameById[e.id] = e.name
-            envIdByName.putIfAbsent(e.name, e.id)
+            val key = e.syncKey ?: e.name
+            envNameById[e.id] = key
+            envIdByName.putIfAbsent(key, e.id)
         }
         if (isBookmarks) saveBookmarks() // 顺便让每条书签的 ot 和列表顺序对齐，下面按它算本机记录
         val local = if (isBookmarks) {

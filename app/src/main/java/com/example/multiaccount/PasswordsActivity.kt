@@ -409,6 +409,14 @@ class PasswordsActivity : Activity() {
             .setView(box)
             .setPositiveButton("保存") { _, _ ->
                 try {
+                    val newSite = site.text.toString().trim()
+                    val newUser = user.text.toString()
+                    // 只改密码时不查：以前已经存重的记录仍然可以改
+                    val renamed = item == null || newSite != item.origin || newUser != item.username
+                    if (renamed && PasswordVault.hasSameLogin(this, accountId, newSite, newUser, item?.id)) {
+                        Toast.makeText(this, "这个网站已有同名用户，请编辑原来那一条", Toast.LENGTH_LONG).show()
+                        return@setPositiveButton
+                    }
                     PasswordVault.save(
                         this,
                         accountId,

@@ -261,6 +261,9 @@ object LocalBackup {
         }
         val oldLogins = PasswordVault.listAll(context)
 
+        // 覆盖数据之前就作废同步状态（中途进程被杀也不会把缺少的条目当成删除同步出去）
+        ListSync.State(context).clearMeta()
+
         var step = "写入设置"
         try {
             for ((name, values) in replacements) {
@@ -629,49 +632,77 @@ class BackupActivity : Activity() {
             when (requestCode) {
                 REQUEST_SAVE_KEY -> {
                     val key = pendingRecoveryKey ?: error("恢复密钥不存在")
-                    contentResolver.openOutputStream(uri, "w")!!.use { it.write(key) }
-                    pendingRecoveryKey = null
-                    if (cloudUpload) uploadToCloud()
-                    else openCreatePicker(REQUEST_SAVE_BACKUP, "zhi-wen-backup-" +
-                        java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwbackup")
+                    fileIo("正在保存恢复密钥…", { contentResolver.openOutputStream(uri, "w")!!.use { it.write(key) } }) {
+                        pendingRecoveryKey = null
+                        if (cloudUpload) uploadToCloud()
+                        else openCreatePicker(REQUEST_SAVE_BACKUP, "zhi-wen-backup-" +
+                            java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".zwbackup")
+                    }
                 }
                 REQUEST_SAVE_BACKUP -> {
                     val bytes = pendingBackup ?: error("备份数据不存在")
-                    contentResolver.openOutputStream(uri, "w")!!.use { it.write(bytes) }
-                    clearPending()
-                    Toast.makeText(this, "加密备份和恢复密钥已分别保存", Toast.LENGTH_LONG).show()
-                    if (restoreAfterSafetyBackup) {
-                        restoreAfterSafetyBackup = false
-                        val restoreBytes = pendingRestoreBackup
-                        val restorePassword = pendingRestorePassword
-                        pendingRestoreBackup = null
-                        pendingRestorePassword = null
-                        if (restoreBytes != null && restorePassword != null) confirmRestore(restoreBytes, restorePassword)
-                        else clearRestorePending()
+                    fileIo("正在保存备份文件…", { contentResolver.openOutputStream(uri, "w")!!.use { it.write(bytes) } }) {
+                        clearPending()
+                        Toast.makeText(this, "加密备份和恢复密钥已分别保存", Toast.LENGTH_LONG).show()
+                        if (restoreAfterSafetyBackup) {
+                            restoreAfterSafetyBackup = false
+                            val restoreBytes = pendingRestoreBackup
+                            val restorePassword = pendingRestorePassword
+                            pendingRestoreBackup = null
+                            pendingRestorePassword = null
+                            if (restoreBytes != null && restorePassword != null) confirmRestore(restoreBytes, restorePassword)
+                            else clearRestorePending()
+                        }
                     }
                 }
                 REQUEST_OPEN_BACKUP -> {
-                    val bytes = readLimited(uri, LocalBackup.MAX_BACKUP_BYTES)
-                    if (legacyRestore) {
-                        val password = pendingPassword ?: error("未提供旧版备份密码")
-                        confirmRestore(bytes, password)
-                    } else {
-                        pendingBackup = bytes
-                        openDocumentPicker(REQUEST_OPEN_KEY)
+                    fileIo("正在读取备份文件…", { readLimited(uri, LocalBackup.MAX_BACKUP_BYTES) }) { bytes ->
+                        if (legacyRestore) {
+                            val password = pendingPassword ?: error("未提供旧版备份密码")
+                            confirmRestore(bytes, password)
+                        } else {
+                            pendingBackup = bytes
+                            openDocumentPicker(REQUEST_OPEN_KEY)
+                        }
                     }
                 }
                 REQUEST_OPEN_KEY -> {
                     val backup = pendingBackup ?: error("备份文件不存在")
-                    val password = LocalBackup.readRecoveryKey(
-                        readLimited(uri, LocalBackup.MAX_RECOVERY_KEY_BYTES)
-                    )
-                    confirmRestore(backup, password)
+                    fileIo("正在读取恢复密钥…", { readLimited(uri, LocalBackup.MAX_RECOVERY_KEY_BYTES) }) { data ->
+                        confirmRestore(backup, LocalBackup.readRecoveryKey(data))
+                    }
                 }
             }
         } catch (e: Exception) {
-            clearPending()
-            Toast.makeText(this, "操作失败：" + (e.message ?: "请检查文件"), Toast.LENGTH_LONG).show()
+            fileFailed(e)
         }
+    }
+
+    private fun fileFailed(e: Throwable) {
+        clearPending()
+        if (restoreAfterSafetyBackup) {
+            restoreAfterSafetyBackup = false
+            clearRestorePending()
+        }
+        Toast.makeText(this, "操作失败：" + (e.message ?: "请检查文件"), Toast.LENGTH_LONG).show()
+    }
+
+    /** 读写用户选的文件放到一次性后台线程（文件可能很大，或在网盘目录里）；完成后回主线程继续。 */
+    private fun <T> fileIo(message: String, work: () -> T, done: (T) -> Unit) {
+        showProcessing(message)
+        Thread {
+            val result = runCatching(work)
+            runOnUiThread {
+                dismissProcessing()
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.mapCatching(done).onFailure { fileFailed(it) }
+            }
+        }.start()
+    }
+
+    override fun onDestroy() {
+        dismissProcessing()
+        super.onDestroy()
     }
 
     private fun confirmRestore(bytes: ByteArray, password: CharArray) {

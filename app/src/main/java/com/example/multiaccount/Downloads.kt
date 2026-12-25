@@ -126,6 +126,8 @@ object Downloads {
     private fun isDirectionControl(c: Char): Boolean =
         c == '\u061C' || c == '\u200E' || c == '\u200F' || c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
 
+    const val PART_SUFFIX = ".zwpart"
+
     /** 文件系统上限 255 字节，留出系统追加“ (1)”和扩展名的余量。 */
     private const val MAX_NAME_BYTES = 200
     private const val MAX_EXT_CHARS = 20
@@ -157,7 +159,7 @@ object Downloads {
     }
 
     /** 保存成功的结果：uri 是可以用来打开的地址（Android 10 以下为 null），bytes 是文件大小。 */
-    class Saved(val uri: String?, val bytes: Long)
+    class Saved(val uri: String?, val bytes: Long, val path: String? = null)
 
     /** 响应头里的总大小（供下载页显示），没有返回 -1。 */
     fun totalSizeOf(response: WebResponse): Long = totalOf(response)
@@ -219,17 +221,21 @@ object Downloads {
                     dir.mkdirs()
                     var f = File(dir, name)
                     var n = 1
-                    while (f.exists()) {
+                    // 先写到 .zwpart 临时文件，完整了才改成正式文件名；进程中途被杀留下的临时文件下次启动清掉
+                    var part = File(dir, f.name + PART_SUFFIX)
+                    while (f.exists() || !part.createNewFile()) {
                         val base = name.substringBeforeLast('.', name)
                         val ext = name.substringAfterLast('.', "")
                         f = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+                        part = File(dir, f.name + PART_SUFFIX)
                         n++
                     }
                     try {
-                        val bytes = complete(f.outputStream().use { copy(input, it, total, cancel, awaitResume, onProgress) })
-                        Saved(null, bytes)
+                        val bytes = complete(part.outputStream().use { copy(input, it, total, cancel, awaitResume, onProgress) })
+                        if (!part.renameTo(f)) throw IOException("rename failed")
+                        Saved(null, bytes, f.path)
                     } catch (e: Exception) {
-                        f.delete()
+                        part.delete()
                         throw e
                     }
                 }
@@ -256,6 +262,8 @@ class DownloadItem(
     var total = -1L
     /** 保存后的内容地址（Android 10+），点击打开用。 */
     var uri: String? = null
+    /** Android 10 以下保存在应用下载目录里的文件路径，删除记录时用。 */
+    var path: String? = null
     /** 开始下载的时间；下载页按它分“刚才 / 今天 / 昨天 / 更早”，结束时不改，保证列表顺序和分组一致。 */
     var time = System.currentTimeMillis()
     /** 用户点了取消；下载线程每读一块数据检查一次。 */
@@ -331,6 +339,11 @@ object DownloadCenter {
     private fun ensureLoaded(app: Context) {
         if (loaded) return
         loaded = true
+        // 读记录时还没有本进程的下载在写（begin 也先走这里），残留的临时文件可以直接删
+        if (Build.VERSION.SDK_INT < 29) {
+            app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.listFiles()
+                ?.filter { it.name.endsWith(Downloads.PART_SUFFIX) }?.forEach { it.delete() }
+        }
         try {
             val raw = app.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(KEY, null) ?: return
             val arr = JSONArray(raw)
@@ -349,6 +362,7 @@ object DownloadCenter {
                 d.done = o.optLong("done", 0L)
                 d.total = o.optLong("total", -1L)
                 d.uri = o.optString("uri", "").takeIf { it.isNotEmpty() }
+                d.path = o.optString("path", "").takeIf { it.isNotEmpty() }
                 d.time = o.optLong("time", 0L)
                 items.add(d)
                 if (d.id > seq) seq = d.id
@@ -366,7 +380,7 @@ object DownloadCenter {
                     JSONObject()
                         .put("id", d.id).put("name", d.name).put("mime", d.mime)
                         .put("state", d.state).put("done", d.done).put("total", d.total)
-                        .put("uri", d.uri ?: "").put("time", d.time)
+                        .put("uri", d.uri ?: "").put("path", d.path ?: "").put("time", d.time)
                         .put("envId", d.envId ?: "").put("envName", d.envName ?: "")
                 )
             }
@@ -433,6 +447,7 @@ object DownloadCenter {
                     item.done = saved.bytes
                     item.total = saved.bytes
                     item.uri = saved.uri
+                    item.path = saved.path
                 }
                 item.cancelled -> item.state = DownloadItem.CANCELED
                 else -> item.state = DownloadItem.FAILED
@@ -446,6 +461,7 @@ object DownloadCenter {
     fun remove(app: Context, item: DownloadItem, deleteFile: Boolean) {
         if (item.state == DownloadItem.RUNNING) return
         if (deleteFile) {
+            item.path?.let { File(it).delete() }
             item.uri?.let {
                 try { app.contentResolver.delete(Uri.parse(it), null, null) } catch (e: Exception) { }
             }

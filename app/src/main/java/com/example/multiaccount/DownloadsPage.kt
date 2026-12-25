@@ -497,7 +497,7 @@ class DownloadsPage(
         }
     }
 
-    private fun hasFile(item: DownloadItem) = item.state == DownloadItem.DONE && item.uri != null
+    private fun hasFile(item: DownloadItem) = item.state == DownloadItem.DONE && (item.uri != null || item.path != null)
 
     /** 给已下载的文件改名：先查有没有同名文件，再改系统里的文件名，成功后同步记录。 */
     private fun rename(item: DownloadItem) {

@@ -898,13 +898,14 @@ class SettingsActivity : Activity() {
             }
             val newBookmarks = ArrayList<Bookmark>()
             for (entry in entries) {
-                val folderId = ensureFolder(entry.folderPath ?: "")
+                // 先去重再建文件夹：全部跳过的目录不会留下空文件夹
                 if (!knownUrls.add(entry.url)) continue
+                val folderId = ensureFolder(entry.folderPath ?: "")
                 newBookmarks.add(Bookmark(entry.title, entry.url, folderId, now))
             }
             val imported = newBookmarks.size
             if (imported > 0) saved.items.addAll(0, newBookmarks)
-            if (imported > 0 || saved.folders.isNotEmpty()) bookmarkStore.save(saved.items, saved.folders)
+            if (imported > 0) bookmarkStore.save(saved.items, saved.folders)
             val message = if (imported > 0) "成功导入 $imported 个书签，跳过 ${entries.size - imported} 个重复网址" else "书签已存在，没有新增内容"
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
         } catch (e: Exception) {

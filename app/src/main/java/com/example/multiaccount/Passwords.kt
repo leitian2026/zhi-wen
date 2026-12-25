@@ -165,6 +165,15 @@ object PasswordVault {
         try{db.delete("logins","account_id=? AND guid=?",arrayOf(accountId,guid));db.insertOrThrow("logins",null,v);db.setTransactionSuccessful()}
         finally{db.endTransaction();}
     }
+    /** 同一账号里是否已有同网站、同用户名的另一条记录。 */
+    fun hasSameLogin(context:Context,accountId:String,site:String,user:String,exceptId:String?):Boolean {
+        val normalized=origin(site)?:return false
+        return helper(context).readableDatabase.query("logins",arrayOf("id"),"account_id=? AND origin=? AND username=?",arrayOf(accountId,normalized,user),null,null,null).use{c->
+            var found=false
+            while(!found&&c.moveToNext()) found=c.getString(0)!=exceptId
+            found
+        }
+    }
     fun delete(context:Context,accountId:String,id:String){
         val helper=helper(context)
         try{helper.writableDatabase.delete("logins","account_id=? AND id=?",arrayOf(accountId,id))}finally{}
