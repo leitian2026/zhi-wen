@@ -2515,11 +2515,12 @@ class BrowserActivity : Activity() {
         }
     }
 
-    /** 后台最多保留 limit 个会话；因播放媒体而保活的标签不回收，也不占名额。 */
+    /** 普通后台最多保留 limit 个会话；固定标签和因播放媒体而保活的标签不回收，也不占名额。 */
     private fun trimBackground(limit: Int = MAX_BACKGROUND) {
         while (true) {
             val live = tabs.filter {
-                it.session != null && it !== current && !holdsMedia(it) && !PictureInPictureHost.isSource(it.session!!)
+                it.session != null && it !== current && !it.pinned && !holdsMedia(it) &&
+                    !PictureInPictureHost.isSource(it.session!!)
             }
             if (live.size <= limit) return
             val victim = live.minByOrNull { it.lastUsed } ?: return
