@@ -166,7 +166,11 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         )
     }
 
-    fun bind(page: View, web: GeckoView, canHide: () -> Boolean) {
+    /** 网页区域里贴顶的细控件（进度条），要跟着顶栏下沿走。 */
+    private var underTopBar: View? = null
+
+    fun bind(page: View, web: GeckoView, underTopBar: View, canHide: () -> Boolean) {
+        this.underTopBar = underTopBar
         this.page = page
         this.web = web
         this.canHide = canHide
@@ -203,8 +207,10 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         if (topExtra + bottomExtra == 0) return
         val at = IntArray(2)
         p.getLocationOnScreen(at)
-        val visibleHeight = p.height - (topExtra + bottomExtra) * (1f - fraction())
-        if (x < at[0] || x > at[0] + p.width || y < at[1] || y > at[1] + visibleHeight) return
+        // 网页视图不移动：上边被顶栏盖住，下边伸到底栏后面
+        val visibleTop = at[1] + topExtra * (1f - fraction())
+        val visibleBottom = at[1] + p.height - bottomExtra * (1f - fraction())
+        if (x < at[0] || x > at[0] + p.width || y < visibleTop || y > visibleBottom) return
         startX = x
         startY = y
         startPageY = p.translationY
@@ -327,24 +333,27 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     /** 只移动视图；传给内核的值没变就不调用。 */
     private fun apply() {
         val p = page ?: return
-        val extra = topExtra + bottomExtra
-        // 展开时整块下移，让网页从顶栏下面开始；收起时按完整行程移动。
+        // 网页视图固定不动，顶栏盖在上面收起（避免网页固定底栏跳动）。
         offset = offset.coerceIn(0f, scrollRange())
         val f = fraction()
-        p.translationY = topExtra * (1f - f)
+        p.translationY = 0f
+        underTopBar?.translationY = topExtra * (1f - f)
         val pageIndex = indexOfChild(p)
         for (i in 0 until childCount) {
             if (i == pageIndex) continue
-            getChildAt(i).translationY = if (i < pageIndex) -topExtra * f else bottomExtra * f
+            val bar = getChildAt(i)
+            bar.translationY = if (i < pageIndex) -topExtra * f else bottomExtra * f
+            // 顶栏排在网页前面，抬高绘制顺序才能盖在网页上
+            bar.translationZ = if (i < pageIndex && topExtra > 0) 1f else 0f
         }
         val view = web ?: return
-        if (appliedMax != extra) {
-            appliedMax = extra
-            view.setDynamicToolbarMaxHeight(extra)
+        if (appliedMax != bottomExtra) {
+            appliedMax = bottomExtra
+            view.setDynamicToolbarMaxHeight(bottomExtra)
             // GeckoView 重设最大高度会把内部 clipping 清零，本地缓存必须同步失效。
             appliedClip = UNKNOWN
         }
-        val clip = -(extra * f).roundToInt()
+        val clip = -(bottomExtra * f).roundToInt()
         if (appliedClip != clip) {
             appliedClip = clip
             view.setVerticalClipping(clip)
