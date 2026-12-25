@@ -78,6 +78,8 @@
 
 - 恢复与后台返回（0.22.38）：① 退后台后 10 秒内当前标签晚到的快照由 `onSessionStateChange` 补存，最多 3 次，备份恢复待刷新时不存。② `onDestroy` 且非 `isFinishing`（系统重建 / 回收界面）时 `TabStore.saveBlocking` 同步保存。③ `BrowserActivity` 的 `configChanges` 增加 navigation、colorMode、touchscreen、mcc、mnc、fontWeightAdjustment。④ 起始页按返回退出改为 `moveTaskToBack`，会话保留。⑤ 历史已读入时回前台不再开预加载线程。⑥ 诊断模式记录回前台时当前会话是否还在及原因。界面隐藏时后台仍只保留 2 个会话（用户决定不改）。没有定时器和后台工作。
 
+- 标签内存清理（0.22.39）：切换页缩略图缩小后立即释放整屏原图；`hideSwitcher` 清掉所有卡片（打开时本来就重建）；切换页锁定 / 解锁只换那一张卡片；移除标签统一调 `forgetTabState` 删掉按标签 id 记的状态（新增按标签 id 的内存表要在这里或 `discardSession` 里清）；保留会话的关标签路径（下载空白页）也撤掉扩展动作委托。
+
 ## 已知限制
 
 - **清除账号网站数据**（设置 → 账号 → 清除网站数据）：只清这一个账号的 Cookie、网站存储和缓存（`clearDataForSessionContext` 不能选类型，是整个账号的网站数据一起清），账号和标签保留；确认框另有两个默认不勾选的选项，可同时清除该账号的历史记录和最近关闭记录，书签、快捷方式不受影响。设置页确认后调 `EnvStore.requestWipe`（记入 `pending_wipe` 及可选清理集合，和删账号的 `pending_clear` 分开）；`BrowserActivity.wipePendingData`（`clearDeletedData` 末尾调用，onCreate 和从设置页回来的 `reconcileEnvs` 都会走）先 `discardSession` 关掉该账号所有标签的会话（标签和网址保留），再清数据；当前标签属于该账号的话清完 `selectTab` 重新加载。`clearDataForSessionContext` 返回 void，没有完成回调：靠“先关会话、再清、再开新会话”的调用顺序，没法编译 / 静态验证，要实机测（清完重新加载的页面是不是已退出登录）。只在用户确认后做一次，没有后台工作。

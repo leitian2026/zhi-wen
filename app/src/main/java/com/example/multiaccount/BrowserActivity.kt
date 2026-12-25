@@ -1831,6 +1831,7 @@ class BrowserActivity : Activity() {
         if (tab === current) current = null
         discardSession(tab)
         tabs.remove(tab)
+        forgetTabState(tab)
         removeStripTab(tab)
         releaseTabThumb(tab)
         thumbViews.remove(tab.id)
@@ -1838,6 +1839,15 @@ class BrowserActivity : Activity() {
         switcherTitle.text = "标签页 · ${tabs.size}"
         if (tabs.isEmpty()) switcherList.addView(emptyHint())
         updateTabCount()
+    }
+
+    /** 标签从列表里移除后，删掉按标签 id 记的加载耗时和刷新状态。 */
+    private fun forgetTabState(tab: Tab) {
+        pageLoadStartedAt.remove(tab.id)
+        pageLoadDurations.remove(tab.id)
+        refreshingTabs.remove(tab.id)
+        diagLoadStarted.remove(tab.id)
+        diagProgressLogged.remove(tab.id)
     }
 
     /** 用户关闭网页标签时记录可恢复信息；起始页和内部页面不进入列表。 */
@@ -2427,6 +2437,7 @@ class BrowserActivity : Activity() {
         hideSuggestions()
         for (tab in tabs.toList()) {
             discardSession(tab)
+            forgetTabState(tab)
             releaseTabThumb(tab)
             thumbViews.remove(tab.id)
             removeStripTab(tab)
@@ -2471,6 +2482,7 @@ class BrowserActivity : Activity() {
             if (t === current) currentGone = true
             discardSession(t)
             tabs.remove(t)
+            forgetTabState(t)
             releaseTabThumb(t)
             thumbViews.remove(t.id)
             removeStripTab(t)
@@ -2697,14 +2709,19 @@ class BrowserActivity : Activity() {
         try {
             geckoView.capturePixels().accept(
                 GeckoResult.Consumer<Bitmap> { bmp ->
-                    if (bmp != null && tabs.contains(tab) && bmp.width > 0 && bmp.height > 0) {
+                    if (bmp == null) return@Consumer
+                    if (tabs.contains(tab) && bmp.width > 0 && bmp.height > 0) {
                         val w = THUMB_W
                         val h = maxOf(1, bmp.height * w / bmp.width)
                         val scaled = Bitmap.createScaledBitmap(bmp, w, h, true)
+                        // 整屏原图不等系统回收，缩完立即释放（尺寸相同时返回的就是原图，不能释放）
+                        if (scaled !== bmp) bmp.recycle()
                         val previous = tab.thumb
                         tab.thumb = scaled
                         if (previous != null && previous !== scaled && !previous.isRecycled) previous.recycle()
                         thumbViews[tab.id]?.setImageBitmap(scaled)
+                    } else {
+                        bmp.recycle()
                     }
                 },
                 GeckoResult.Consumer<Throwable> { }
@@ -2740,13 +2757,16 @@ class BrowserActivity : Activity() {
                 selectTab(tab)
                 hideSwitcher()
             }
-            setOnLongClickListener {
+            setOnLongClickListener { view ->
                 tab.pinned = !tab.pinned
                 updateStripLock(tab)
                 Toast.makeText(this@BrowserActivity, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
-                switcherList.removeAllViews()
-                for (item in tabs) switcherList.addView(tabCard(item), cardParams())
-                switcherTitle.text = "标签页 · ${tabs.size}"
+                // 只换这一张卡片
+                val index = switcherList.indexOfChild(view)
+                if (index >= 0) {
+                    switcherList.removeViewAt(index)
+                    switcherList.addView(tabCard(tab), index, cardParams())
+                }
                 true
             }
         }
@@ -3315,7 +3335,11 @@ class BrowserActivity : Activity() {
     private fun switcherShowing(): Boolean = ::switcher.isInitialized && switcher.visibility == View.VISIBLE
 
     private fun hideSwitcher() {
-        if (::switcher.isInitialized) switcher.visibility = View.GONE
+        if (!::switcher.isInitialized) return
+        switcher.visibility = View.GONE
+        // 卡片下次打开时会重建，关页后不留着
+        if (switcherList.childCount > 0) switcherList.removeAllViews()
+        thumbViews.clear()
     }
 
     /** 页内查找栏第一次使用时才创建；盖在进度线上面、联想框下面。 */
@@ -4255,6 +4279,7 @@ class BrowserActivity : Activity() {
             tab.loading = false
             val s = tab.session
             tab.session = null
+            if (s != null) deactivateSessionExtensionActions(s)
             if (s != null && geckoView.session === s) {
                 selectionBar.hide()
                 geckoView.releaseSession()
@@ -4263,6 +4288,7 @@ class BrowserActivity : Activity() {
             discardSession(tab)
         }
         tabs.remove(tab)
+        forgetTabState(tab)
         syncBackgroundTaskScheduler()
         releaseTabThumb(tab)
         // 切换页开着时网页可能自己关掉标签：它的卡片（缩略图的父视图）一起移除，免得点到已关闭的标签
