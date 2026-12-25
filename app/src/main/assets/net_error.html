@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>无法连接</title>
+<style>
+:root { color-scheme: light dark; font-family: system-ui, -apple-system, "Noto Sans SC", sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: Canvas; color: CanvasText; }
+main { width: min(100%, 440px); padding: 28px 24px; border: 1px solid color-mix(in srgb, CanvasText 14%, transparent); border-radius: 18px; text-align: center; }
+.mark { width: 52px; height: 52px; margin: 0 auto 18px; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, #d97706 14%, Canvas); color: #d97706; font-size: 26px; }
+h1 { margin: 0 0 12px; font-size: 21px; }
+p { margin: 0; line-height: 1.7; color: GrayText; font-size: 15px; }
+.actions { display: flex; justify-content: center; gap: 10px; margin-top: 24px; }
+button { min-width: 120px; min-height: 44px; padding: 0 18px; border: 0; border-radius: 10px; background: #2563eb; color: white; font: inherit; font-weight: 600; }
+button.secondary { background: color-mix(in srgb, CanvasText 12%, Canvas); color: CanvasText; }
+button:focus-visible { outline: 3px solid #60a5fa; outline-offset: 3px; }
+button:disabled { opacity: .45; }
+.note { margin-top: 16px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true">!</div>
+  <h1>无法连接</h1>
+  <p id="reason">网页没有打开。</p>
+  <p class="note" id="target" style="overflow-wrap: anywhere"></p>
+  <div class="actions">
+    <button class="secondary" id="back" type="button">返回上一页</button>
+    <button id="retry" type="button" disabled>重试</button>
+  </div>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+const reasons = {
+  offline: "当前没有网络连接。",
+  dns: "找不到这个网站的服务器，请检查网址和网络。",
+  timeout: "连接超时。",
+  refused: "服务器拒绝了连接。",
+  reset: "连接中断。",
+  proxy: "无法连接代理服务器，请检查代理或 VPN。"
+};
+document.getElementById("reason").textContent = reasons[params.get("reason")] || "网页没有打开。";
+document.getElementById("back").addEventListener("click", () => {
+  if (history.length > 1) history.back();
+  else location.replace("about:blank");
+});
+const retry = document.getElementById("retry");
+try {
+  const destination = new URL(params.get("url"));
+  if (destination.protocol === "http:" || destination.protocol === "https:") {
+    document.getElementById("target").textContent = destination.href;
+    retry.disabled = false;
+    retry.addEventListener("click", () => location.replace(destination.href));
+  }
+} catch (_) {
+  retry.disabled = true;
+}
+</script>
+</body>
+</html>

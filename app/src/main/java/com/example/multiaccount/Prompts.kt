@@ -88,11 +88,13 @@ class Prompts(private val activity: Activity) {
 
     /** 标签的会话关闭时调用：停掉它还没完成的复制，删掉它的缓存文件。 */
     fun releaseUploads(key: String) {
-        if (pendingFile?.dir?.name == key) cancelPendingFile()
+        if (pendingFile?.dir?.parentFile?.name == key) cancelPendingFile()
         uploadDir(key).deleteRecursively()
     }
 
     private fun usable() = !activity.isFinishing && !activity.isDestroyed
+
+    private fun toast(text: String) = Toast.makeText(activity, text, Toast.LENGTH_LONG).show()
 
     private fun newResult() = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
 
@@ -550,9 +552,8 @@ class Prompts(private val activity: Activity) {
                     leftoversCleared = true
                     File(activity.cacheDir, UPLOAD_DIR).deleteRecursively()
                 }
-                // 只清本标签上一次选的文件
-                val dir = uploadDir(uploadKey)
-                dir.deleteRecursively()
+                // 每次选择用单独目录：网页有多个上传框时，之前选的文件还要能读到；会话关闭时整个标签目录一起删
+                val dir = File(uploadDir(uploadKey), System.nanoTime().toString())
 
                 val intent = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
                 val types = prompt.mimeTypes?.filter { it.contains('/') } ?: emptyList()
@@ -725,7 +726,9 @@ class Prompts(private val activity: Activity) {
                 if (!current || !usable() || files.isEmpty()) {
                     files.forEach { try { it.delete() } catch (_: Exception) { } }
                     pending.reply.send { pending.prompt.dismiss() }
+                    if (current && usable()) toast("文件读取失败（可能存储空间不足），未选择任何文件")
                 } else {
+                    if (files.size < uris.size) toast("${uris.size - files.size} 个文件读取失败，未添加")
                     pending.reply.send {
                         if (files.size == 1) {
                             pending.prompt.confirm(app, Uri.fromFile(files[0]))
@@ -746,13 +749,27 @@ class Prompts(private val activity: Activity) {
     ): List<File> {
         val files = ArrayList<File>()
         val buffer = ByteArray(64 * 1024)
+        var noticed = false
         for ((i, uri) in uris.withIndex()) {
             if (pending.cancelled.get()) break
             var partial: File? = null
             try {
                 var name: String? = null
-                app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { c -> if (c.moveToFirst()) name = c.getString(0) }
+                var size = 0L
+                app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { c ->
+                        if (c.moveToFirst()) {
+                            name = c.getString(0)
+                            if (!c.isNull(1)) size = c.getLong(1)
+                        }
+                    }
+                // 大文件复制要等一会儿：提示一次
+                if (!noticed && size >= LARGE_UPLOAD_BYTES) {
+                    noticed = true
+                    Handler(Looper.getMainLooper()).post {
+                        if (!pending.cancelled.get() && usable()) toast("正在准备大文件，请稍候…")
+                    }
+                }
                 val safe = (name ?: uri.lastPathSegment ?: "file")
                     .replace(Regex("[\\\\/:*?\"<>|]"), "_")
                     .ifBlank { "file" }
@@ -787,6 +804,7 @@ class Prompts(private val activity: Activity) {
     companion object {
         const val REQ_FILE = 4711
         private const val UPLOAD_DIR = "uploads"
+        private const val LARGE_UPLOAD_BYTES = 20L * 1024 * 1024
         private val COLOR_CHOICES = listOf(
             "#000000", "#ffffff", "#808080", "#c0c0c0", "#ff0000", "#ff8000", "#ffff00", "#80ff00",
             "#00ff00", "#00ff80", "#00ffff", "#0080ff", "#0000ff", "#8000ff", "#ff00ff", "#ff0080"

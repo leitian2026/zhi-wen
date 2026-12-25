@@ -460,6 +460,21 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 保留原网址的本地错误页（DoH / 无法连接）。 */
+    private fun isKeptUrlErrorPage(url: String) =
+        url.startsWith(DOH_ERROR_PAGE) || url.startsWith(NET_ERROR_PAGE)
+
+    /** 需要显示“无法连接”页的内核错误码；返回页面用的原因标识，其他错误返回 null。 */
+    private fun netErrorReason(code: Int): String? = when (code) {
+        WebRequestError.ERROR_OFFLINE -> "offline"
+        WebRequestError.ERROR_UNKNOWN_HOST -> "dns"
+        WebRequestError.ERROR_NET_TIMEOUT -> "timeout"
+        WebRequestError.ERROR_CONNECTION_REFUSED -> "refused"
+        WebRequestError.ERROR_NET_RESET, WebRequestError.ERROR_NET_INTERRUPT -> "reset"
+        WebRequestError.ERROR_PROXY_CONNECTION_REFUSED, WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "proxy"
+        else -> null
+    }
+
     /** 仅诊断模式使用：记录网页滚动位置。 */
     private val diagScrollDelegate = object : GeckoSession.ScrollDelegate {
         override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
@@ -621,8 +636,7 @@ class BrowserActivity : Activity() {
                 }
                 return GeckoResult.fromValue(SAFE_BROWSING_ERROR_PAGE)
             }
-            // 仅在强制 DoH 开启时，把主页面域名解析失败转换为本地中文错误页；
-            // 连接超时、连接拒绝、TLS 错误及其他网络错误保持 Gecko 原有处理。
+            // 仅在强制 DoH 开启时，把主页面域名解析失败转换为 DoH 错误页。
             if (BrowserPrefs.dohEnabled(this@BrowserActivity) &&
                 error.code == WebRequestError.ERROR_UNKNOWN_HOST &&
                 !uri.isNullOrBlank() &&
@@ -639,6 +653,22 @@ class BrowserActivity : Activity() {
                     "&url=" + Uri.encode(uri)
                 return GeckoResult.fromValue(errorPage)
             }
+            // 断网、超时、连接被拒等：本地“无法连接”页。证书 / TLS 错误不在内；不自动重试。
+            // 这个回调只来自主页面（内核的 LoadURIDelegate 不进子框架）。
+            val reason = netErrorReason(error.code)
+            if (reason != null && !uri.isNullOrBlank() &&
+                (uri.startsWith("http://") || uri.startsWith("https://"))
+            ) {
+                tab.url = uri
+                // 和 DoH 错误页共用标记：保留原网址、刷新重新请求原网址、不写历史
+                tab.dohErrorPage = true
+                tab.title = "无法连接"
+                updateStripLabel(tab)
+                if (tab === current) updateLocation(tab, true)
+                return GeckoResult.fromValue(
+                    NET_ERROR_PAGE + "?reason=" + reason + "&url=" + Uri.encode(uri)
+                )
+            }
             return null
         }
 
@@ -650,8 +680,7 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (url == HTTPS_ONLY_ERROR_PAGE || url == DOH_ERROR_PAGE ||
-                url?.startsWith("$DOH_ERROR_PAGE?") == true) {
+            if (url == HTTPS_ONLY_ERROR_PAGE || (url != null && isKeptUrlErrorPage(url))) {
                 if (tab === current) updateLocation(tab, false)
                 return
             }
@@ -838,7 +867,7 @@ class BrowserActivity : Activity() {
                 }
                 return
             }
-            if (!url.startsWith(DOH_ERROR_PAGE)) tab.dohErrorPage = false
+            if (!isKeptUrlErrorPage(url)) tab.dohErrorPage = false
             // 当前会话开始新的真实导航时，取消尚未完成的文件选择复制。
             prompts.cancelPendingFile(session)
             // 快照恢复触发的首次真实导航保留状态；之后的新导航清除旧快照。
@@ -8488,6 +8517,7 @@ class BrowserActivity : Activity() {
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
         private const val SAFE_BROWSING_ERROR_PAGE = "resource://android/assets/safe_browsing_error.html"
         private const val DOH_ERROR_PAGE = "resource://android/assets/doh_error.html"
+        private const val NET_ERROR_PAGE = "resource://android/assets/net_error.html"
         /** 内核自己能处理的协议；其余的交给别的应用 */
         private val ENGINE_SCHEMES = setOf(
             "http", "https", "about", "data", "blob", "javascript", "file", "resource",
