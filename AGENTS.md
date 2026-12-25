@@ -126,6 +126,7 @@
 - **内置扩展启用**（0.12.13）：App 停用内置翻译 / 直播聊天扩展用的是 `EnableSource.APP`，重新启用统一走 `enableBuiltInExtension`：先用 `APP` 启用，返回的 `metaData.enabled` 仍为 false 时再用 `USER` 补一次，还不行就提示失败并清掉挂起命令，不重试。只由点击“展开聊天”/“翻译”触发。没法编译验证，要实机反复测展开 / 收起和翻译 / 换页后再翻译。
 - **后台任务分段调度**：`BackgroundTaskScheduler.enqueueSteps` 按自然阶段执行任务；阶段完成后释放运行槽并重新进入优先级队列，网页导航事件可在阶段边界暂停后续阶段。不得增加轮询 / 监控线程；单阶段应保持短小，耗时 I/O 放后台线程。图标请求按单个图标任务调度，取消后保留可重试状态。
 - **调度任务必须回调 `done`**（0.22.21）：任务的每条路径（包括“条件已不满足”的提前返回）都要调用 `done()`，否则运行槽不释放，之后所有后台任务都不再执行。诊断模式另记：内存回调、标签读取解析耗时和快照大小、导出时各进程 PSS。
+- **标签状态一致性**（0.22.22）：网页权限 / 外部应用弹框只为当前标签弹出，`onLocationChange` 里只有当前标签跳转才关它们；`closeTabFromStrip` 关标签时同时移除切换页里的对应卡片（网页 `window.close()` 可能在切换页开着时发生）。
 - **加载期开销收紧**（0.12.14）：① 诊断请求（`diagNetworkTiming` / `diagMedia`）由 `page_translation/diag.js` 处理，不再导入 `translation.js`；改内置扩展脚本时要同时提高它 manifest 里的 `version`。② `discardSession` 发现该标签用过聊天 / 翻译时立即尝试停用扩展。③ 快捷方式图标改为网页加载成功后再拉，不和网页同时请求。没法编译验证，要实机测。
 - **0.12.15**：① 内置扩展停用回调回来前（`translationDisabling` / `youtubeChatDisabling`），启用请求排队，停用完成后再启用。② 书签星星查 `bookmarkUrlCache`（任何改 `bookmarks` 的地方都要经 `saveBookmarks` 或置空）；`History` 用“账号 + 网址”索引。③ 自动填充的读库和解密在一次性后台线程，完成时活动账号已变则返回空。没法编译验证，要实机测。
 

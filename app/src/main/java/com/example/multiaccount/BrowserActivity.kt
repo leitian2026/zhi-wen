@@ -660,7 +660,8 @@ class BrowserActivity : Activity() {
                 maybeDisableYoutubeChatExtension()
             }
             val oldTitle = tab.title
-            if (old != next) cancelSitePermissionDialogs()
+            // 弹框只会为当前标签弹出：后台标签跳转不能把它关掉
+            if (old != next && tab === current) cancelSitePermissionDialogs()
             // 临时定位许可随当前页面导航失效，避免离开页面后被同账号的其他标签继承。
             SiteMediaPermissionStore.originOf(old)?.let { previousOrigin ->
                 resetTemporaryLocationPermission(tab.envId, previousOrigin)
@@ -4019,7 +4020,13 @@ class BrowserActivity : Activity() {
         tabs.remove(tab)
         syncBackgroundTaskScheduler()
         releaseTabThumb(tab)
-        thumbViews.remove(tab.id)
+        // 切换页开着时网页可能自己关掉标签：它的卡片（缩略图的父视图）一起移除，免得点到已关闭的标签
+        val card = thumbViews.remove(tab.id)?.parent as? View
+        if (card != null && card.parent === switcherList) {
+            switcherList.removeView(card)
+            switcherTitle.text = "标签页 · ${tabs.size}"
+            if (tabs.isEmpty()) switcherList.addView(emptyHint())
+        }
         removeStripTab(tab)
         if (wasCurrent) {
             // 网页开出来的标签关掉后，优先回到打开它的那个标签
