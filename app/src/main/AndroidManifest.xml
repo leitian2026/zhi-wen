@@ -58,7 +58,7 @@
 
         <activity
             android:name=".BrowserActivity"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale|navigation|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">

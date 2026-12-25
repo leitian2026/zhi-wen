@@ -417,6 +417,9 @@ class BrowserActivity : Activity() {
     /** 其他应用传来、还没处理的链接（onCreate / onNewIntent 记下，界面可见时在 onStart / onNewIntent 里弹账号选择）。 */
     private var pendingExternalUrl: String? = null
     private var isStarted = false
+    /** 退到后台的时刻和之后还能补存快照的次数（0 = 不补存）。只在内存里。 */
+    private var stoppedAt = 0L
+    private var lateStateSaves = 0
     private var geckoActivityResultDelegate: GeckoActivityResultDelegate? = null
 
     private val extensionActionDelegate = object : WebExtension.ActionDelegate {
@@ -871,6 +874,7 @@ class BrowserActivity : Activity() {
             tab.restoringSessionState = false
             // 仅标记待保存；避免在高频滚动回调中序列化大状态或同步写盘。
             tab.changed = true
+            if (tab === current) saveLateSessionState()
         }
 
         override fun onPageStart(session: GeckoSession, url: String) {
@@ -1014,6 +1018,9 @@ class BrowserActivity : Activity() {
         }
         // 内核启动时已经读过同一份偏好，这里只是取内存里的值
         diagOn = BrowserPrefs.diagnostics(this)
+        if (diagOn && startupTimed) {
+            diagEvent("界面新建（进程还在）：${if (savedInstanceState != null) "系统重建" else "重新打开"}")
+        }
         if (diagOn && !startupTimed) {
             diagEvent("启动：进程启动到 onCreate ${startupFrom - android.os.Process.getStartElapsedRealtime()}ms")
         }
@@ -1062,6 +1069,11 @@ class BrowserActivity : Activity() {
 
     /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
     private fun requestIdleDataPreloads() {
+        // 历史已经读进内存：不再开线程，只让联想缓存重新生成（它可能是读取完成前建的）。
+        if (history.isLoaded) {
+            invalidateSuggestionCache()
+            return
+        }
         // 历史仍在低优先级空闲任务中读取；地址栏联想在它完成前只显示书签。
         backgroundTaskScheduler.enqueueCancellable(
             "history-preload",
@@ -1352,6 +1364,9 @@ class BrowserActivity : Activity() {
     override fun onStart() {
         super.onStart()
         isStarted = true
+        lateStateSaves = 0
+        // 26：只在本界面退过后台时记一行，区分回来时是哪一种恢复
+        if (diagOn && stoppedAt != 0L) diagResume()
         showExtensionProcessRecoveryPrompt()
         // 先恢复当前标签和生命周期状态；非必要任务暂不派发，避免抢占网页恢复资源。
         // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
@@ -1436,9 +1451,26 @@ class BrowserActivity : Activity() {
         PasswordVault.activeAccountId = null
         tabStore.saveAsync(tabs, current)
         history.saveIfDirty()
+        stoppedAt = android.os.SystemClock.elapsedRealtime()
+        lateStateSaves = MAX_LATE_STATE_SAVES
         super.onStop()
         // 离开界面时收掉下载提示条，不在后台留任务
         if (::downloadBar.isInitialized) hideDownloadBar()
+    }
+
+    /**
+     * 内核分批回报页面状态，退后台保存之后才到的那几批在这里补存，免得进程被杀后恢复到旧位置。
+     * 由快照回调触发，没有定时器；只在退后台后的短时间内、最多补存 MAX_LATE_STATE_SAVES 次。
+     * 备份恢复刚写入标签列表时不能存，否则会用旧标签覆盖它。
+     */
+    private fun saveLateSessionState() {
+        if (lateStateSaves <= 0 || restoreRefreshPending) return
+        if (android.os.SystemClock.elapsedRealtime() - stoppedAt > LATE_STATE_WINDOW_MS) {
+            lateStateSaves = 0
+            return
+        }
+        lateStateSaves--
+        tabStore.saveAsync(tabs, current)
     }
 
     /**
@@ -1563,6 +1595,9 @@ class BrowserActivity : Activity() {
     }
 
     override fun onDestroy() {
+        // 界面要重建时，新界面马上会读标签列表：这里同步存完。主动退出（isFinishing）不需要。
+        if (!isFinishing && !restoreRefreshPending) tabStore.saveBlocking(tabs, current)
+        lateStateSaves = 0
         scrollPerfDiag.release()
         PasswordVault.otherAccountActive = null
         BrowserExtensions.setProcessStateListener(null)
@@ -1650,7 +1685,8 @@ class BrowserActivity : Activity() {
         } else if (tab != null && tab.url != null) {
             // 这个标签的第一个页面：返回到它的起始页，不直接退出应用
             goHome(viaBack = true)
-        } else {
+        } else if (!moveTaskToBack(true)) {
+            // 只退到后台，不销毁界面：其他标签的会话保留
             super.onBackPressed()
         }
     }
@@ -1863,6 +1899,7 @@ class BrowserActivity : Activity() {
         prompts.releaseUploads(tab.id)
         tab.pendingUri = null
         tab.session = null
+        tab.lostReason = "网页进程退出（$reason）"
         tab.mediaPlaying = false
         tab.mediaHeld = false
         tab.awaitingOpen = false
@@ -1966,6 +2003,7 @@ class BrowserActivity : Activity() {
         diagLoadEvent(tab, "开始创建 GeckoSession")
         val s = newSession(tab)
         tab.session = s
+        tab.lostReason = null
         tab.started = false // 新会话：等它真正开始加载网页后再算
         diagLoadEvent(tab, "开始获取 GeckoRuntime")
         val runtime = Gecko.runtime(this)
@@ -2153,6 +2191,7 @@ class BrowserActivity : Activity() {
         tab.homeTitle = null
         tab.homeViaBack = false
         val s = tab.session ?: return
+        tab.lostReason = "被应用关闭或回收"
         if (fullScreenSession === s) setWebFullScreen(s, false)
         extensionSessionActions.remove(s)
         tab.session = null
@@ -7056,6 +7095,17 @@ class BrowserActivity : Activity() {
         diagEvents.add(diagEventTime.format(Date()) + " [elapsed=" + android.os.SystemClock.elapsedRealtime() + "ms] " + msg)
     }
 
+    /** 回前台时当前标签的会话状态。 */
+    private fun diagResume() {
+        val tab = current ?: return
+        val state = when {
+            tab.url == null -> "起始页，没有会话"
+            tab.session != null -> "会话还在"
+            else -> "会话不在：${tab.lostReason ?: "原因未记录"}"
+        }
+        diagEvent("回前台：标签 ${tab.id.take(8)}，$state")
+    }
+
     private fun diagScroll(msg: String) {
         if (diagScrolls.size >= 60) diagScrolls.removeAt(0)
         diagScrolls.add(diagEventTime.format(Date()) + " " + msg)
@@ -8718,6 +8768,9 @@ class BrowserActivity : Activity() {
         private const val MAX_BACKGROUND = 4
         /** 应用退到后台时保留的后台会话数（不含当前标签）。 */
         private const val MAX_BACKGROUND_HIDDEN = 2
+        /** 退后台后补存晚到快照的次数上限和时间范围。 */
+        private const val MAX_LATE_STATE_SAVES = 3
+        private const val LATE_STATE_WINDOW_MS = 10_000L
         private const val BLANK = "about:blank"
         private const val HTTPS_ONLY_ERROR_PAGE = "resource://android/assets/https_only_error.html"
         private const val SAFE_BROWSING_ERROR_PAGE = "resource://android/assets/safe_browsing_error.html"

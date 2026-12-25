@@ -42,6 +42,8 @@ class Tab(val id: String, val envId: String, url: String?) {
             return hostValue
         }
     var session: GeckoSession? = null
+    /** 会话最近一次没掉的原因，只给诊断日志用。不保存。 */
+    var lostReason: String? = null
     /** 页面正在播放媒体（MediaSession 的播放 / 暂停事件）。只在内存里。 */
     var mediaPlaying = false
     /** 上次切走 / 退后台 / 回前台时正在播放、因而保活：之后短暂暂停（换下一集）不算停。只在内存里。 */
@@ -410,6 +412,12 @@ class TabStore(context: Context) {
         } catch (_: Exception) {
             done()
         }
+    }
+
+    /** 先等排队中的后台保存写完（免得旧结果后写覆盖新结果），再同步保存一次。只在界面销毁时调用。 */
+    fun saveBlocking(tabs: List<Tab>, current: Tab?) {
+        runCatching { stateIo.submit(Runnable { }).get() }
+        save(tabs, current)
     }
 
     /**
