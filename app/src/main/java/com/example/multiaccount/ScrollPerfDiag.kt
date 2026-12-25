@@ -193,7 +193,7 @@ internal class ScrollPerfDiag(
         if (active && target is GeckoView) recordScrollOffset(scrollY.toLong(), SystemClock.uptimeMillis() * 1_000_000L)
     }
 
-    /** Activity 销毁时不输出不完整手势，只清理所有临时监听。 */
+    /** 界面离开前台或 Activity 销毁时不输出不完整手势，只清理所有临时监听；之后仍可重新采样。 */
     fun release() {
         if (active) cleanup()
         clearGesture()
