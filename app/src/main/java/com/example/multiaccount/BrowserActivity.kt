@@ -701,7 +701,16 @@ class BrowserActivity : Activity() {
             session: GeckoSession,
             request: GeckoSession.NavigationDelegate.LoadRequest
         ): GeckoResult<AllowOrDeny>? {
-            if (!isExternalUri(request.uri)) return null
+            if (!isExternalUri(request.uri)) {
+                // 主页面跳到另一种模式的网站：请求发出前换好。开新窗口不动当前会话；
+                // 服务器重定向留给 onLocationChange（那里有防来回跳的限制）
+                if (tab.session === session && !request.isRedirect &&
+                    request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW
+                ) {
+                    syncSiteMode(tab, session, request.uri)
+                }
+                return null
+            }
             askOpenExternal(tab, session, request.uri, request.hasUserGesture)
             return GeckoResult.fromValue(AllowOrDeny.DENY)
         }
@@ -838,6 +847,10 @@ class BrowserActivity : Activity() {
             // 换了站点，旧标题作废；同站内跳转保留旧标题，等新标题回调；网址没变就不用解析网址
             val oldHost = if (old != next) tab.host else null
             tab.url = next
+            // 后退 / 前进 / 重定向到了另一种模式的网站：换设置并刷新一次
+            if (old != next && next != null && syncSiteMode(tab, session, next)) {
+                reloadForSiteMode(tab, session, next)
+            }
             tab.trackingPermission = perms.firstOrNull {
                 it.permission == GeckoSession.PermissionDelegate.PERMISSION_TRACKING
             }
@@ -1953,7 +1966,7 @@ class BrowserActivity : Activity() {
         if (envs.containsKey(tab.envId)) closedTabStore.add(tab)
     }
 
-    /** 从最近关闭列表恢复：使用原账号和原来的桌面 / 手机版模式重新打开网址。 */
+    /** 从最近关闭列表恢复：使用原账号重新打开网址（桌面 / 手机版按网站记住的选择）。 */
     private fun restoreClosedTab(item: ClosedTab) {
         if (!envs.containsKey(item.envId)) {
             closedTabStore.remove(item.id)
@@ -2060,6 +2073,8 @@ class BrowserActivity : Activity() {
     /** 建一个会话并装好各种回调，但不打开。 */
     @Suppress("UnsafeOptInUsageError")
     private fun newSession(tab: Tab): GeckoSession {
+        // 有网址就按该网站记住的模式；还没有网址（网页开的空白窗口）保持继承来的值
+        SiteMode.siteOf(tab.url)?.let { tab.desktop = SiteMode.isDesktop(this, it) }
         val settings = GeckoSessionSettings.Builder()
             .contextId(tab.envId)
             .userAgentMode(
@@ -3273,7 +3288,12 @@ class BrowserActivity : Activity() {
             if (sent != null && now - sent < RELOAD_REPEAT_MS) return
             reloadSentAt[tab.id] = now
             refreshingTabs.add(tab.id)
-            session.reload()
+            // 同一网站在别的标签切换过模式：刷新时跟上
+            if (tab.url?.let { syncSiteMode(tab, session, it) } == true) {
+                session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+            } else {
+                session.reload()
+            }
             return
         }
         tab.pendingUri = null
@@ -6284,6 +6304,7 @@ class BrowserActivity : Activity() {
         val hasPage = tab?.url != null
         val hasSession = tab?.session != null
         val chatAvailable = hasPage && !tab!!.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null
+        val desktopNow = tab != null && isDesktopShown(tab)
         val topCells = listOf(
             MenuCell(MENU_BOOKMARKS, "书签", Icon.Kind.STAR_FILLED, BLUE),
             MenuCell(MENU_HISTORY, "历史记录", Icon.Kind.HISTORY, BLUE),
@@ -6292,7 +6313,8 @@ class BrowserActivity : Activity() {
         )
         // 内置功能顺序固定。不可用项仍占据原格子，避免后续图标因页面状态变化而移动。
         val cells = arrayListOf(
-            MenuCell(MENU_DESKTOP, if (tab?.desktop == true) "手机版网站" else "桌面版网站", Icon.Kind.DESKTOP, INK, hasPage),
+            MenuCell(MENU_DESKTOP, if (desktopNow) "手机版网站" else "桌面版网站",
+                if (desktopNow) Icon.Kind.PHONE else Icon.Kind.DESKTOP, INK, hasPage),
             MenuCell(MENU_JAVASCRIPT, if (tab?.noJs == true) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab?.noJs == true) BLUE else INK, hasPage),
             MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK, hasPage),
             MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK, hasPage),
@@ -7573,18 +7595,44 @@ class BrowserActivity : Activity() {
         )
     }
 
-    /** 菜单里点“切换到桌面版 / 手机版网站”：改当前标签的设置并刷新一次。 */
+    /** 当前页面所在网站记住的模式；不是网页时看标签自己的值。 */
+    private fun isDesktopShown(tab: Tab): Boolean =
+        SiteMode.siteOf(tab.url)?.let { SiteMode.isDesktop(this, it) } ?: tab.desktop
+
+    /** 让会话的模式和 url 所在网站一致。改了返回 true。 */
+    private fun syncSiteMode(tab: Tab, session: GeckoSession, url: String): Boolean {
+        val site = SiteMode.siteOf(url) ?: return false
+        val desktop = SiteMode.isDesktop(this, site)
+        if (tab.desktop == desktop) return false
+        tab.desktop = desktop
+        applyDesktop(session, desktop)
+        return true
+    }
+
+    /** 页面已经按旧模式请求过：刷新一次。同一标签同一网站 10 秒内只自动刷一次，防止两个网站互相跳转时死循环。 */
+    private fun reloadForSiteMode(tab: Tab, session: GeckoSession, url: String) {
+        val site = SiteMode.siteOf(url) ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val last = tab.siteModeReloads[site]
+        if (last != null && now - last < SITE_MODE_RELOAD_MS) return
+        tab.siteModeReloads[site] = now
+        session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+    }
+
+    /** 菜单里点“桌面版 / 手机版网站”：记住当前网站的选择，改当前标签并刷新一次。 */
     private fun toggleDesktop() {
         val tab = current ?: return
-        tab.desktop = !tab.desktop
+        val desktop = !isDesktopShown(tab)
+        SiteMode.siteOf(tab.url)?.let { SiteMode.setDesktop(this, it, desktop) }
+        tab.desktop = desktop
         val s = tab.session
         if (s != null) {
-            applyDesktop(s, tab.desktop)
+            applyDesktop(s, desktop)
             if (tab.url != null) s.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
         }
         Toast.makeText(
             this,
-            if (tab.desktop) "已切换到桌面版网站" else "已切换到手机版网站",
+            if (desktop) "此网站已切换到桌面版" else "此网站已切换到手机版",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -9052,6 +9100,7 @@ class BrowserActivity : Activity() {
         private const val TABLET_DP = 600
         private const val MENU_SETTINGS = 2
         private const val MENU_DESKTOP = 3
+        private const val SITE_MODE_RELOAD_MS = 10_000L
         private const val MENU_FIND = 4
         private const val MENU_BOOKMARKS = 6
         private const val MENU_HISTORY = 7

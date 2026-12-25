@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD, PHONE }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -140,6 +140,11 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                 canvas.drawRoundRect(box, 2f, 2f, stroke)
                 canvas.drawLine(12f, 16f, 12f, 19.5f, stroke)
                 canvas.drawLine(8f, 19.5f, 16f, 19.5f, stroke)
+            }
+            Kind.PHONE -> {
+                box.set(7f, 3f, 17f, 21f)
+                canvas.drawRoundRect(box, 2.5f, 2.5f, stroke)
+                canvas.drawLine(10.5f, 18f, 13.5f, 18f, stroke)
             }
             Kind.TRANSLATE -> {
                 canvas.drawText("文", 8.5f, 11.5f, textPaint)

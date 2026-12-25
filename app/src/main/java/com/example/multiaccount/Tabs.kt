@@ -136,7 +136,9 @@ class Tab(val id: String, val envId: String, url: String?) {
     var awaitingOpen = false
     /** 切换页用的缩略图：只在内存里，最近一次在这个标签里打开切换页时截的。不保存。 */
     var thumb: Bitmap? = null
-    /** 这个标签用桌面版网站（桌面 UA + 桌面视口）。会话重建时照此创建；随标签列表保存。 */
+    /** 因切换桌面 / 手机版自动刷新过的网站和时间，只用来防循环。不保存。 */
+    val siteModeReloads = HashMap<String, Long>(2)
+    /** 会话当前用的是桌面版（桌面 UA + 桌面视口）。有网址时以 SiteMode 里该网站的选择为准；随标签列表保存。 */
     var desktop = false
         set(value) {
             if (field != value) {
