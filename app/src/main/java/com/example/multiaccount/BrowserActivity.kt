@@ -771,6 +771,16 @@ class BrowserActivity : Activity() {
     private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
         override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
             if (tab.session !== session || tab !== current) return
+            if (fullScreen &&
+                BrowserPrefs.blockAutoplay(this@BrowserActivity) &&
+                BrowserPrefs.strictAutoplay(this@BrowserActivity) &&
+                !tab.mediaPlaying
+            ) {
+                // 严格模式下，视频尚未进入播放状态时不接受伴随首次播放触发的全屏请求。
+                // 视频开始播放后，用户再点播放器全屏按钮仍走原有全屏流程。
+                session.exitFullScreen()
+                return
+            }
             // 全屏切换不会再触发首帧，盖层撤不掉；只改内核底色
             session.compositorController.setClearColor(Color.WHITE)
             setWebFullScreen(session, fullScreen)
