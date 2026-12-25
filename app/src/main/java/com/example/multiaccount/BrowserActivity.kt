@@ -460,6 +460,13 @@ class BrowserActivity : Activity() {
         }
     }
 
+    /** 仅诊断模式使用：记录网页滚动位置。 */
+    private val diagScrollDelegate = object : GeckoSession.ScrollDelegate {
+        override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+            if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrolled(scrollY)
+        }
+    }
+
     /** 已访问链接变色：按账号查历史。记录历史仍走 recordHistory，这里不写任何东西。 */
     private inner class VisitedDelegate(private val tab: Tab) : GeckoSession.HistoryDelegate {
         override fun onVisited(
@@ -1271,6 +1278,7 @@ class BrowserActivity : Activity() {
         val diag = BrowserPrefs.diagnostics(this)
         if (diag != diagOn) {
             diagOn = diag
+            for (tab in tabs) tab.session?.setScrollDelegate(if (diag) diagScrollDelegate else null)
             Gecko.runtime(this).settings.setConsoleOutputEnabled(diag)
             videoDiag.sync(this, diag, extensionController)
         }
@@ -1763,8 +1771,12 @@ class BrowserActivity : Activity() {
             tab.changed = true
         }
         tab.restoringSessionState = false
+        PictureInPictureHost.closeForSource(session)
+        prompts.releaseUploads(tab.id)
         tab.pendingUri = null
         tab.session = null
+        tab.mediaPlaying = false
+        tab.mediaHeld = false
         tab.awaitingOpen = false
         tab.loading = false
         tab.started = false
@@ -1777,11 +1789,17 @@ class BrowserActivity : Activity() {
         translationPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         youtubeChatPorts.remove(tab.id)?.let { try { it.disconnect() } catch (_: Exception) { } }
         translationPendingCommands.remove(tab.id)
+        val hadChat = tab.id in youtubeChatExpandedTabs || youtubeChatPending.containsKey(tab.id) ||
+            tab.id in youtubeChatInFlightTabs || youtubeChatActivationWaiters.containsKey(tab.id)
+        val hadTranslate = tab.id in translateBarTabs || tab.id in translateState
         youtubeChatPending.remove(tab.id)
         youtubeChatActivationWaiters.remove(tab.id)
         youtubeChatInFlightTabs.remove(tab.id)
         youtubeChatExpandedTabs.remove(tab.id)
         resetTranslateState(tab.id)
+        // 这个标签用过聊天 / 翻译：没有别的标签在用就马上停用扩展
+        if (hadChat) maybeDisableYoutubeChatExtension()
+        if (hadTranslate) maybeDisableTranslationExtension()
 
         if (geckoView.session === session) {
             selectionBar.hide()
@@ -1833,12 +1851,8 @@ class BrowserActivity : Activity() {
         // Delegate 回调保持默认空实现，报告仍只在用户主动点击时读取。
         s.setContentBlockingDelegate(object : ContentBlocking.Delegate {})
         s.setContentDelegate(ContentDel(tab))
-        // 抬手后的惯性滚动由它带动工具栏
-        s.setScrollDelegate(object : GeckoSession.ScrollDelegate {
-            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-                if (::geckoView.isInitialized && geckoView.session === session) browserLayout.pageScrolled(scrollY)
-            }
-        })
+        // 滚动位置只给工具栏诊断日志用：设了它内核滚动时就持续回传，所以诊断关着时不设
+        if (diagOn) s.setScrollDelegate(diagScrollDelegate)
         s.setMediaSessionDelegate(FullScreenVideoDelegate(tab))
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
