@@ -99,6 +99,12 @@ class Tab(val id: String, val envId: String, url: String?) {
     var pendingUri: String? = null
     /** 后台加载被停止后，切回标签时重新导航到保存的网址。不持久化。 */
     var reloadOnSelect = false
+    /** 加载中被切到后台：放行它这一次加载，加载结束即清掉。不持久化。 */
+    var finishInBackground = false
+    /** 当前错误页是网络原因：网络变化后可自动重载一次。不持久化。 */
+    var retryOnNetwork = false
+    /** 出错时已验证可用的网络（断网时为空）；只有换到别的可用网络才重载。不持久化。 */
+    var retryBaseline: android.net.Network? = null
     /** 内容进程退出后已经自动重载过一次；用户再次操作前不再自动重载。不持久化。 */
     var autoReloaded = false
     var started = false

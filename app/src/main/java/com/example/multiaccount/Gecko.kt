@@ -47,6 +47,9 @@ object Gecko {
     /** 常见的点击跟踪参数。内核按空格分隔读取；GeckoView 自带的列表接口用逗号拼接，这里不能用它。 */
     private const val TRACKING_PARAMS = "fbclid gclid dclid gbraid wbraid msclkid yclid twclid igshid mc_eid _hsenc"
 
+    /** 已经创建的内核；不会创建。 */
+    fun existing(): GeckoRuntime? = runtime
+
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         synchronized(this) {

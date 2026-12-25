@@ -340,3 +340,9 @@
 - 从设置页回来不再重读扩展列表；扩展页只在真的改过扩展（安装、卸载、启停、更新、显示位置）时置 `ExtensionsActivity.markChanged()`。**扩展页新增任何改扩展的操作时必须调用它。** 恢复备份后照旧重读。
 - 扩展按钮图标按图片地址缓存（反射读 `Image` 内的 `ImageResource.Collection` 字段；读不到退回按对象）。升级 GeckoView 要核对 `Image` / `ImageResource`。重读扩展列表时清图标缓存。
 
+
+## 网络连接（0.22.43，以此为准）
+
+- 切走加载中的标签不再关闭会话：`Tab.finishInBackground` 放行这一次加载，`onPageStop` / 切回 / `discardSession` 时清掉；加载结束后的后台新导航仍照旧拦截。后台会话上限不变。本文旧的“后台标签停止未完成的主文档导航”作废。
+- 网络错误页（证书 / TLS 除外）：前台正显示时注册默认网络回调，换到已验证可用的网络（或原网络断开后恢复）重载一次，离开错误页或退后台即注销。没有定时器。
+- 应用自己的请求统一用 `AppNet.client`（OkHttp）。安全 DNS 开启时用 `GeckoWebExecutor.resolve` 解析，不回退系统 DNS，应用层不缓存解析结果。新增联网代码也要走它。

@@ -36,7 +36,8 @@ object CloudSync {
 
     // 空闲 30 秒的连接自己关（和互传一致），不发心跳；只在点击上传 / 下载时才会用到
     private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        AppNet.client.newBuilder()
+            .followSslRedirects(true)
             .connectionPool(okhttp3.ConnectionPool(1, 30, TimeUnit.SECONDS))
             .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
             .connectTimeout(15, TimeUnit.SECONDS)

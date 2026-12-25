@@ -24,8 +24,6 @@ import android.widget.Toast
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -367,13 +365,14 @@ class SettingsActivity : Activity() {
 
     /** 只能在后台线程调用：读一个小的文本文件。 */
     private fun httpText(address: String): String {
-        val connection = URL(address).openConnection() as HttpURLConnection
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 10_000
-        try {
-            val code = connection.responseCode
-            if (code != 200) throw IOException("服务器返回 $code")
-            val bytes = connection.inputStream.use { input ->
+        val client = AppNet.client.newBuilder()
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        client.newCall(okhttp3.Request.Builder().url(address).build()).execute().use { response ->
+            if (response.code != 200) throw IOException("服务器返回 ${response.code}")
+            val body = response.body ?: throw IOException("服务器返回了空内容")
+            val bytes = body.byteStream().use { input ->
                 val out = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 while (true) {
@@ -385,8 +384,6 @@ class SettingsActivity : Activity() {
                 out.toByteArray()
             }
             return String(bytes, Charsets.UTF_8)
-        } finally {
-            connection.disconnect()
         }
     }
 

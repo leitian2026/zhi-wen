@@ -9,7 +9,8 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
+import java.util.concurrent.TimeUnit
+import okhttp3.Request
 import java.net.URL
 import java.net.URLEncoder
 
@@ -33,6 +34,20 @@ object AmoStore {
     private const val API = "https://addons.mozilla.org/api/v5"
     private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
     private const val MAX_ICON_BYTES = 512 * 1024
+
+    private val iconClient by lazy {
+        AppNet.client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+    private val apiClient by lazy {
+        AppNet.client.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+    }
 
     /** 空关键词浏览 Mozilla 推荐扩展；非空关键词按相关度搜索 Android 扩展。 */
     fun search(query: String, page: Int): List<AmoAddon> {
@@ -149,17 +164,13 @@ object AmoStore {
                 source.host.equals("addons.mozilla.org", ignoreCase = true)) {
                 "不允许访问非 Mozilla 扩展图标地址"
             }
-            val connection = (source.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "MultiAccountBrowser/0.8.0")
-                setRequestProperty("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
-            }
-            try {
-                if (connection.responseCode !in 200..299) return null
-                val bytes = connection.inputStream.use { input ->
+            val request = Request.Builder().url(source)
+                .header("User-Agent", "MultiAccountBrowser/0.8.0")
+                .header("Accept", "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8")
+                .build()
+            iconClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val bytes = (response.body ?: return null).byteStream().use { input ->
                     val output = ByteArrayOutputStream()
                     val buffer = ByteArray(8192)
                     var total = 0
@@ -183,8 +194,6 @@ object AmoStore {
                 cacheDir.mkdirs()
                 FileOutputStream(cacheFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 bitmap
-            } finally {
-                connection.disconnect()
             }
         } catch (_: Exception) {
             null
@@ -228,20 +237,15 @@ object AmoStore {
         require(url.protocol == "https" && url.host.equals("addons.mozilla.org", ignoreCase = true)) {
             "不允许访问非 Mozilla 扩展商店地址"
         }
-        val connection = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            instanceFollowRedirects = false
-            useCaches = false
-            setRequestProperty("Accept", "application/json")
-            setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
-            setRequestProperty("User-Agent", "MultiAccountBrowser/0.8.0")
-        }
-        try {
-            val code = connection.responseCode
-            if (code !in 200..299) throw IOException("Mozilla 扩展商店返回 HTTP $code")
-            val bytes = connection.inputStream.use { input ->
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
+            .header("User-Agent", "MultiAccountBrowser/0.8.0")
+            .build()
+        apiClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("Mozilla 扩展商店返回 HTTP ${response.code}")
+            val body = response.body ?: throw IOException("扩展商店返回了空内容")
+            val bytes = body.byteStream().use { input ->
                 val output = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 var total = 0
@@ -255,8 +259,6 @@ object AmoStore {
                 output.toByteArray()
             }
             return JSONObject(bytes.toString(Charsets.UTF_8))
-        } finally {
-            connection.disconnect()
         }
     }
 

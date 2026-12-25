@@ -8,7 +8,10 @@ import android.os.Looper
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.Request
+import okhttp3.Response
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -102,23 +105,23 @@ object Favicons {
         file(context, url).delete()
     }
 
-    /** 可由主线程取消的单次图标请求；disconnect 会尽快中止当前 HTTP 连接。 */
+    /** 可由主线程取消的单次图标请求；cancel 会尽快中止当前请求。 */
     class FetchControl {
         @Volatile private var cancelled = false
-        @Volatile private var connection: HttpURLConnection? = null
+        @Volatile private var call: Call? = null
 
         fun cancel() {
             cancelled = true
-            connection?.disconnect()
+            call?.cancel()
         }
 
-        internal fun attach(value: HttpURLConnection) {
-            connection = value
-            if (cancelled) value.disconnect()
+        internal fun attach(value: Call) {
+            call = value
+            if (cancelled) value.cancel()
         }
 
-        internal fun detach(value: HttpURLConnection) {
-            if (connection === value) connection = null
+        internal fun detach() {
+            call = null
         }
 
         internal fun isCancelled() = cancelled
@@ -143,14 +146,14 @@ object Favicons {
             }
             candidates.clear()
             try {
-                val conn = open(base, control)
                 try {
-                    pageUrl = conn.url
-                    val html = readLimited(conn, MAX_HTML)?.toString(Charsets.UTF_8)
-                    if (html != null) parseIcons(html, pageUrl, candidates)
+                    open(base, control).use { response ->
+                        pageUrl = response.request.url.toUrl()
+                        val html = readLimited(response, MAX_HTML)?.toString(Charsets.UTF_8)
+                        if (html != null) parseIcons(html, pageUrl, candidates)
+                    }
                 } finally {
-                    control.detach(conn)
-                    conn.disconnect()
+                    control.detach()
                 }
             } catch (e: Exception) {
                 // 首页不可用时保留失败结果，不自动重试。
@@ -171,19 +174,23 @@ object Favicons {
         }
     }
 
-    private fun open(u: URL, control: FetchControl): HttpURLConnection {
-        val conn = u.openConnection() as HttpURLConnection
-        control.attach(conn)
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", UA)
-        return conn
+    private val client by lazy {
+        AppNet.client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
     }
 
-    private fun readLimited(conn: HttpURLConnection, limit: Int): ByteArray? {
-        if (conn.responseCode !in 200..299) return null
-        conn.inputStream.use { input ->
+    private fun open(u: URL, control: FetchControl): Response {
+        val call = client.newCall(Request.Builder().url(u).header("User-Agent", UA).build())
+        control.attach(call)
+        return call.execute()
+    }
+
+    private fun readLimited(response: Response, limit: Int): ByteArray? {
+        if (!response.isSuccessful) return null
+        val body = response.body ?: return null
+        body.byteStream().use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(8192)
             while (out.size() < limit) {
@@ -197,9 +204,8 @@ object Favicons {
 
     private fun download(u: URL, control: FetchControl): Bitmap? {
         if (control.isCancelled() || (u.protocol != "https" && u.protocol != "http")) return null
-        val conn = open(u, control)
         try {
-            val bytes = readLimited(conn, MAX_ICON) ?: return null
+            val bytes = open(u, control).use { readLimited(it, MAX_ICON) } ?: return null
             // 先读尺寸再采样解码：网站给超大图时不在内存里整张展开
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -210,8 +216,7 @@ object Favicons {
                 bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
             )
         } finally {
-            control.detach(conn)
-            conn.disconnect()
+            control.detach()
         }
     }
 

@@ -26,6 +26,10 @@ import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Looper
+import android.net.NetworkCapabilities
+import android.net.Network
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -513,6 +517,64 @@ class BrowserActivity : Activity() {
         else -> null
     }
 
+    private fun isLocalErrorPage(url: String) =
+        isKeptUrlErrorPage(url) || url == HTTPS_ONLY_ERROR_PAGE || url == SAFE_BROWSING_ERROR_PAGE
+
+    // ---------- 网络恢复后重载错误页 ----------
+
+    private var networkRetryCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+
+    private fun armNetworkRetry(tab: Tab) {
+        tab.retryOnNetwork = true
+        tab.retryBaseline = connectivity.activeNetwork?.takeIf {
+            connectivity.getNetworkCapabilities(it)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        }
+    }
+
+    /** 只有前台正显示网络错误页时才监听网络，其他时候注销。 */
+    private fun syncNetworkRetry() {
+        val tab = current
+        val need = isStarted && tab != null && tab.retryOnNetwork && tab.dohErrorPage
+        val registered = networkRetryCallback
+        if (need && registered == null) {
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (networkRetryCallback === this) {
+                        onRetryNetwork(network, caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    if (networkRetryCallback === this) onRetryNetwork(network, false)
+                }
+            }
+            if (runCatching {
+                    connectivity.registerDefaultNetworkCallback(callback, Handler(Looper.getMainLooper()))
+                }.isSuccess
+            ) networkRetryCallback = callback
+        } else if (!need && registered != null) {
+            networkRetryCallback = null
+            runCatching { connectivity.unregisterNetworkCallback(registered) }
+        }
+    }
+
+    private fun onRetryNetwork(network: Network, usable: Boolean) {
+        val tab = current ?: return
+        if (!tab.retryOnNetwork || !tab.dohErrorPage) return
+        if (!usable) {
+            // 原来的网络断过，之后它重新可用也算恢复
+            if (tab.retryBaseline == network) tab.retryBaseline = null
+            return
+        }
+        if (tab.loading || tab.retryBaseline == network) return
+        val url = tab.url ?: return
+        // load() 会清掉标记并注销监听；再失败时以新网络为基准，不会原地循环
+        load(tab, url)
+    }
+
     /** 仅诊断模式使用：记录网页滚动位置。 */
     private val diagScrollDelegate = object : GeckoSession.ScrollDelegate {
         override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
@@ -688,6 +750,7 @@ class BrowserActivity : Activity() {
             ) {
                 tab.url = uri
                 tab.dohErrorPage = true
+                armNetworkRetry(tab)
                 tab.title = "安全 DNS"
                 updateStripLabel(tab)
                 if (tab === current) updateLocation(tab, true)
@@ -705,6 +768,8 @@ class BrowserActivity : Activity() {
                 tab.url = uri
                 // 和 DoH 错误页共用标记：保留原网址、刷新重新请求原网址、不写历史
                 tab.dohErrorPage = true
+                // 证书 / TLS 错误换网络也不该自动重试
+                if (reason != "cert" && reason != "ssl") armNetworkRetry(tab) else tab.retryOnNetwork = false
                 tab.title = "无法连接"
                 updateStripLabel(tab)
                 if (tab === current) updateLocation(tab, true)
@@ -900,8 +965,8 @@ class BrowserActivity : Activity() {
         override fun onPageStart(session: GeckoSession, url: String) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
-            if (tab !== current && !holdsMedia(tab) &&
-                !PictureInPictureHost.isSource(session)
+            if (tab !== current && !holdsMedia(tab) && !tab.finishInBackground &&
+                !PictureInPictureHost.isSource(session) && !isLocalErrorPage(url)
             ) {
                 // 后台标签发生了新导航，旧页面快照不再对应当前网址。
                 tab.sessionState = null
@@ -931,7 +996,10 @@ class BrowserActivity : Activity() {
                 }
                 return
             }
-            if (!isKeptUrlErrorPage(url)) tab.dohErrorPage = false
+            if (!isKeptUrlErrorPage(url)) {
+                tab.dohErrorPage = false
+                tab.retryOnNetwork = false
+            }
             if (url != HTTPS_ONLY_ERROR_PAGE && url != SAFE_BROWSING_ERROR_PAGE) tab.blockedPage = false
             // 当前会话开始新的真实导航时，取消尚未完成的文件选择复制。
             prompts.cancelPendingFile(session)
@@ -997,6 +1065,7 @@ class BrowserActivity : Activity() {
                 diagProgressLogged.remove(tab.id)
             }
             tab.loading = false
+            tab.finishInBackground = false
             tab.progress = 100
             // 停止、失败和本地错误页不算加载成功：不显示耗时，不写历史
             val loaded = success && !tab.dohErrorPage && !tab.blockedPage
@@ -1019,6 +1088,7 @@ class BrowserActivity : Activity() {
                 trimBackground()
             }
             runDeferredBackgroundWorkIfIdle()
+            syncNetworkRetry()
         }
     }
 
@@ -1453,6 +1523,7 @@ class BrowserActivity : Activity() {
         }
         sessionStatePreloadRequested = false
         requestSessionStatePreload()
+        syncNetworkRetry()
     }
 
     override fun onStop() {
@@ -1476,6 +1547,7 @@ class BrowserActivity : Activity() {
         sessionStatePreloadRequested = false
         extensionPopup?.dismiss()
         syncSessionActivity()
+        syncNetworkRetry()
         // 页面离开前台后不再允许异步登录回调读写任何账号的密码。
         PasswordVault.activeAccountId = null
         tabStore.saveAsync(tabs, current)
@@ -1763,20 +1835,8 @@ class BrowserActivity : Activity() {
             val keepBg = BrowserPrefs.keepBackgroundMedia(this)
             val prevIsPipSource = prev.session?.let { PictureInPictureHost.isSource(it) } == true
             prev.mediaHeld = keepBg && prev.mediaPlaying
-            if (!prev.mediaHeld && !prevIsPipSource && prev.url != null && (prev.loading || prev.pendingUri != null)) {
-                // 后台播放关闭时，停止未完成的页面加载；切回时按保存网址重新加载。
-                // 旧快照可能仍指向上一次完成的页面，不能在切回时优先恢复它。
-                prev.sessionState = null
-                prev.sessionStateJson = null
-                prev.sessionStateDirty = true
-                prev.restoringSessionState = false
-                prev.changed = true
-                prev.pendingUri = null
-                prev.reloadOnSelect = true
-                // 这次导航尚未完成，直接关闭旧会话，避免 stop 回调与切回重载发生竞态。
-                discardSession(prev)
-                if (diagOn) diagEvent("后台标签加载已停止，切回时重新加载：${prev.id.take(8)}")
-            }
+            // 加载中的标签切走后继续加载（仍受后台会话上限约束），不再关闭会话重载
+            prev.finishInBackground = prev.session != null && prev.loading
             // 先声明“摘下后保持活跃”，否则后面 attach() 里 releaseSession() 会把它强制设成不活跃（页面变隐藏、视频暂停）
             // 画中画来源始终保持活跃，否则小窗里的视频会跟着暂停
             val prevActive = prevIsPipSource || (prev.mediaHeld && isStarted)
@@ -1796,6 +1856,7 @@ class BrowserActivity : Activity() {
             if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
         }
         current = tab
+        tab.finishInBackground = false
         tab.lastUsed = ++seq
         // 它马上要显示了：取消“保持活跃”标记，attach() 会让它活跃；之后再被摘下时按开关重新声明
         // 画中画来源的标记留着：退后台时视图销毁画面也不能把它停用
@@ -1843,6 +1904,7 @@ class BrowserActivity : Activity() {
         updateChrome()
         // 这个标签正在加载：回收旧会话等加载完（onPageStop）再做
         if (tab.loading) trimPending = true else trimBackground()
+        syncNetworkRetry()
     }
 
     private fun openTab(envId: String, url: String?) {
@@ -2207,6 +2269,7 @@ class BrowserActivity : Activity() {
         // 关闭会话也代表这条导航已被终止；不能等待永远不会到来的 onPageStop。
         tab.pendingUri = null
         tab.loading = false
+        tab.finishInBackground = false
         syncBackgroundTaskScheduler()
         prompts.releaseUploads(tab.id)
         translationInjector.cancel(tab.id)
@@ -4710,6 +4773,8 @@ class BrowserActivity : Activity() {
     private fun load(tab: Tab, uri: String) {
         tab.autoReloaded = false
         tab.dohErrorPage = false
+        tab.retryOnNetwork = false
+        syncNetworkRetry()
         tab.blockedPage = false
         // 用户明确发起新导航时，旧页面快照已不再代表目标页面。
         tab.sessionState = null

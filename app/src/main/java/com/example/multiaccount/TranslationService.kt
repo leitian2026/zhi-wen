@@ -1,12 +1,14 @@
 package com.example.multiaccount
 
 import android.util.LruCache
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -26,11 +28,18 @@ object TranslationService {
     private val cache = LruCache<String, String>(600)
     // 多标签同时翻译时最多允许两个接口请求并行，避免挤占当前网页的网络资源。
     private val requestSlots = Semaphore(2, true)
-    private val activeConnections = ConcurrentHashMap<Thread, HttpURLConnection>()
+    private val activeCalls = ConcurrentHashMap<Thread, Call>()
+    private val client by lazy {
+        AppNet.client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .followSslRedirects(true)
+            .build()
+    }
 
-    /** 关闭某个标签正在执行的翻译 HTTP 请求；连接断开后工作线程会走正常异常清理路径。 */
+    /** 关闭某个标签正在执行的翻译 HTTP 请求；请求取消后工作线程会走正常异常清理路径。 */
     fun cancel(thread: Thread) {
-        activeConnections.remove(thread)?.disconnect()
+        activeCalls.remove(thread)?.cancel()
         thread.interrupt()
     }
 
@@ -152,41 +161,35 @@ object TranslationService {
         body: String?,
         contentType: String?
     ): String {
-        val connection = (URL(address).openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 5000
-            readTimeout = 8000
-            useCaches = true
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "application/json, text/plain, */*")
-            if (contentType != null) setRequestProperty("Content-Type", contentType)
-            if (body != null) doOutput = true
+        val builder = Request.Builder().url(address)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json, text/plain, */*")
+        if (method == "POST") {
+            builder.post((body ?: "").toByteArray(Charsets.UTF_8).toRequestBody(contentType?.toMediaType()))
         }
+        val call = client.newCall(builder.build())
         val worker = Thread.currentThread()
-        activeConnections[worker] = connection
+        activeCalls[worker] = call
         try {
-            if (body != null) {
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.use { input ->
-                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
-                    val out = StringBuilder()
-                    val buffer = CharArray(4096)
-                    var count: Int
-                    while (reader.read(buffer).also { count = it } >= 0) {
-                        if (out.length + count > 1_500_000) throw IllegalStateException("翻译响应过大")
-                        out.append(buffer, 0, count)
+            // 读完后只关响应体，连接留在连接池里给下一批用
+            call.execute().use { response ->
+                val text = response.body?.byteStream()?.let { input ->
+                    BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                        val out = StringBuilder()
+                        val buffer = CharArray(4096)
+                        var count: Int
+                        while (reader.read(buffer).also { count = it } >= 0) {
+                            if (out.length + count > 1_500_000) throw IllegalStateException("翻译响应过大")
+                            out.append(buffer, 0, count)
+                        }
+                        out.toString()
                     }
-                    out.toString()
-                }
-            } ?: ""
-            if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            return text
+                } ?: ""
+                if (!response.isSuccessful) throw IllegalStateException("HTTP ${response.code}")
+                return text
+            }
         } finally {
-            activeConnections.remove(worker, connection)
-            connection.disconnect()
+            activeCalls.remove(worker, call)
         }
     }
 }
