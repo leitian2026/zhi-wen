@@ -335,3 +335,8 @@
 - `filesDir/favicons` 最多 500 个，超过时在写入新图标后删最早拉到的（清到 450），快捷方式图标保留。列表和起始页的图标用 `Favicons.loadAsync` 在后台读。
 - 历史写库在单独的写库线程（`History.saveIfDirty` 只提交任务）；读库和备份导出前先等写完。进程刚好被杀时可能丢最后一次改动。
 
+## 扩展刷新与图标（0.22.42，以此为准）
+
+- 从设置页回来不再重读扩展列表；扩展页只在真的改过扩展（安装、卸载、启停、更新、显示位置）时置 `ExtensionsActivity.markChanged()`。**扩展页新增任何改扩展的操作时必须调用它。** 恢复备份后照旧重读。
+- 扩展按钮图标按图片地址缓存（反射读 `Image` 内的 `ImageResource.Collection` 字段；读不到退回按对象）。升级 GeckoView 要核对 `Image` / `ImageResource`。重读扩展列表时清图标缓存。
+

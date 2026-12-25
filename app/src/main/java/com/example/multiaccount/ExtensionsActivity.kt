@@ -411,6 +411,7 @@ class ExtensionsActivity : Activity() {
             GeckoResult.Consumer<WebExtension> { updated ->
                 // 页面可能已经关掉、浏览器刚记成“没有扩展”：完成时再记一次
                 if (enable) BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
+                markChanged()
                 if (isFinishing || isDestroyed) return@Consumer
                 replaceCard(extension.id, updated ?: extension)
             },
@@ -442,12 +443,14 @@ class ExtensionsActivity : Activity() {
                         val moveToMenu = extension.id !in hiddenIds
                         if (moveToMenu) hiddenIds.add(extension.id) else hiddenIds.remove(extension.id)
                         BrowserPrefs.setExtensionHidden(this@ExtensionsActivity, extension.id, moveToMenu)
+                        markChanged()
                         toast(if (moveToMenu) "已收进主菜单" else "已显示在工具栏")
                     }
                     3 -> {
                         toast("正在检查更新…")
                         controller.update(extension).accept(
                             GeckoResult.Consumer<WebExtension> { updated ->
+                                if (updated != null) markChanged()
                                 if (isFinishing || isDestroyed) return@Consumer
                                 if (updated == null) {
                                     toast("已是最新版本")
@@ -465,6 +468,7 @@ class ExtensionsActivity : Activity() {
                         .setPositiveButton("卸载") { _, _ ->
                             controller.uninstall(extension).accept(
                                 GeckoResult.Consumer<Void> {
+                                    markChanged()
                                     if (isFinishing || isDestroyed) return@Consumer
                                     if (hiddenIds.remove(extension.id)) {
                                         BrowserPrefs.setExtensionHidden(this@ExtensionsActivity, extension.id, false)
@@ -544,6 +548,7 @@ class ExtensionsActivity : Activity() {
         statusText.text = "正在检查更新（${index + 1}/${list.size}）：${extension.metaData.name ?: extension.id}"
         controller.update(extension).accept(
             GeckoResult.Consumer<WebExtension> { updated ->
+                if (updated != null) markChanged()
                 updateNext(list, index + 1, if (updated != null) updatedCount + 1 else updatedCount, failedCount)
             },
             GeckoResult.Consumer<Throwable?> {
@@ -642,6 +647,7 @@ class ExtensionsActivity : Activity() {
         operation.accept(
             GeckoResult.Consumer<WebExtension> {
                 BrowserPrefs.setUserExtensionsMayBeEnabled(app, true)
+                markChanged()
                 temporaryFile?.delete()
                 if (isFinishing || isDestroyed) return@Consumer
                 dismissInstallProgress()
@@ -1025,6 +1031,22 @@ class ExtensionsActivity : Activity() {
         }
 
     companion object {
+        /** 安装 / 卸载 / 启停 / 更新 / 显示位置改过、浏览器还没重读。只在主线程读写。 */
+        private var changed = false
+        /** 浏览器主界面登记：扩展页关掉后才完成的操作靠它通知。 */
+        var lateChangeListener: (() -> Unit)? = null
+
+        private fun markChanged() {
+            changed = true
+            lateChangeListener?.invoke()
+        }
+
+        fun consumeChanged(): Boolean {
+            val result = changed
+            changed = false
+            return result
+        }
+
         private const val REQUEST_XPI = 701
         private val BLUE = Color.rgb(35, 105, 190)
         private val INK = Color.rgb(35, 45, 58)

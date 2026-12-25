@@ -79,6 +79,7 @@ import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebResponse
 import org.mozilla.geckoview.WebRequestError
+import org.mozilla.gecko.util.ImageResource
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Collator
@@ -355,7 +356,17 @@ class BrowserActivity : Activity() {
     private class ExtensionActions(var browser: WebExtension.Action? = null, var page: WebExtension.Action? = null)
     private val extensionDefaults = HashMap<String, ExtensionActions>()
     private val extensionSessionActions = HashMap<GeckoSession, HashMap<String, ExtensionActions>>()
-    private val extensionIconCache = LruCache<Image, Bitmap>(24)
+    private val extensionIconCache = LruCache<Any, Bitmap>(24)
+    /** GeckoView 没有公开图标地址：按类型找 Image 里存图标集合的字段（不按名字，混淆后也能找到）。 */
+    private val imageCollectionField: java.lang.reflect.Field? by lazy {
+        val field = runCatching {
+            Image::class.java.declaredFields
+                .firstOrNull { it.type == ImageResource.Collection::class.java }
+                ?.apply { isAccessible = true }
+        }.getOrNull()
+        if (field == null && diagOn) diagEvent("扩展图标缓存：读不到图标地址，退回按对象缓存")
+        field
+    }
     private val extensionActionAnchors = HashMap<String, View>()
     /** 按扩展 ID + Action 类型复用按钮，避免页面加载期间 Action 回调触发整排重建而闪烁。 */
     private val extensionActionViews = LinkedHashMap<String, FrameLayout>()
@@ -1059,6 +1070,10 @@ class BrowserActivity : Activity() {
             if (isStarted) showExtensionProcessRecoveryPrompt()
         }
         extensionController = BrowserExtensions.controller(this)
+        // 安装 / 更新可能在扩展页关掉、浏览器已经回到前台后才完成
+        ExtensionsActivity.lateChangeListener = {
+            if (isStarted && ExtensionsActivity.consumeChanged()) requestInstalledExtensionsLoad()
+        }
         geckoActivityResultDelegate = GeckoActivityResultDelegate(this)
         Gecko.runtime(this).setActivityDelegate(geckoActivityResultDelegate)
         updateDiagnosticStatus()
@@ -1415,7 +1430,9 @@ class BrowserActivity : Activity() {
             if (::listPage.isInitialized && listPage.visibility == View.VISIBLE && listMode == LIST_BOOKMARKS) showCurrentList()
             reconcileEnvs()
         }
-        if (needExtensionRefresh) {
+        // 扩展页里真的改过扩展才重读；上次排队时被退后台取消的也在这里补上
+        if (ExtensionsActivity.consumeChanged()) needExtensionRefresh = true
+        if (needExtensionRefresh || extensionsLoadPending) {
             needExtensionRefresh = false
             requestInstalledExtensionsLoad()
         }
@@ -1614,6 +1631,7 @@ class BrowserActivity : Activity() {
         scrollPerfDiag.release()
         PasswordVault.otherAccountActive = null
         BrowserExtensions.setProcessStateListener(null)
+        ExtensionsActivity.lateChangeListener = null
         extensionProcessRecoveryDialog?.dismiss()
         extensionProcessRecoveryDialog = null
         translationWorkers.keys.toList().forEach { cancelTranslationRequests(it) }
@@ -2440,6 +2458,8 @@ class BrowserActivity : Activity() {
     /** 恢复覆盖了磁盘数据后，丢弃旧会话与内存快照，再从持久化存储完整重载。 */
     private fun reloadAfterRestore() {
         needEnvRefresh = false
+        // 备份里带着“收进主菜单”的扩展设置：要重读一次扩展按钮
+        needExtensionRefresh = true
         // 书签 / 历史被备份整份换掉了，“上次同步时的样子”作废：不清的话，备份里没有的条目会被当成用户删除而同步出去
         ListSync.State(this).clearMeta()
         bookmarksDirty = false
@@ -5724,6 +5744,9 @@ class BrowserActivity : Activity() {
                 sortedExtensionsCache = null
                 extensionDefaults.clear()
                 extensionSessionActions.clear()
+                // 扩展更新后图标地址可能不变、内容变了：丢掉按地址缓存的位图和按钮上的记号
+                extensionIconCache.evictAll()
+                for (button in extensionActionViews.values) button.getChildAt(0)?.tag = null
                 val builtInsToDisable = ArrayList<WebExtension>()
                 for (extension in extensions.orEmpty()) {
                     if (extension.id == TRANSLATION_EXTENSION_ID) {
@@ -5948,7 +5971,7 @@ class BrowserActivity : Activity() {
         if (button.contentDescription != title) button.contentDescription = title
         // 只更新点击动作，不触碰图标视图；数字变化不会导致图标重绘。
         button.setOnClickListener { clickExtensionAction(button, extension, action) }
-        updateExtensionActionIcon(button, action.icon ?: extension.metaData.icon)
+        updateExtensionActionIcon(button, extension, action.icon ?: extension.metaData.icon)
         updateExtensionActionBadge(button, action)
     }
 
@@ -5969,7 +5992,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 图标独立更新：只有扩展真正换了图标资源时才解码并替换 ImageView。 */
-    private fun updateExtensionActionIcon(button: FrameLayout, icon: Image) {
+    private fun updateExtensionActionIcon(button: FrameLayout, extension: WebExtension, icon: Image) {
         val iconView = (button.getChildAt(0) as? ImageView) ?: ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             isDuplicateParentStateEnabled = true
@@ -5977,23 +6000,32 @@ class BrowserActivity : Activity() {
             // 格子 36dp，图标 20dp 水平垂直居中（两边各留 8dp，和刷新按钮的图标中心对齐）；角标贴在格子右上角
             button.addView(it, 0, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
         }
-        if (iconView.tag == icon) return
-        iconView.tag = icon
-        val cached = extensionIconCache.get(icon)
+        // 扩展每次更新都给新的 Image 对象；按实际要解码的图片地址认，地址没变就不重新解码
+        val size = dp(20)
+        val key = extensionIconKey(icon, size)
+        if (iconView.tag == key) return
+        iconView.tag = key
+        val cached = extensionIconCache.get(key)
         if (cached != null) {
             iconView.setImageBitmap(cached)
             return
         }
-        icon.getBitmap(dp(20)).accept(
+        if (diagOn) diagEvent("解码扩展图标 ${extension.id}")
+        icon.getBitmap(size).accept(
             GeckoResult.Consumer<Bitmap> { bitmap ->
-                if (!isDestroyed && iconView.parent === button && iconView.tag == icon) {
-                    extensionIconCache.put(icon, bitmap)
-                    iconView.setImageBitmap(bitmap)
+                if (!isDestroyed && bitmap != null) {
+                    extensionIconCache.put(key, bitmap)
+                    if (iconView.parent === button && iconView.tag == key) iconView.setImageBitmap(bitmap)
                 }
             },
-            GeckoResult.Consumer<Throwable?> { }
+            // 解码失败：清掉记号，扩展下一次更新时还能再试
+            GeckoResult.Consumer<Throwable?> { if (iconView.tag == key) iconView.tag = null }
         )
     }
+
+    private fun extensionIconKey(icon: Image, size: Int): Any = runCatching {
+        (imageCollectionField?.get(icon) as? ImageResource.Collection)?.getBest(size)?.src
+    }.getOrNull() ?: icon
 
     /** 徽标独立更新：只修改数字 / 徽标样式，不访问或重绘图标 ImageView。 */
     private fun updateExtensionActionBadge(button: FrameLayout, action: WebExtension.Action) {
@@ -6379,7 +6411,7 @@ class BrowserActivity : Activity() {
         }
         addAction("防护规则与 Cookie 设置", "管理防护级别、拦截类别和 Cookie 策略") {
             trackingPopup?.dismiss(); trackingPopup = null
-            needEnvRefresh = true; needExtensionRefresh = true
+            needEnvRefresh = true
             startActivity(Intent(this, SettingsActivity::class.java))
         }
         var maxPopupHeight = resources.displayMetrics.heightPixels - dp(120)
@@ -7145,14 +7177,12 @@ class BrowserActivity : Activity() {
             }
             MENU_EXTENSIONS -> {
                 needEnvRefresh = true
-                needExtensionRefresh = true
                 startActivity(Intent(this, ExtensionsActivity::class.java))
             }
             MENU_DIAG -> exportDiagnosticLog()
             MENU_EXT_RECOVER -> recoverExtensionProcess()
             MENU_SETTINGS -> {
                 needEnvRefresh = true
-                needExtensionRefresh = true
                 startActivity(Intent(this, SettingsActivity::class.java))
             }
             else -> extensionMenuActions.getOrNull(id - MENU_EXT_BASE)?.let { entry ->
