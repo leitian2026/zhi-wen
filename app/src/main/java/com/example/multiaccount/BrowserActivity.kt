@@ -141,6 +141,9 @@ class BrowserActivity : Activity() {
     private var pageTimeShown: String? = null
     /** 地址框里给耗时文字固定预留的宽度（像素）。 */
     private var pageTimeWidth = 0
+    /** 地址框左侧的“不安全”标记：只在显示 http:// 网页且没在输入时出现。 */
+    private lateinit var insecureText: TextView
+    private var insecureWidth = 0
     /** 界面上已经显示的标签数、账号名（含颜色）：没变就不重设。 */
     private var shownTabCount = -1
     /** 有一次后台会话回收在等当前网页加载完。 */
@@ -472,6 +475,8 @@ class BrowserActivity : Activity() {
         WebRequestError.ERROR_CONNECTION_REFUSED -> "refused"
         WebRequestError.ERROR_NET_RESET, WebRequestError.ERROR_NET_INTERRUPT -> "reset"
         WebRequestError.ERROR_PROXY_CONNECTION_REFUSED, WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "proxy"
+        WebRequestError.ERROR_SECURITY_BAD_CERT -> "cert"
+        WebRequestError.ERROR_SECURITY_SSL -> "ssl"
         else -> null
     }
 
@@ -655,7 +660,7 @@ class BrowserActivity : Activity() {
                     "&url=" + Uri.encode(uri)
                 return GeckoResult.fromValue(errorPage)
             }
-            // 断网、超时、连接被拒等：本地“无法连接”页。证书 / TLS 错误不在内；不自动重试。
+            // 断网、超时、连接被拒、证书 / TLS 错误等：本地“无法连接”页，不提供跳过按钮；不自动重试。
             // 这个回调只来自主页面（内核的 LoadURIDelegate 不进子框架）。
             val reason = netErrorReason(error.code)
             if (reason != null && !uri.isNullOrBlank() &&
@@ -734,6 +739,10 @@ class BrowserActivity : Activity() {
                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
             if (tab === current) updateTrackingShield()
             if (old == null || next == null || (old != next && oldHost != tab.host)) tab.title = null
+            // 单页应用切路由只改网址、不触发整页加载：在这里记历史
+            if (old != next && next != null && tab.started && !tab.loading && !tab.dohErrorPage && !tab.blockedPage) {
+                recordHistory(tab)
+            }
             // 标签文字只由标题和网址决定，两者都没变就不重算
             if (old != next || oldTitle != tab.title) updateStripLabel(tab)
             if (tab === current) updateLocation(tab, old != next)
@@ -821,6 +830,12 @@ class BrowserActivity : Activity() {
             if (t == tab.title) return
             tab.title = t
             updateStripLabel(tab)
+            // 加载完成后才到的标题：只改这一条历史，不改访问时间
+            val url = tab.url
+            if (t != null && url != null && tab.started && !tab.loading && !tab.blockedPage) {
+                history.updateTitle(tab.envId, url, t)
+                invalidateSuggestionCache()
+            }
         }
     }
 
@@ -2834,6 +2849,7 @@ class BrowserActivity : Activity() {
             urlInput.isEnabled = false
             urlInput.hint = "先新建标签"
             urlInput.setText("")
+            updateUrlPadding(false)
             updateStar()
             updateTrackingShield()
             startPage.visibility = View.GONE
@@ -2901,9 +2917,25 @@ class BrowserActivity : Activity() {
     /** 地址框右侧留白：平时给星星和耗时留位置；输入网址时耗时不显示，只给星星留。只在焦点变化时改。 */
     private fun updateUrlPadding(focused: Boolean) {
         val right = if (focused) dp(44) else dp(44) + pageTimeWidth + dp(6)
-        if (urlInput.paddingLeft != dp(44) || urlInput.paddingRight != right) {
-            urlInput.setPadding(dp(44), 0, right, 0)
+        val insecure = !focused && current?.url?.startsWith("http://", true) == true
+        val visibility = if (insecure) View.VISIBLE else View.GONE
+        if (insecureText.visibility != visibility) insecureText.visibility = visibility
+        val left = if (insecure) dp(44) + insecureWidth + dp(4) else dp(44)
+        if (urlInput.paddingLeft != left || urlInput.paddingRight != right) {
+            urlInput.setPadding(left, 0, right, 0)
         }
+    }
+
+    /**
+     * 地址栏显示用：去掉 http(s) 协议头，并去掉域名前的“用户名@”部分，
+     * 免得 https://google.com@evil.com 看起来像 google.com。Tab.url 保持完整。
+     */
+    private fun displayUrl(url: String): String {
+        val scheme = Regex("^https?://", RegexOption.IGNORE_CASE).find(url) ?: return url
+        val rest = url.substring(scheme.value.length)
+        val end = rest.indexOfAny(charArrayOf('/', '?', '#', '\\')).let { if (it < 0) rest.length else it }
+        val at = rest.lastIndexOf('@', end - 1)
+        return if (at >= 0) rest.substring(at + 1) else rest
     }
 
     /** 3.325秒：秒 + 三位小数，手机平板一样；100 秒以上只显示整秒，保证放得进固定宽度。 */
@@ -2975,9 +3007,10 @@ class BrowserActivity : Activity() {
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             // 地址栏展示时隐藏 HTTP(S) 协议头，给网址和右侧页面耗时留出空间；Tab.url 始终保留完整地址。
-            val text = (tab.url ?: "").replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+            val text = displayUrl(tab.url ?: "")
             if (!TextUtils.equals(urlInput.text, text)) urlInput.setText(text)
         }
+        updateUrlPadding(urlInput.hasFocus())
         // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
         if (urlChanged) updateStar()
         updatePageTime(tab)
@@ -3421,9 +3454,21 @@ class BrowserActivity : Activity() {
             visibility = View.INVISIBLE
         }
         pageTimeWidth = (pageTimeText.paint.measureText("88.888秒") + 0.5f).toInt() + 1
+        insecureText = TextView(this).apply {
+            text = "不安全"
+            textSize = 11f
+            setTextColor(Color.rgb(200, 40, 40))
+            maxLines = 1
+            includeFontPadding = false
+            visibility = View.GONE
+        }
+        insecureWidth = (insecureText.paint.measureText("不安全") + 0.5f).toInt() + 1
         updateUrlPadding(false)
         val urlBox = FrameLayout(this)
         urlBox.addView(urlInput, FrameLayout.LayoutParams(MATCH, MATCH))
+        urlBox.addView(insecureText, FrameLayout.LayoutParams(insecureWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = dp(42)
+        })
         trackingShieldButton = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
             contentDescription = "网站跟踪防护"
@@ -4588,7 +4633,7 @@ class BrowserActivity : Activity() {
         val text = urlInput.text.toString().trim()
         if (text.isEmpty()) return
         // 地址栏隐藏协议头；用户未改动当前地址时沿用原协议，避免把 HTTP 页面误改为 HTTPS。
-        val currentDisplayUrl = (tab.url ?: "").replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        val currentDisplayUrl = displayUrl(tab.url ?: "")
         val target = if (text == currentDisplayUrl) tab.url!! else normalize(text)
         hideSuggestions()
         load(tab, target)

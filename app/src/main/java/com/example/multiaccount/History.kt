@@ -139,6 +139,22 @@ class History(context: Context) {
         }
     }
 
+    /** 只改已有记录的标题；没有这条记录时什么都不做。 */
+    fun updateTitle(envId: String, url: String, title: String) {
+        synchronized(pendingRecordsLock) {
+            if (!loaded) {
+                for (e in pendingRecords) if (e.envId == envId && e.url == url) e.title = title
+                return
+            }
+        }
+        synchronized(this) {
+            val entry = index[keyOf(envId, url)] ?: return
+            if (entry.title == title) return
+            entry.title = title
+            markChanged(entry)
+        }
+    }
+
     /** 调用方持有 this 锁；按记录发生时间更新内存列表和待写集合。 */
     private fun applyRecord(entry: Entry) {
         val key = keyOf(entry.envId, entry.url)

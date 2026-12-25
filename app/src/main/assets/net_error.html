@@ -40,7 +40,9 @@ const reasons = {
   timeout: "连接超时。",
   refused: "服务器拒绝了连接。",
   reset: "连接中断。",
-  proxy: "无法连接代理服务器，请检查代理或 VPN。"
+  proxy: "无法连接代理服务器，请检查代理或 VPN。",
+  cert: "网站的安全证书有问题（过期、与网址不符或不受信任），浏览器没有打开它。请同时检查手机时间是否正确。",
+  ssl: "无法与网站建立安全连接（TLS 握手失败）。"
 };
 document.getElementById("reason").textContent = reasons[params.get("reason")] || "网页没有打开。";
 document.getElementById("back").addEventListener("click", () => {
