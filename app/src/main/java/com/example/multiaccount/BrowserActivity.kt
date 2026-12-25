@@ -706,6 +706,8 @@ class BrowserActivity : Activity() {
     private inner class ContentDel(private val tab: Tab) : GeckoSession.ContentDelegate {
         override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
             if (tab.session !== session || tab !== current) return
+            // 全屏切换不会再触发首帧，盖层撤不掉；只改内核底色
+            session.compositorController.setClearColor(Color.WHITE)
             setWebFullScreen(session, fullScreen)
         }
 
@@ -1620,6 +1622,8 @@ class BrowserActivity : Activity() {
             val hasSessionState = prepareSavedSessionState(tab)
             s = createSession(tab)
             attach(s)
+            // 新会话画出首帧前盖白色（上面的透明色会让底色变黑）
+            geckoView.coverUntilFirstPaint(Color.WHITE)
             if (!hasSessionState) {
                 // 切回旧标签时直接恢复网址，不做紧挨 loadUri、没有提前量的预连接。
                 s.loadUri(targetUrl)
@@ -1868,6 +1872,8 @@ class BrowserActivity : Activity() {
         tab.awaitingOpen = false
         if (tab === current && tab.session === session) {
             attach(session)
+            // 下载用的空白页永远不会画首帧，白色保留到换标签
+            geckoView.coverUntilFirstPaint(Color.WHITE)
             activateSessionExtensionActions(session)
             if (installedExtensions.isNotEmpty()) extensionController.setTabActive(session, true)
             if (tab.reloadOnSelect && tab.url != null) {

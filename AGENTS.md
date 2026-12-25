@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 用户同意的白底三处（0.22.19）：`selectTab` 新建会话、`sessionOpened` 用 `coverUntilFirstPaint(白)`；`onFullScreen` 只用 `setClearColor(白)`，不能用盖层（无新首帧会一直盖住视频）。`coverUntilFirstPaint(TRANSPARENT)` 会被记住并成为下一会话底色（显黑）。
 - 手势触发收起 / 展开（0.22.17）：垂直手势越过 24dp 阈值后启动独立的 Choreographer 平滑动画；使用真实帧时间和 cubic ease-out，反向手势从当前进度反向，不跟随手指或网页惯性滚动。动画完成或取消后移除帧回调；`ScrollDelegate` 不驱动工具栏。0.22.18：同方向的手势不重启正在进行的动画；重启时第一帧就前进；系统关闭动画时直接到位。
 - 工具栏滑动诊断（0.22.14，仅诊断模式）：`AutoHideLayout.touchEnd` 每次拖动写一行汇总，帧回调只在拖动期间运行；记录单独存 60 条。只加记录，不改手感。
 - 恢复标签以地址栏网址（`tab.url`）为准（0.22.12）：快照当前页网址与它完全一致才 `restoreState`（允许用缓存），否则 `loadUri(tab.url)`。
