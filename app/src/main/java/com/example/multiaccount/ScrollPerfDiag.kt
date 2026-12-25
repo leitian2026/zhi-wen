@@ -31,7 +31,8 @@ internal class ScrollPerfDiag(
     private val pageScrollPosition: () -> Int?,
     private val onLine: (String) -> Unit
 ) {
-    private val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+    // Activity 构造时尚未 attach；首次真实触摸时再读取系统配置。
+    private val touchSlop by lazy { ViewConfiguration.get(activity).scaledTouchSlop.toFloat() }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var target: View? = null
@@ -199,7 +200,7 @@ internal class ScrollPerfDiag(
     }
 
     private fun begin() {
-        val view = target ?: return
+        if (target == null) return
         active = true
         fingerDown = true
         startedAtMs = SystemClock.uptimeMillis()
@@ -333,10 +334,14 @@ internal class ScrollPerfDiag(
                 String.format(Locale.US, "平均 %.1f / 最大 %.1fms", avgTouchFrame / 1_000_000.0, maxTouchFrameLatencyNanos / 1_000_000.0))
             append("，触摸→滚动更新 ").append(if (touchScrollSamples == 0) "无数据" else
                 String.format(Locale.US, "平均 %.1f / 最大 %.1fms", avgTouchScroll / 1_000_000.0, maxTouchScrollLatencyNanos / 1_000_000.0))
-            append("，帧间隔 ").append(frameIntervals).append(" 帧，超预算 ").append(slowFrameIntervals)
+            append("，帧间隔 ").append(frameIntervals).append(" 帧，平均 ")
+                .append(String.format(Locale.US, "%.1fms", avgInterval / 1_000_000.0))
+                .append("，超预算 ").append(slowFrameIntervals)
             append("，估算漏帧 ").append(estimatedMissedFrames)
             append("，最长 ").append(String.format(Locale.US, "%.1fms", longestFrameIntervalNanos / 1_000_000.0))
-            append("，窗口帧 ").append(windowFrames).append("（超预算 ").append(slowWindowFrames)
+            append("，窗口帧 ").append(windowFrames).append("（平均 ")
+                .append(String.format(Locale.US, "%.1fms", avgWindow / 1_000_000.0))
+                .append("，超预算 ").append(slowWindowFrames)
             append("，回调丢失 ").append(windowCallbackDrops)
             append("，最长 ").append(String.format(Locale.US, "%.1fms", longestWindowFrameNanos / 1_000_000.0)).append("）")
         }

@@ -7221,7 +7221,7 @@ class BrowserActivity : Activity() {
         sb.append("\n关键事件记录（最近 ").append(diagEvents.size).append(" 条，旧的在前）：")
         if (diagEvents.isEmpty()) sb.append("\n  （没有）")
         for (e in diagEvents) sb.append("\n  ").append(e)
-        sb.append("\n工具栏滑动记录（最近 ").append(diagScrolls.size).append(" 条）：")
+        sb.append("\n滑动记录（网页、列表和工具栏，最近 ").append(diagScrolls.size).append(" 条）：")
         for (e in diagScrolls) sb.append("\n  ").append(e)
         return sb.toString()
     }
