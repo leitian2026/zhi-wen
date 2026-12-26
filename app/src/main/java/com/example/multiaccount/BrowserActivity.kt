@@ -41,6 +41,7 @@ import android.text.Spanned
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
+import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
@@ -3408,15 +3409,21 @@ class BrowserActivity : Activity() {
         val label = chipName(env.name)
         chip.text = label
         chip.contentDescription = "${env.name}，新建标签"
-        chip.setTextColor(env.color)
-        // 默认编号账号（“账号3”）：36dp 圆圈，数字居中；改过名的账号仍是“圆点 + 名称”的胶囊
+        // 默认编号账号（“账号3”）：账号色实心圆 + 白色数字，圆的直径和刷新图标看起来一样大（18dp），
+        // 点按范围仍是 36dp；改过名的账号仍是“圆点 + 名称”的胶囊
         val circle = DEFAULT_ENV_NAME.matches(env.name.trim())
+        chip.setTextColor(if (circle) Color.WHITE else env.color)
+        // 圆圈里的数字用 dp：系统字体调大时也不会超出圆
+        chip.setTextSize(if (circle) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP, if (circle) 11f else 13f)
+        chip.includeFontPadding = !circle
         chip.minWidth = dp(if (circle) 36 else 40)
         chip.maxWidth = dp(if (circle) 36 else 120)
         chip.gravity = if (circle) Gravity.CENTER else Gravity.CENTER_VERTICAL
-        chip.setPadding(if (circle) 0 else dp(10), 0, if (circle) 0 else dp(12), 0)
         chip.setCompoundDrawablesWithIntrinsicBounds(if (circle) null else Ui.dot(this, env.color, 8), null, null, null)
-        chip.background = rounded(Ui.tint(env.color, 0.14f), 18)
+        chip.background = if (circle) InsetDrawable(Ui.dot(this, env.color, 18), dp(9))
+            else rounded(Ui.tint(env.color, 0.14f), 18)
+        // 放在换背景之后：InsetDrawable 会改控件内边距
+        chip.setPadding(if (circle) 0 else dp(10), 0, if (circle) 0 else dp(12), 0)
     }
 
     private fun setBackEnabled(enabled: Boolean) {
