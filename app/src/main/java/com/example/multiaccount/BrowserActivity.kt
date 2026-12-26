@@ -1,5 +1,9 @@
 package com.example.multiaccount
 
+import android.annotation.TargetApi
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedDispatcher
 import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
@@ -1145,6 +1149,7 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) registerBackProbe()
         val startupFrom = android.os.SystemClock.elapsedRealtime()
         // 标签偏好文件由系统在后台线程读入：最先发起，和内核启动重叠
         tabStore = TabStore(this)
@@ -1852,6 +1857,40 @@ class BrowserActivity : Activity() {
                 "按下=(${downWindowX.toInt()},${downWindowY.toInt()})，窗口=${root.width}x${root.height}，" +
                 "边缘宽 左=${edges?.left} 右=${edges?.right}，SDK=${Build.VERSION.SDK_INT}，" +
                 "有网页=${current?.url != null}，可后退=${current?.canGoBack}"
+        )
+    }
+
+    /**
+     * Android 14 起清单里给本界面开了新返回机制，系统不再调用 [onBackPressed]，这里接过来照旧处理。
+     * 诊断模式下记下系统给的滑动起点，用来判断这台设备能不能区分上下半屏。
+     */
+    @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun registerBackProbe() {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+            object : OnBackAnimationCallback {
+                private var started = false
+
+                override fun onBackStarted(backEvent: BackEvent) {
+                    started = true
+                    if (diagOn) diagEvent(
+                        "返回事件开始：x=${backEvent.touchX}，y=${backEvent.touchY}，边=${backEvent.swipeEdge}，" +
+                            "窗口=${window.decorView.width}x${window.decorView.height}"
+                    )
+                }
+
+                override fun onBackCancelled() {
+                    started = false
+                    if (diagOn) diagEvent("返回事件取消")
+                }
+
+                override fun onBackInvoked() {
+                    if (diagOn) diagEvent("返回事件执行：之前收到开始事件=$started")
+                    started = false
+                    @Suppress("DEPRECATION")
+                    onBackPressed()
+                }
+            }
         )
     }
 

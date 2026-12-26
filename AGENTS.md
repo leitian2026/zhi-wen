@@ -425,3 +425,9 @@
 ## 返回手势诊断（0.24.12）
 
 - 诊断模式开着时，每次返回在 `takeLowerEdgeSwipe` 开头记一条 `diagEvent`（取消事件、按下坐标和时间差、窗口尺寸、边缘手势宽度）。手势判断逻辑不变。关着时只多记一个按下时间。没法编译验证，要实机测。
+
+## 返回事件探测（0.24.13，以此为准）
+
+- 只给 `BrowserActivity` 开 `enableOnBackInvokedCallback`（应用级仍是 false）。Android 14+ 上系统不再调用 `onBackPressed`，由 `registerBackProbe` 注册的回调转调它；Android 13 及以下不变。
+- 浏览器主界面不能再靠 `KEYCODE_BACK` 处理返回；改返回逻辑仍改 `onBackPressed`。
+- 诊断模式记录 `onBackStarted` 的坐标和左右边。下半屏手势判断本身未改。没法编译验证，要实机测。

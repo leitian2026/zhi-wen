@@ -60,6 +60,7 @@
 
         <activity
             android:name=".BrowserActivity"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode|locale|layoutDirection|density|fontScale|navigation|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment"
             android:exported="true"
             android:launchMode="singleTask"
