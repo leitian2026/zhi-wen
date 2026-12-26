@@ -390,3 +390,9 @@
 
 - 停放的会话里内核还记着上一页的角标。`load` 复用它打开新网址时置 `Tab.holdExtensionActions`，`activateSessionExtensionActions` 在此期间不接会话回调（没接时内核发来的 Action 消息直接丢弃，不补发）。
 - `releaseExtensionActions` 在新网页提交（`onPageStart` 之后的 `onLocationChange`）、`onPageStop`、下载、外部链接、停止加载、点扩展按钮时补接。页内 `#` 跳转和从主页后退回原网页立即接。没有定时器。没法编译验证，要实机测。
+
+## 扩大会话复用、翻译线程复用（0.24.7，以此为准）
+
+- `goHome` 现在也停放加载中（先 `stopForPark`）和网络错误页的会话；拦截页、恢复快照中、摄像头 / 麦克风使用中、画中画来源仍关闭。0.24.1 里“正在加载、错误页照旧关闭”作废。
+- 这两种置 `Tab.parkedNeedsLoad`：从起始页后退回来走 `load()` 重新加载（仍复用会话）；网址带 `#` 时改为新建会话。
+- 网页翻译用固定 2 线程的 `translationExecutor`，取消按 `TranslationJob`，不直接按线程。没法编译验证，要实机测。

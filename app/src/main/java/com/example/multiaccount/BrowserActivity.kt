@@ -317,8 +317,14 @@ class BrowserActivity : Activity() {
     private lateinit var extensionController: WebExtensionController
     private var translationExtension: WebExtension? = null
     private val translationPorts = HashMap<String, WebExtension.Port>()
-    /** 每个标签正在执行的翻译请求线程；页面关闭 / 恢复原文时主动断开其 HTTP 连接。 */
-    private val translationWorkers = ConcurrentHashMap<String, MutableSet<Thread>>()
+    /** 一批翻译任务：thread 只在任务占着线程期间非空，取消时不会误伤线程池里的下一个任务。 */
+    private class TranslationJob {
+        var thread: Thread? = null
+        var cancelled = false
+    }
+    /** 每个标签正在执行的翻译任务；页面关闭 / 恢复原文时主动断开其 HTTP 连接。 */
+    private val translationWorkers = ConcurrentHashMap<String, MutableSet<TranslationJob>>()
+    private val translationExecutor = Executors.newFixedThreadPool(2)
     private var youtubeChatExtension: WebExtension? = null
     private val youtubeChatPorts = HashMap<String, WebExtension.Port>()
     private val youtubeChatPending = HashMap<String, JSONObject>()
@@ -1762,6 +1768,7 @@ class BrowserActivity : Activity() {
         extensionProcessRecoveryDialog?.dismiss()
         extensionProcessRecoveryDialog = null
         translationWorkers.keys.toList().forEach { cancelTranslationRequests(it) }
+        translationExecutor.shutdown()
         prompts.cancelPendingFile()
         hideDownloadsPage()
         accountPickerPopup?.dismiss()
@@ -4960,9 +4967,22 @@ class BrowserActivity : Activity() {
         closeFind()
         val from = tab.url?.takeUnless { it.startsWith("about:") }
         val fromTitle = tab.title
-        // 加载已完成的普通网页：会话留着，下次直接用；其他情况照旧关掉
+        // 普通网页会话留着下次用（没加载完的先停止，错误页也留）；其他情况照旧关掉
         if (from != null && canPark(tab)) {
+            tab.parkedNeedsLoad = tab.loading || tab.dohErrorPage
+            if (tab.loading) stopForPark(tab)
+            if (tab.retryOnNetwork) {
+                tab.retryOnNetwork = false
+                tab.dohErrorPage = false
+                syncNetworkRetry()
+            }
             parkSession(tab)
+            // 停止的加载不会再回调给这个标签：补做原来在 onPageStop 里的收尾
+            if (trimPending && current?.loading != true) {
+                trimPending = false
+                trimBackground()
+            }
+            runDeferredBackgroundWorkIfIdle()
         } else {
             tab.pendingUri = null
             discardSession(tab)
@@ -4978,11 +4998,21 @@ class BrowserActivity : Activity() {
         updateChrome()
     }
 
-    /** 只停放“加载完成、没在用摄像头 / 麦克风、不是画中画来源”的普通网页会话。 */
+    /** 停放前停掉还没完成的加载，并清掉这次加载的界面状态。 */
+    private fun stopForPark(tab: Tab) {
+        uncoverStale(tab)
+        tab.session?.stop()
+        tab.loading = false
+        tab.progress = 0
+        pageLoadStartedAt.remove(tab.id)
+        refreshingTabs.remove(tab.id)
+    }
+
+    /** 停放没在用摄像头 / 麦克风、不是画中画来源、不是拦截页的网页会话（含加载中和网络错误页）。 */
     private fun canPark(tab: Tab): Boolean {
         val s = tab.session ?: return false
-        return s.isOpen && !tab.loading && tab.pendingUri == null && !tab.awaitingOpen &&
-            !tab.reloadOnSelect && !tab.dohErrorPage && !tab.blockedPage && tab.recording == null &&
+        return s.isOpen && tab.pendingUri == null && !tab.awaitingOpen && !tab.restoringSessionState &&
+            !tab.reloadOnSelect && !tab.blockedPage && tab.recording == null &&
             !PictureInPictureHost.isSource(s)
     }
 
@@ -5044,7 +5074,10 @@ class BrowserActivity : Activity() {
     private fun restoreFromHome(tab: Tab) {
         val url = tab.homeFrom ?: return
         val title = tab.homeTitle
-        if (unpark(tab)) {
+        // 带 # 的网址对半截网页再 loadUri 只会页内跳转：关掉停放的会话，新建后完整加载
+        if (tab.parkedNeedsLoad && url.contains('#')) dropParked(tab)
+        // 需要重新加载的走下面的 load()，它仍会复用停放的会话
+        if (!tab.parkedNeedsLoad && unpark(tab)) {
             // 原会话还在：直接接回，不重新加载
             tab.url = url
             tab.title = title
@@ -5559,7 +5592,13 @@ class BrowserActivity : Activity() {
                                 val requestId = data.optInt("id")
                                 val engine = data.optString("engine", "google")
                                 val target = data.optString("target", "zh-CN")
-                                val worker = Thread {
+                                if (translationExecutor.isShutdown) return
+                                val job = TranslationJob()
+                                val work = Runnable work@{
+                                    synchronized(job) {
+                                        if (job.cancelled) return@work
+                                        job.thread = Thread.currentThread()
+                                    }
                                     val reply = JSONObject()
                                         .put("type", "batchResult")
                                         .put("id", requestId)
@@ -5569,8 +5608,12 @@ class BrowserActivity : Activity() {
                                     } catch (e: Exception) {
                                         reply.put("error", e.message ?: "翻译请求失败")
                                     } finally {
+                                        synchronized(job) {
+                                            job.thread = null
+                                            Thread.interrupted() // 清掉中断标记，线程还要给下一批用
+                                        }
                                         translationWorkers[tab.id]?.let { workers ->
-                                            workers.remove(Thread.currentThread())
+                                            workers.remove(job)
                                             if (workers.isEmpty()) translationWorkers.remove(tab.id, workers)
                                         }
                                     }
@@ -5581,9 +5624,9 @@ class BrowserActivity : Activity() {
                                     }
                                 }
                                 translationWorkers.computeIfAbsent(tab.id) {
-                                    Collections.newSetFromMap(ConcurrentHashMap<Thread, Boolean>())
-                                }.add(worker)
-                                worker.start()
+                                    Collections.newSetFromMap(ConcurrentHashMap<TranslationJob, Boolean>())
+                                }.add(job)
+                                translationExecutor.execute(work)
                             }
                             "failed" -> {
                                 val reason = data.optString("message", "翻译失败")
@@ -5803,7 +5846,12 @@ class BrowserActivity : Activity() {
 
     private fun cancelTranslationRequests(tabId: String) {
         val workers = translationWorkers.remove(tabId) ?: return
-        workers.toList().forEach { TranslationService.cancel(it) }
+        workers.toList().forEach { job ->
+            synchronized(job) {
+                job.cancelled = true
+                job.thread?.let { TranslationService.cancel(it) }
+            }
+        }
     }
 
     private fun resetTranslateState(tabId: String) {

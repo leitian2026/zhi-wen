@@ -92,6 +92,8 @@ class Tab(val id: String, val envId: String, url: String?) {
     var restoringSessionState = false
     /** 复用停放会话打开新网址、新网页还没提交：先不接扩展角标回调，免得收到上一页的数字。不持久化。 */
     var holdExtensionActions = false
+    /** 停放时网页没加载完或是错误页：从起始页后退回来要重新加载，不能直接接回。不持久化。 */
+    var parkedNeedsLoad = false
     var canGoBack = false
     var canGoForward = false
     var loading = false
