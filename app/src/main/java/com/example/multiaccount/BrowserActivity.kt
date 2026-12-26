@@ -1948,7 +1948,10 @@ class BrowserActivity : Activity() {
         val s = tab?.session
         if (lowerSwipe) {
             // 下半屏手势：网页直接回起始页（之后普通返回可回到这个网页）；已经在起始页则退到后台
-            if (tab?.url != null) goHome() else if (!moveTaskToBack(true)) super.onBackPressed()
+            if (tab?.url != null) {
+                goHome()
+                fadeInStartPage()
+            } else if (!moveTaskToBack(true)) super.onBackPressed()
             return
         }
         if (tab != null && tab.atHome && !tab.homeViaBack) {
@@ -4175,7 +4178,9 @@ class BrowserActivity : Activity() {
             setOnDismissListener { if (urlActionsPopup === this) urlActionsPopup = null }
         }
         urlActionsPopup = popup
-        popup.showAsDropDown(urlInput, 0, dp(4))
+        // 右边缘和地址栏右边缘对齐
+        urlActionsBar.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        popup.showAsDropDown(urlInput, urlInput.width - urlActionsBar.measuredWidth, dp(4))
     }
 
     private fun hideUrlActionsPopup() {
@@ -5111,6 +5116,17 @@ class BrowserActivity : Activity() {
         updateStripLabel(tab)
         // 起始页立刻不透明地盖上，不做淡入：从透明开始淡入会露出下面一帧黑色
         updateChrome()
+    }
+
+    /**
+     * 下半屏手势回起始页时的过渡。只淡入起始页里的内容，底色立刻不透明地盖上：
+     * 整页从透明淡入会露出下面一帧黑色。
+     */
+    private fun fadeInStartPage() {
+        if (!startPageShowing()) return
+        startPageContent.animate().cancel()
+        startPageContent.alpha = 0f
+        startPageContent.animate().alpha(1f).setDuration(150).start()
     }
 
     /** 停放前停掉还没完成的加载，并清掉这次加载的界面状态。 */

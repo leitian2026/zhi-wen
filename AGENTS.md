@@ -437,3 +437,9 @@
 - Android 14+：`registerBackCallback`（原 `registerBackProbe`）在 `onBackStarted` 里判断：从左右边缘滑出且起点 `touchY` 超过窗口高度一半 = 下半屏，`onBackInvoked` 时交给 `onBackPressed`。不再看触摸记录和 `ACTION_CANCEL`。
 - 返回键、没收到开始事件、手势取消都按普通返回。Android 13 及以下沿用 0.24.5 的判断。
 - 没法编译验证，要实机测左右两边、上下半屏和返回键。
+
+## 手势回主页淡入、地址栏浮层靠右（0.24.15，以此为准）
+
+- 下半屏手势回起始页时，起始页内容（`startPageContent`）150 毫秒淡入；起始页底色仍立刻盖上。主页按钮和普通返回不淡入。
+- 地址栏“复制 / 编辑”浮层右边缘与地址栏右边缘对齐。
+- 没法编译验证，要实机看。
