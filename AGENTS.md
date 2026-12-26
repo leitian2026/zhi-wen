@@ -385,3 +385,8 @@
 
 - 系统返回手势从窗口下半部分的左右边缘滑出时：网页直接 `goHome()`（之后普通返回可回到该网页），已在起始页则退到后台。上半部分、返回键、无法识别位置时行为不变。全屏、弹窗、下载 / 书签页、标签切换页、地址栏编辑、页内查找打开时，上下都只关闭它。
 - 判断依据（`takeLowerEdgeSwipe`）：最近一次按下位于 `systemGestureInsets` 的左右边缘内，且该触摸收到过 `ACTION_CANCEL`（系统接管）。Android 10 以下不区分。没有定时器和后台工作。没法编译验证，要实机测。
+
+## 回主页后打开新网址时的扩展角标（0.24.6）
+
+- 停放的会话里内核还记着上一页的角标。`load` 复用它打开新网址时置 `Tab.holdExtensionActions`，`activateSessionExtensionActions` 在此期间不接会话回调（没接时内核发来的 Action 消息直接丢弃，不补发）。
+- `releaseExtensionActions` 在新网页提交（`onPageStart` 之后的 `onLocationChange`）、`onPageStop`、下载、外部链接、停止加载、点扩展按钮时补接。页内 `#` 跳转和从主页后退回原网页立即接。没有定时器。没法编译验证，要实机测。

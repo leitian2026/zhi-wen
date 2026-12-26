@@ -90,6 +90,8 @@ class Tab(val id: String, val envId: String, url: String?) {
     var sessionStateJson: String? = null
     /** 正在恢复快照；避免恢复动作本身触发的首次导航清掉快照。 */
     var restoringSessionState = false
+    /** 复用停放会话打开新网址、新网页还没提交：先不接扩展角标回调，免得收到上一页的数字。不持久化。 */
+    var holdExtensionActions = false
     var canGoBack = false
     var canGoForward = false
     var loading = false

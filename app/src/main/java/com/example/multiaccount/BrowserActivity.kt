@@ -720,7 +720,10 @@ class BrowserActivity : Activity() {
                 }
                 return null
             }
-            if (tab.session === session) uncoverStale(tab)
+            if (tab.session === session) {
+                uncoverStale(tab)
+                releaseExtensionActions(tab)
+            }
             askOpenExternal(tab, session, request.uri, request.hasUserGesture)
             return GeckoResult.fromValue(AllowOrDeny.DENY)
         }
@@ -812,6 +815,8 @@ class BrowserActivity : Activity() {
         ) {
             if (tab.session !== session) return
             sessionOpened(tab, session)
+            // started 为 true 说明新网页已经开始：这次地址变化是它提交了，内核已清掉上一页的角标
+            if (tab.started && url != BLANK) releaseExtensionActions(tab)
             if (url == HTTPS_ONLY_ERROR_PAGE || (url != null && isKeptUrlErrorPage(url))) {
                 if (tab === current) updateLocation(tab, false)
                 return
@@ -932,6 +937,7 @@ class BrowserActivity : Activity() {
                 return
             }
             uncoverStale(tab)
+            releaseExtensionActions(tab)
             handleDownload(tab, response)
         }
 
@@ -1092,6 +1098,7 @@ class BrowserActivity : Activity() {
             }
             refreshingTabs.remove(tab.id)
             uncoverStale(tab)
+            releaseExtensionActions(tab)
             if (diagOn) {
                 diagLoadEvent(tab, "Gecko onPageStop success=$success")
                 diagLoadStarted.remove(tab.id)
@@ -2205,6 +2212,7 @@ class BrowserActivity : Activity() {
         tab.session = s
         tab.lostReason = null
         tab.started = false // 新会话：等它真正开始加载网页后再算
+        tab.holdExtensionActions = false // 新会话里没有上一页的角标
         diagLoadEvent(tab, "开始获取 GeckoRuntime")
         val runtime = Gecko.runtime(this)
         diagLoadEvent(tab, "GeckoRuntime 已就绪，开始 session.open")
@@ -2366,6 +2374,7 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        tab.holdExtensionActions = false
         dropParked(tab)
         uncoverStale(tab)
         tab.session?.let { PictureInPictureHost.closeForSource(it) }
@@ -3425,6 +3434,7 @@ class BrowserActivity : Activity() {
             return
         }
         uncoverStale(tab)
+        releaseExtensionActions(tab)
         tab.pendingUri = null
         tab.session?.stop()
         tab.loading = false
@@ -4986,6 +4996,7 @@ class BrowserActivity : Activity() {
         releaseBuiltInsForNewPage(tab)
         reloadSentAt.remove(tab.id)
         iconAfterLoad.remove(tab.id)
+        tab.holdExtensionActions = false
         deactivateSessionExtensionActions(s)
         if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, false)
         if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
@@ -5006,7 +5017,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 把停放的会话交还给当前标签（不挂载）。网页进程已被系统结束时丢掉它，返回 false。 */
-    private fun unpark(tab: Tab): Boolean {
+    private fun unpark(tab: Tab, holdActions: Boolean = false): Boolean {
         val s = tab.parked ?: return false
         if (tab.session != null || !s.isOpen) {
             dropParked(tab)
@@ -5014,6 +5025,7 @@ class BrowserActivity : Activity() {
         }
         tab.parked = null
         tab.session = s
+        tab.holdExtensionActions = holdActions
         activateSessionExtensionActions(s)
         if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
         return true
@@ -5102,9 +5114,9 @@ class BrowserActivity : Activity() {
         }
         tab.pendingUri = uri
         // 停在起始页时留下的会话接着用；没有会话时 startLoad 里直接新建，不再等帧
-        if (unpark(tab) && old == null && tab === current) {
-            // 只有 # 后面不同是页内跳转，没有新网页可等，不盖
-            val inPage = uri.contains('#') && leftPage?.substringBefore('#') == uri.substringBefore('#')
+        // 只有 # 后面不同是页内跳转，没有新网页可等：不盖白层，扩展回调也立即接上
+        val inPage = uri.contains('#') && leftPage?.substringBefore('#') == uri.substringBefore('#')
+        if (unpark(tab, holdActions = !inPage) && old == null && tab === current) {
             if (!inPage) {
                 tab.coverStale = true
                 syncStaleCover()
@@ -6175,9 +6187,18 @@ class BrowserActivity : Activity() {
      * 后台标签不再持续向 Activity 回传工具栏动作状态。
      */
     private fun activateSessionExtensionActions(session: GeckoSession) {
+        // 还在等新网页提交：切标签、读完扩展列表等路径也不能提前接上
+        if (tabs.any { it.holdExtensionActions && it.session === session }) return
         for (extension in installedExtensions.values) {
             session.webExtensionController.setActionDelegate(extension, extensionActionDelegate)
         }
+    }
+
+    /** 新网页已提交（或这次加载不会换页了）：补接扩展角标回调。后台标签等切回时由 selectTab 接。 */
+    private fun releaseExtensionActions(tab: Tab) {
+        if (!tab.holdExtensionActions) return
+        tab.holdExtensionActions = false
+        if (tab === current) tab.session?.let { activateSessionExtensionActions(it) }
     }
 
     private fun deactivateSessionExtensionActions(session: GeckoSession) {
@@ -6331,6 +6352,7 @@ class BrowserActivity : Activity() {
         }
         if (diagOn) diagEvent("点击扩展图标 ${extension.id}")
         extensionPopupAnchor = anchor
+        releaseExtensionActions(tab)
         action.click()
     }
 
