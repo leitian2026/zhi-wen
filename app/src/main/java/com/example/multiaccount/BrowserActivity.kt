@@ -2319,7 +2319,7 @@ class BrowserActivity : Activity() {
     }
 
     /** 网页（target=_blank / window.open）新开的、从没画出过内容的标签：它只是为了触发下载而存在的空白页。 */
-    private fun isBlankDownloadTab(tab: Tab) = tab.openerId != null && !tab.hadContent && tabs.contains(tab)
+    private fun isBlankDownloadTab(tab: Tab) = tab.openerId != null && !tab.openerRestored && !tab.hadContent && tabs.contains(tab)
 
     /** 开始下载；如果触发下载的是空白页标签，把它关掉（会话留到下载结束再关，免得中断正在读的数据流）。 */
     private fun beginDownload(tab: Tab, response: WebResponse, name: String) {

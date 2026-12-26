@@ -409,3 +409,9 @@
 - 切换页建可见卡片且内存里没有图时，后台读这一张；没有文件的记在 `thumbMissing`，本次运行不反复读。
 - 删除：关标签 / 删账号（`forgetTabState`）、清网站数据（`wipePendingData`）、恢复备份（`clearSnapshots`）、启动恢复标签后清孤儿（`pruneThumbs`）。新增移除标签的路径要走 `forgetTabState`。
 - 不进备份。没有定时器和后台工作。没法编译验证，要实机测。
+
+## 保存打开来源标签（0.24.10，以此为准）
+
+- `Tab.openerId` 随标签列表保存（键 `opener`，带 `changed`），旧描述“不保存”作废。
+- 读回来的置 `openerRestored`：`isBlankDownloadTab` 排除它，因为 `hadContent` 不保存，否则重启后可能把正常标签当空白下载页关掉。
+- 没有定时器和后台工作。没法编译验证，要实机测。

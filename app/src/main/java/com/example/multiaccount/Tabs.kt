@@ -138,8 +138,16 @@ class Tab(val id: String, val envId: String, url: String?) {
         }
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
-    /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。不保存。 */
+    /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。随标签列表保存。 */
     var openerId: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
+    /** [openerId] 是重启后读回来的：这种标签不算“下载用的空白页”（[hadContent] 不保存，会误判）。 */
+    var openerRestored = false
     /** 网页用 window.open 要来的新会话，还在等 Gecko 把它打开；打开后再挂到 GeckoView 上。不保存。 */
     var awaitingOpen = false
     /** 切换页用的缩略图：最近一次在这个标签里打开切换页时截的。这里是内存副本，磁盘上另存一份（[TabStore.saveThumb]）。 */
@@ -249,6 +257,7 @@ class TabStore(context: Context) {
         val homeFrom: String?,
         val homeTitle: String?,
         val homeViaBack: Boolean,
+        val openerId: String?,
         val stateDirty: Boolean,
         val state: GeckoSession.SessionState?,
         val stateVersion: Long,
@@ -421,6 +430,8 @@ class TabStore(context: Context) {
                     tab.homeTitle = o.optString("homeTitle", "").ifEmpty { null }
                     tab.homeViaBack = o.optBoolean("homeViaBack", false)
                 }
+                tab.openerId = o.optString("opener", "").ifEmpty { null }
+                tab.openerRestored = tab.openerId != null
                 if (o.has("sessionState")) legacy = true
                 val old = if (o.has("sessionState")) {
                     o.optString("sessionState", "")
@@ -477,6 +488,7 @@ class TabStore(context: Context) {
                 homeFrom = tab.homeFrom,
                 homeTitle = tab.homeTitle,
                 homeViaBack = tab.homeViaBack,
+                openerId = tab.openerId,
                 stateDirty = tab.sessionStateDirty,
                 state = tab.sessionState,
                 stateVersion = tab.sessionStateVersion,
@@ -511,6 +523,7 @@ class TabStore(context: Context) {
                 o.put("homeTitle", snapshot.homeTitle ?: "")
                 o.put("homeViaBack", snapshot.homeViaBack)
             }
+            if (snapshot.openerId != null) o.put("opener", snapshot.openerId)
             arr.put(o)
             if (!snapshot.stateDirty) continue
             val json = snapshot.cachedStateJson
@@ -566,7 +579,8 @@ class TabStore(context: Context) {
                     tab.dohErrorPage == snapshot.dohErrorPage &&
                     tab.homeFrom == snapshot.homeFrom &&
                     tab.homeTitle == snapshot.homeTitle &&
-                    tab.homeViaBack == snapshot.homeViaBack
+                    tab.homeViaBack == snapshot.homeViaBack &&
+                    tab.openerId == snapshot.openerId
                 ) {
                     tab.changed = false
                 }
