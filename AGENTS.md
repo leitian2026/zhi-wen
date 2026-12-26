@@ -380,3 +380,8 @@
 
 - 从起始页打开网址且接着用停放会话时，`Tab.coverStale` + `syncStaleCover` 盖白层。内核的 `coverUntilFirstPaint` 会被旧网页的重绘撤掉，不能单靠它。
 - 撤掉：`onPageStart` 之后的 `onFirstContentfulPaint`，兜底 `onPageStop`；下载、外部链接、停止加载、关会话、进程退出时也撤。没有定时器。
+
+## 上下半屏返回手势（0.24.5）
+
+- 系统返回手势从窗口下半部分的左右边缘滑出时：网页直接 `goHome()`（之后普通返回可回到该网页），已在起始页则退到后台。上半部分、返回键、无法识别位置时行为不变。全屏、弹窗、下载 / 书签页、标签切换页、地址栏编辑、页内查找打开时，上下都只关闭它。
+- 判断依据（`takeLowerEdgeSwipe`）：最近一次按下位于 `systemGestureInsets` 的左右边缘内，且该触摸收到过 `ACTION_CANCEL`（系统接管）。Android 10 以下不区分。没有定时器和后台工作。没法编译验证，要实机测。

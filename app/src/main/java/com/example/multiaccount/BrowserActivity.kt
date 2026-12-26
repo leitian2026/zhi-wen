@@ -185,6 +185,11 @@ class BrowserActivity : Activity() {
     /** 最近一次手指按下的屏幕坐标（只在 ACTION_DOWN 时记两个数），长按菜单用它定位。 */
     private var lastDownX = -1f
     private var lastDownY = -1f
+
+    /** 最近一次按下的窗口内坐标，以及这次触摸是否被系统接管（返回手势）。用来区分上 / 下半屏返回。 */
+    private var downWindowX = 0f
+    private var downWindowY = 0f
+    private var touchTakenOver = false
     private lateinit var startPage: View
     private lateinit var startPageContent: LinearLayout
     private lateinit var startTitle: TextView
@@ -1708,9 +1713,14 @@ class BrowserActivity : Activity() {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
             lastDownX = ev.rawX
             lastDownY = ev.rawY
+            downWindowX = ev.x
+            downWindowY = ev.y
+            touchTakenOver = false
             multiTouch = false
         } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             multiTouch = true // 双指缩放不算滑动
+        } else if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touchTakenOver = true
         }
         if (!::browserLayout.isInitialized) return super.dispatchTouchEvent(ev)
         // 工具栏跟手滚动：要在分发给网页之前移动
@@ -1785,8 +1795,25 @@ class BrowserActivity : Activity() {
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) listPage.post { layoutListPanel() }
     }
 
+    /**
+     * 这次返回是不是从窗口下半部分的左右边缘滑出来的。读一次就作废。
+     * 三键导航没有左右手势区域（insets 为 0），系统没把这次触摸交给应用时也判为否，都按普通返回处理。
+     */
+    private fun takeLowerEdgeSwipe(): Boolean {
+        val takenOver = touchTakenOver
+        touchTakenOver = false
+        if (!takenOver || multiTouch || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val root = window.decorView
+        @Suppress("DEPRECATION")
+        val edges = root.rootWindowInsets?.systemGestureInsets ?: return false
+        val fromLeft = edges.left > 0 && downWindowX <= edges.left
+        val fromRight = edges.right > 0 && downWindowX >= root.width - edges.right
+        return (fromLeft || fromRight) && downWindowY > root.height / 2f
+    }
+
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onBackPressed() {
+        val lowerSwipe = takeLowerEdgeSwipe()
         if (webFullScreen) {
             exitWebFullScreen()
             return
@@ -1820,6 +1847,11 @@ class BrowserActivity : Activity() {
         }
         val tab = current
         val s = tab?.session
+        if (lowerSwipe) {
+            // 下半屏手势：网页直接回起始页（之后普通返回可回到这个网页）；已经在起始页则退到后台
+            if (tab?.url != null) goHome() else if (!moveTaskToBack(true)) super.onBackPressed()
+            return
+        }
         if (tab != null && tab.atHome && !tab.homeViaBack) {
             // 点主页进的起始页：返回回到离开的网页
             restoreFromHome(tab)
