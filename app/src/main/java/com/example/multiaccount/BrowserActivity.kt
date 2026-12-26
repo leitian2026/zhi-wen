@@ -281,6 +281,7 @@ class BrowserActivity : Activity() {
     private lateinit var addTabButton: View
     private lateinit var tabletBack: ImageView
     private lateinit var tabletForward: ImageView
+    private lateinit var tabletHome: ImageView
     /** 只在平板布局下显示的工具栏按钮。 */
     private val tabletOnly = ArrayList<View>()
     private val tabViews = HashMap<String, StripTab>()
@@ -3774,13 +3775,12 @@ class BrowserActivity : Activity() {
             setOnClickListener { current?.let { openTab(it.envId, startUrl()) } }
         }
 
-        // 平板：后退 前进 主页（手机上隐藏，手机用底栏）
+        // 平板：后退 前进（手机上隐藏，手机用底栏）
         tabletBack = iconButton(Icon.Kind.BACK, "后退") { goBack() }
         tabletForward = iconButton(Icon.Kind.FORWARD, "前进") { goForward() }
         setNavEnabled(tabletBack, false)
         setNavEnabled(tabletForward, false)
-        val home = iconButton(Icon.Kind.HOME, "主页") { goHome() }
-        for (b in listOf(tabletBack, tabletForward, home)) {
+        for (b in listOf(tabletBack, tabletForward)) {
             bar.addView(b, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
             b.visibility = View.GONE
             tabletOnly.add(b)
@@ -3880,6 +3880,11 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+        // 平板：主页在地址栏和账号按钮之间（手机上隐藏）
+        tabletHome = iconButton(Icon.Kind.HOME, "主页") { goHome() }
+        bar.addView(tabletHome, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+        tabletHome.visibility = View.GONE
+        tabletOnly.add(tabletHome)
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
@@ -4319,7 +4324,7 @@ class BrowserActivity : Activity() {
         chipPlacedWide = wide
         tablet = wide
         val vis = if (wide) View.VISIBLE else View.GONE
-        // 平板把账号标识放到地址栏之后、刷新按钮之前；手机仍留在最左侧。
+        // 平板把账号标识放到主页按钮之后、刷新按钮之前；手机仍留在最左侧。
         if (moveChip) {
             topBar.removeView(chip)
             val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
