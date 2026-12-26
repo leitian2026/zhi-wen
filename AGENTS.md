@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 0.23.4 状态显示：网页左下角小标签显示“内核加载中 / 网页连接中 / 网页加载中 / 加载失败”（`updateLoadStatus`，由 `updatePageTime` 带动；把 `tab.loading` 置 false 的地方要调它；工具栏收起时位置由 `AutoHideLayout.bottomOverlay` 跟着移动）；正在播放的标签条文字前加 ♪（`setMediaPlaying`）；切换页账号名后显示播放中 / 未加载 / 桌面版 / 禁用 JS（建卡片时读一次）；菜单“下载（N）”点开菜单时数一次；盾牌弹层显示 DoH 开关状态。全部事件驱动，没有后台工作。
 - 0.23.2：工具栏的账号按钮，默认编号账号（`DEFAULT_ENV_NAME`）显示为 18dp 账号色实心圆 + 白色数字，点按范围 36dp（手机、平板相同）；改过名的账号仍是圆点 + 名称。样式在 `bindChip`。
 - 0.23.0：菜单“整页长截图”（`GeckoView.captureFullPage`，经系统保存界面写 PNG）；`MediaDelegate.onRecordingStatusChanged` 在地址栏左侧提示摄像头 / 麦克风使用中；启动后停在起始页时调一次 `GeckoRuntime.warmUp()`。`GeckoWebExecutor.speculativeConnect` 不带账号 contextId，建的连接账号标签用不上，不要用。
 - 0.22.50：启动内核时设 `network.http.close_connections_on_background=true`（默认 false）。进后台时内核停止复用 HTTP/2、HTTP/3 长连接，回前台后新建连接。用于解决“放后台回来第一次打开慢”，实机效果待确认。0.22.51：设置“连接”分组加开关“退后台断开长连接”（`close_connections_on_background`，默认开；关掉清除内核用户值）。

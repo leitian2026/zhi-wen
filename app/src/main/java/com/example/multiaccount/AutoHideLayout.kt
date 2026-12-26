@@ -41,6 +41,8 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
     private var startX = 0f
     private var startY = 0f
     private var startPageY = 0f
+    /** 贴在网页视图左下角的浮层：随工具栏收起 / 展开移动，保持在可见区域内。 */
+    var bottomOverlay: View? = null
     private var topExtra = 0
     private var bottomExtra = 0
     private var appliedMax = 0
@@ -347,6 +349,7 @@ class AutoHideLayout(context: Context) : LinearLayout(context) {
         offset = offset.coerceIn(0f, scrollRange())
         val f = fraction()
         p.translationY = topExtra * (1f - f)
+        bottomOverlay?.translationY = -(topExtra + bottomExtra) * (1f - f)
         val pageIndex = indexOfChild(p)
         for (i in 0 until childCount) {
             if (i == pageIndex) continue

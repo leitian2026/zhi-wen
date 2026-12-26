@@ -147,6 +147,7 @@ class BrowserActivity : Activity() {
     private val sitePermissionRequestCode = 4862
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
     private lateinit var pageTimeText: TextView
+    private lateinit var loadStatusText: TextView
     private var pageTimeShown: String? = null
     /** 地址框里给耗时文字固定预留的宽度（像素）。 */
     private var pageTimeWidth = 0
@@ -683,19 +684,19 @@ class BrowserActivity : Activity() {
 
         // 只记状态：是否保活在切标签 / 退后台 / 回前台时决定，播放列表换集的短暂暂停不会被立刻停掉
         override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
-            if (tab.session === session) tab.mediaPlaying = true
+            if (tab.session === session) setMediaPlaying(tab, true)
         }
 
         override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
-            if (tab.session === session) tab.mediaPlaying = false
+            if (tab.session === session) setMediaPlaying(tab, false)
         }
 
         override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
-            if (tab.session === session) tab.mediaPlaying = false
+            if (tab.session === session) setMediaPlaying(tab, false)
         }
 
         override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
-            if (tab.session === session) tab.mediaPlaying = false
+            if (tab.session === session) setMediaPlaying(tab, false)
         }
     }
 
@@ -2042,6 +2043,8 @@ class BrowserActivity : Activity() {
         tab.started = false
         tab.progress = 0
         tab.reloadOnSelect = tab.url != null
+        updatePageTime(tab)
+        updateStripLabel(tab)
 
         extensionSessionActions.remove(session)
         translationInjector.cancel(tab.id)
@@ -2103,6 +2106,7 @@ class BrowserActivity : Activity() {
             .build()
         tab.mediaPlaying = false
         tab.mediaHeld = false
+        updateStripLabel(tab)
         val s = GeckoSession(settings)
         if (tab.noJs) s.settings.setAllowJavascript(false)
         s.setNavigationDelegate(NavDelegate(tab))
@@ -2198,6 +2202,11 @@ class BrowserActivity : Activity() {
 
     /** 新窗口会话已经由 Gecko 打开（有回调来了）：如果它是当前标签，现在挂到 GeckoView 上。 */
     private fun sessionOpened(tab: Tab, session: GeckoSession) {
+        // 本进程第一次收到网页事件：内核已经起来了（内核没有单独的“启动完成”回调）
+        if (!engineResponded) {
+            engineResponded = true
+            updateLoadStatus(current)
+        }
         if (!tab.awaitingOpen) return
         tab.awaitingOpen = false
         if (tab === current && tab.session === session) {
@@ -2323,6 +2332,7 @@ class BrowserActivity : Activity() {
         // 关闭会话也代表这条导航已被终止；不能等待永远不会到来的 onPageStop。
         tab.pendingUri = null
         tab.loading = false
+        updatePageTime(tab)
         tab.finishInBackground = false
         reloadSentAt.remove(tab.id)
         syncBackgroundTaskScheduler()
@@ -2355,6 +2365,7 @@ class BrowserActivity : Activity() {
         updateRecordingBadge()
         tab.mediaPlaying = false
         tab.mediaHeld = false
+        updateStripLabel(tab)
         tab.awaitingOpen = false
         tab.canGoBack = false
         tab.canGoForward = false
@@ -2915,6 +2926,17 @@ class BrowserActivity : Activity() {
         switcherEmpty.visibility = if (tabs.isEmpty()) View.VISIBLE else View.GONE
     }
 
+    /** 切换页卡片账号名后面的状态；建卡片时读一次。 */
+    private fun tabStateSuffix(tab: Tab): String {
+        if (tab.url == null) return ""
+        val out = StringBuilder()
+        if (tab.mediaPlaying) out.append(" · ♪ 播放中")
+        if (tab.session == null) out.append(" · 未加载")
+        if (isDesktopShown(tab)) out.append(" · 桌面版")
+        if (tab.noJs) out.append(" · 禁用 JS")
+        return out.toString()
+    }
+
     private fun tabCard(tab: Tab): View {
         val env = envs[tab.envId]
         val color = env?.color ?: BLUE
@@ -2956,7 +2978,7 @@ class BrowserActivity : Activity() {
         card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })
         val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         info.addView(TextView(this).apply {
-            text = env?.name ?: ""
+            text = (env?.name ?: "") + tabStateSuffix(tab)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(color)
@@ -3143,6 +3165,8 @@ class BrowserActivity : Activity() {
 
     /** 地址框里网址右侧显示当前标签的页面加载耗时；只在加载结束、切换标签、网址变化、地址栏焦点变化时由事件调用。 */
     private fun updatePageTime(tab: Tab?) {
+        // 状态标签比地址框先创建：冷启动的首个网页也能显示
+        updateLoadStatus(tab)
         if (!::pageTimeText.isInitialized) return
         if (tab != null && tab !== current) return
         val duration = tab?.let { pageLoadDurations[it.id] }
@@ -3153,6 +3177,26 @@ class BrowserActivity : Activity() {
             else -> null
         }
         applyPageTime(value)
+    }
+
+    /** 网页左下角的状态：内核加载中 / 网页连接中 / 网页加载中 / 加载失败；其他时候隐藏。文字没变不动。 */
+    private fun updateLoadStatus(tab: Tab?) {
+        if (!::loadStatusText.isInitialized) return
+        if (tab != null && tab !== current) return
+        val value = when {
+            tab == null || tab.url == null -> null
+            tab.dohErrorPage || tab.blockedPage -> "加载失败"
+            !tab.loading -> null
+            !engineResponded -> "内核加载中"
+            !tab.started -> "网页连接中"
+            else -> "网页加载中"
+        }
+        if (value == null) {
+            if (loadStatusText.visibility != View.GONE) loadStatusText.visibility = View.GONE
+            return
+        }
+        if (!TextUtils.equals(loadStatusText.text, value)) loadStatusText.text = value
+        if (loadStatusText.visibility != View.VISIBLE) loadStatusText.visibility = View.VISIBLE
     }
 
     /** 输入网址时不显示耗时。宽度固定预留，这里只改文字和可见性，不让地址框重新排版；文字没变不动。 */
@@ -3332,6 +3376,7 @@ class BrowserActivity : Activity() {
         tab.pendingUri = null
         tab.session?.stop()
         tab.loading = false
+        updatePageTime(tab)
         pageLoadStartedAt.remove(tab.id)
         syncBackgroundTaskScheduler()
         tab.progress = 0
@@ -3463,6 +3508,19 @@ class BrowserActivity : Activity() {
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         browser.bind(pageFrame, geckoView) { canAutoHideBars() }
+        // 加载状态小标签：要在发出首个网页请求之前创建；不拦截触摸
+        loadStatusText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(INK)
+            maxLines = 1
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = rounded(Color.WHITE, 8).apply { setStroke(dp(1), Color.rgb(228, 232, 237)) }
+            visibility = View.GONE
+        }
+        pageFrame.addView(loadStatusText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
+        ).apply { setMargins(dp(8), 0, 0, dp(8)) })
+        browser.bottomOverlay = loadStatusText
 
         // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
         selectionBar = SelectionBar(
@@ -3475,6 +3533,7 @@ class BrowserActivity : Activity() {
             onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
         )
         startPreparedStartupTab()
+        updateLoadStatus(current)
 
         // 网页请求已经发出，再创建不参与请求的工具栏、翻译栏和起始页。
         browser.addView(buildTabStrip(), 0, LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
@@ -4431,10 +4490,17 @@ class BrowserActivity : Activity() {
         tabsRow.removeView(c.root)
     }
 
+    /** 播放状态变了：只改这一个标签条文字；切换页在打开时读取。 */
+    private fun setMediaPlaying(tab: Tab, playing: Boolean) {
+        if (tab.mediaPlaying == playing) return
+        tab.mediaPlaying = playing
+        updateStripLabel(tab)
+    }
+
     /** 只更新这一个标签的文字。 */
     private fun updateStripLabel(tab: Tab) {
         val c = tabViews[tab.id] ?: return
-        val text = (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
+        val text = (if (tab.mediaPlaying) "♪ " else "") + (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
         if (c.label.text.toString() != text) c.label.text = text
     }
 
@@ -6362,10 +6428,11 @@ class BrowserActivity : Activity() {
         val hasSession = tab?.session != null
         val chatAvailable = hasPage && !tab!!.desktop && youtubeLiveChatUrl(tab.url.orEmpty()) != null
         val desktopNow = tab != null && isDesktopShown(tab)
+        val activeDownloads = DownloadCenter.items.count { it.state == DownloadItem.RUNNING }
         val topCells = listOf(
             MenuCell(MENU_BOOKMARKS, "书签", Icon.Kind.STAR_FILLED, BLUE),
             MenuCell(MENU_HISTORY, "历史记录", Icon.Kind.HISTORY, BLUE),
-            MenuCell(MENU_DOWNLOADS, "下载", Icon.Kind.DOWNLOAD, BLUE),
+            MenuCell(MENU_DOWNLOADS, if (activeDownloads > 0) "下载（$activeDownloads）" else "下载", Icon.Kind.DOWNLOAD, BLUE),
             MenuCell(MENU_SETTINGS, "设置", Icon.Kind.GEAR, BLUE)
         )
         // 内置功能顺序固定。不可用项仍占据原格子，避免后续图标因页面状态变化而移动。
@@ -6612,6 +6679,12 @@ class BrowserActivity : Activity() {
             textSize = 12f
             setTextColor(if (enabled && hasSite && !excluded) Color.rgb(35, 130, 85) else MUTED)
             setPadding(0, dp(5), 0, dp(12))
+        }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(TextView(this).apply {
+            text = if (BrowserPrefs.dohEnabled(this@BrowserActivity)) "安全 DNS（DoH）：已开启" else "安全 DNS（DoH）：未开启"
+            textSize = 12f
+            setTextColor(MUTED)
+            setPadding(0, 0, 0, dp(8))
         }, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun addSwitch(title: String, detail: String, checked: Boolean, switchEnabled: Boolean = true, onChanged: (Boolean) -> Unit) {
             val row = LinearLayout(this).apply {
@@ -9300,6 +9373,8 @@ class BrowserActivity : Activity() {
 
         /** 本进程是否已经走过一次 onCreate：重建界面时不再记“进程启动到 onCreate”。 */
         private var startupTimed = false
+        /** 本进程是否收到过内核的网页事件。 */
+        private var engineResponded = false
         private const val REQ_DIAG_EXPORT = 4712
         private const val REQ_PAGE_SHOT = 4790
         private const val PAGE_SHOT_FILE = "page_shot.png"
