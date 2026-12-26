@@ -147,7 +147,6 @@ class BrowserActivity : Activity() {
     private val sitePermissionRequestCode = 4862
     /** 地址框里网址右侧的页面加载耗时（手机、平板共用）；pageTimeShown 是当前实际显示的文字，null = 不显示。 */
     private lateinit var pageTimeText: TextView
-    private lateinit var loadStatusText: TextView
     private var pageTimeShown: String? = null
     /** 地址框里给耗时文字固定预留的宽度（像素）。 */
     private var pageTimeWidth = 0
@@ -2205,7 +2204,7 @@ class BrowserActivity : Activity() {
         // 本进程第一次收到网页事件：内核已经起来了（内核没有单独的“启动完成”回调）
         if (!engineResponded) {
             engineResponded = true
-            updateLoadStatus(current)
+            updatePageTime(current)
         }
         if (!tab.awaitingOpen) return
         tab.awaitingOpen = false
@@ -3165,38 +3164,19 @@ class BrowserActivity : Activity() {
 
     /** 地址框里网址右侧显示当前标签的页面加载耗时；只在加载结束、切换标签、网址变化、地址栏焦点变化时由事件调用。 */
     private fun updatePageTime(tab: Tab?) {
-        // 状态标签比地址框先创建：冷启动的首个网页也能显示
-        updateLoadStatus(tab)
         if (!::pageTimeText.isInitialized) return
         if (tab != null && tab !== current) return
         val duration = tab?.let { pageLoadDurations[it.id] }
         val value = when {
             tab == null || tab.url == null -> null
-            tab.loading -> null
+            tab.dohErrorPage || tab.blockedPage -> "加载失败"
+            tab.loading && !engineResponded -> "内核加载中"
+            tab.loading && !tab.started -> "网页连接中"
+            tab.loading -> "网页加载中"
             duration != null -> formatPageDuration(duration)
             else -> null
         }
         applyPageTime(value)
-    }
-
-    /** 网页左下角的状态：内核加载中 / 网页连接中 / 网页加载中 / 加载失败；其他时候隐藏。文字没变不动。 */
-    private fun updateLoadStatus(tab: Tab?) {
-        if (!::loadStatusText.isInitialized) return
-        if (tab != null && tab !== current) return
-        val value = when {
-            tab == null || tab.url == null -> null
-            tab.dohErrorPage || tab.blockedPage -> "加载失败"
-            !tab.loading -> null
-            !engineResponded -> "内核加载中"
-            !tab.started -> "网页连接中"
-            else -> "网页加载中"
-        }
-        if (value == null) {
-            if (loadStatusText.visibility != View.GONE) loadStatusText.visibility = View.GONE
-            return
-        }
-        if (!TextUtils.equals(loadStatusText.text, value)) loadStatusText.text = value
-        if (loadStatusText.visibility != View.VISIBLE) loadStatusText.visibility = View.VISIBLE
     }
 
     /** 输入网址时不显示耗时。宽度固定预留，这里只改文字和可见性，不让地址框重新排版；文字没变不动。 */
@@ -3508,19 +3488,6 @@ class BrowserActivity : Activity() {
         pageFrame.addView(geckoView, FrameLayout.LayoutParams(MATCH, MATCH))
         browser.addView(pageFrame, LinearLayout.LayoutParams(MATCH, 0, 1f))
         browser.bind(pageFrame, geckoView) { canAutoHideBars() }
-        // 加载状态小标签：要在发出首个网页请求之前创建；不拦截触摸
-        loadStatusText = TextView(this).apply {
-            textSize = 12f
-            setTextColor(INK)
-            maxLines = 1
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            background = rounded(Color.WHITE, 8).apply { setStroke(dp(1), Color.rgb(228, 232, 237)) }
-            visibility = View.GONE
-        }
-        pageFrame.addView(loadStatusText, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
-        ).apply { setMargins(dp(8), 0, 0, dp(8)) })
-        browser.bottomOverlay = loadStatusText
 
         // 会话创建需要选项条委托；先装好委托，立即发出冷启动网页请求。
         selectionBar = SelectionBar(
@@ -3533,11 +3500,12 @@ class BrowserActivity : Activity() {
             onCopied = { if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show() }
         )
         startPreparedStartupTab()
-        updateLoadStatus(current)
 
         // 网页请求已经发出，再创建不参与请求的工具栏、翻译栏和起始页。
         browser.addView(buildTabStrip(), 0, LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), 1, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // 首个网页请求发出时地址框还没建好：建好后补一次状态
+        updatePageTime(current)
         buildUrlActionsBar()
         browser.addView(buildTranslateBar(), 2, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -3825,14 +3793,14 @@ class BrowserActivity : Activity() {
         }
         // 页面加载耗时：叠在地址框里、星星左边；不拦截触摸，点它等于点地址框
         pageTimeText = TextView(this).apply {
-            textSize = 11f
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, urlInput.textSize)
             setTextColor(Color.BLACK)
             maxLines = 1
             gravity = Gravity.END
             includeFontPadding = false
             visibility = View.INVISIBLE
         }
-        pageTimeWidth = (pageTimeText.paint.measureText("88.888秒") + 0.5f).toInt() + 1
+        pageTimeWidth = (maxOf(pageTimeText.paint.measureText("88.888秒"), pageTimeText.paint.measureText("网页加载中")) + 0.5f).toInt() + 1
         insecureText = TextView(this).apply {
             text = "不安全"
             textSize = 11f
