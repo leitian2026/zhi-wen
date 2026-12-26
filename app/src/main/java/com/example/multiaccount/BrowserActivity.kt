@@ -199,6 +199,8 @@ class BrowserActivity : Activity() {
     /** 最近一次按下事件的时间（uptimeMillis），只给返回手势诊断用。 */
     private var downEventAt = 0L
     private var touchTakenOver = false
+    /** Android 14 起：正在执行的这次返回是不是从下半屏边缘滑出的（按返回事件的起点判断）。 */
+    private var backFromLowerEdge = false
     private lateinit var startPage: View
     private lateinit var startPageContent: LinearLayout
     private lateinit var startTitle: TextView
@@ -1149,7 +1151,7 @@ class BrowserActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) registerBackProbe()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) registerBackCallback()
         val startupFrom = android.os.SystemClock.elapsedRealtime()
         // 标签偏好文件由系统在后台线程读入：最先发起，和内核启动重叠
         tabStore = TabStore(this)
@@ -1826,12 +1828,18 @@ class BrowserActivity : Activity() {
 
     /**
      * 这次返回是不是从窗口下半部分的左右边缘滑出来的。读一次就作废。
+     * Android 14 起用系统返回事件给的起点（见 [registerBackCallback]）；更旧的系统按触摸记录判断：
      * 三键导航没有左右手势区域（insets 为 0），系统没把这次触摸交给应用时也判为否，都按普通返回处理。
      */
     private fun takeLowerEdgeSwipe(): Boolean {
         if (diagOn) diagBackGesture()
         val takenOver = touchTakenOver
         touchTakenOver = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val lower = backFromLowerEdge
+            backFromLowerEdge = false
+            return lower
+        }
         if (!takenOver || multiTouch || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         val root = window.decorView
         @Suppress("DEPRECATION")
@@ -1862,17 +1870,22 @@ class BrowserActivity : Activity() {
 
     /**
      * Android 14 起清单里给本界面开了新返回机制，系统不再调用 [onBackPressed]，这里接过来照旧处理。
-     * 诊断模式下记下系统给的滑动起点，用来判断这台设备能不能区分上下半屏。
+     * 上下半屏按返回事件的起点高度区分：有些系统（如小米手势）不把这次触摸交给应用，只能靠它。
+     * 返回键、没收到开始事件、起点不在左右边缘时都按普通返回。
      */
     @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun registerBackProbe() {
+    private fun registerBackCallback() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(
             OnBackInvokedDispatcher.PRIORITY_DEFAULT,
             object : OnBackAnimationCallback {
                 private var started = false
+                private var fromLowerEdge = false
 
                 override fun onBackStarted(backEvent: BackEvent) {
                     started = true
+                    val fromSide = backEvent.swipeEdge == BackEvent.EDGE_LEFT ||
+                        backEvent.swipeEdge == BackEvent.EDGE_RIGHT
+                    fromLowerEdge = fromSide && backEvent.touchY > window.decorView.height / 2f
                     if (diagOn) diagEvent(
                         "返回事件开始：x=${backEvent.touchX}，y=${backEvent.touchY}，边=${backEvent.swipeEdge}，" +
                             "窗口=${window.decorView.width}x${window.decorView.height}"
@@ -1881,12 +1894,15 @@ class BrowserActivity : Activity() {
 
                 override fun onBackCancelled() {
                     started = false
+                    fromLowerEdge = false
                     if (diagOn) diagEvent("返回事件取消")
                 }
 
                 override fun onBackInvoked() {
-                    if (diagOn) diagEvent("返回事件执行：之前收到开始事件=$started")
+                    if (diagOn) diagEvent("返回事件执行：之前收到开始事件=$started，下半屏=$fromLowerEdge")
+                    backFromLowerEdge = fromLowerEdge
                     started = false
+                    fromLowerEdge = false
                     @Suppress("DEPRECATION")
                     onBackPressed()
                 }

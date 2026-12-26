@@ -431,3 +431,9 @@
 - 只给 `BrowserActivity` 开 `enableOnBackInvokedCallback`（应用级仍是 false）。Android 14+ 上系统不再调用 `onBackPressed`，由 `registerBackProbe` 注册的回调转调它；Android 13 及以下不变。
 - 浏览器主界面不能再靠 `KEYCODE_BACK` 处理返回；改返回逻辑仍改 `onBackPressed`。
 - 诊断模式记录 `onBackStarted` 的坐标和左右边。下半屏手势判断本身未改。没法编译验证，要实机测。
+
+## 按返回事件区分上下半屏（0.24.14，以此为准）
+
+- Android 14+：`registerBackCallback`（原 `registerBackProbe`）在 `onBackStarted` 里判断：从左右边缘滑出且起点 `touchY` 超过窗口高度一半 = 下半屏，`onBackInvoked` 时交给 `onBackPressed`。不再看触摸记录和 `ACTION_CANCEL`。
+- 返回键、没收到开始事件、手势取消都按普通返回。Android 13 及以下沿用 0.24.5 的判断。
+- 没法编译验证，要实机测左右两边、上下半屏和返回键。
