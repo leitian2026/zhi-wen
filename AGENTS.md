@@ -367,3 +367,11 @@
 
 - 设置页“网站进程隔离”两个互斥开关：全部不隔离（0）、只隔离重要网站（2）；都关 = 全部隔离（1，162 内核默认）。偏好 `browser_settings/isolation_strategy`。
 - `Gecko.applyIsolationStrategy` 用 `GeckoRuntimeSettings.setWebContentIsolationStrategy`（已对照 `FIREFOX_162_0_1_RELEASE` 源码）。只在启动内核（拨过开关时）、拨开关、恢复备份后调用。账号的 `contextId` 存储隔离不受影响。效果待实机对比。
+
+## 起始页保留会话、取消两帧等待（0.24.1，以此为准）
+
+- 本文旧描述“回起始页关掉会话”“新建会话先等两帧”作废。
+- `goHome`：网页已加载完成时把会话停放到 `Tab.parked`（不活跃、不挂 GeckoView，`session` 为 null，回调被忽略）。正在加载、错误页、摄像头 / 麦克风使用中、画中画来源照旧关闭。
+- 从起始页打开网址接着用停放的会话（历史接在后面，后退回到上一个网页）；直接后退回去不重新加载。
+- 停放会话计入后台上限（`trimBackground`），内存紧张、关标签、删账号、清网站数据、恢复备份时关闭。新增遍历 `session` 做清理的代码要同时处理 `parked`。
+- `load()` 直接调用 `startLoad`。没法编译验证，要实机看。

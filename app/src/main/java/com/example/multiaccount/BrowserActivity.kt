@@ -42,7 +42,6 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
-import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.graphics.Outline
@@ -1621,6 +1620,8 @@ class BrowserActivity : Activity() {
         if (level < TRIM_MEMORY_RUNNING_LOW) return
         for (tab in tabs) releaseTabThumb(tab)
         for (tab in tabs) {
+            // 内存紧张：停放的会话先关
+            dropParked(tab)
             if (tab !== current && tab.session != null && !holdsMedia(tab) &&
                 !PictureInPictureHost.isSource(tab.session!!)
             ) discardSession(tab)
@@ -1764,6 +1765,8 @@ class BrowserActivity : Activity() {
             t.session?.let { PictureInPictureHost.closeForSource(it) }
             t.session?.close()
             t.session = null
+            t.parked?.close()
+            t.parked = null
         }
         super.onDestroy()
     }
@@ -2324,6 +2327,7 @@ class BrowserActivity : Activity() {
 
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
+        dropParked(tab)
         tab.session?.let { PictureInPictureHost.closeForSource(it) }
         SiteMediaPermissionStore.originOf(tab.url)?.let { origin ->
             resetTemporaryLocationPermission(tab.envId, origin)
@@ -2577,12 +2581,13 @@ class BrowserActivity : Activity() {
     private fun trimBackground(limit: Int = MAX_BACKGROUND) {
         while (true) {
             val live = tabs.filter {
-                it.session != null && it !== current && !it.pinned && !holdsMedia(it) &&
-                    !PictureInPictureHost.isSource(it.session!!)
+                (it.session != null || it.parked != null) && it !== current && !it.pinned &&
+                    !holdsMedia(it) && it.session?.let { s -> PictureInPictureHost.isSource(s) } != true
             }
             if (live.size <= limit) return
             val victim = live.minByOrNull { it.lastUsed } ?: return
-            discardSession(victim)
+            // 停在起始页的标签只关停放的会话，保留“后退回去”的记录
+            if (victim.session == null) dropParked(victim) else discardSession(victim)
         }
     }
 
@@ -2717,7 +2722,7 @@ class BrowserActivity : Activity() {
                     t.restoringSessionState = false
                     t.changed = true
                     t.pendingUri = null
-                    if (t.session != null || t.loading) discardSession(t)
+                    if (t.session != null || t.parked != null || t.loading) discardSession(t)
                     t.reloadOnSelect = t.url != null
                     tabsChanged = true
                 }
@@ -4529,6 +4534,7 @@ class BrowserActivity : Activity() {
             // 只把会话从界面上摘下来，不 close（正在下载的数据流还连着它）；close 由下载线程结束后做
             tab.pendingUri = null
             tab.loading = false
+            dropParked(tab)
             val s = tab.session
             tab.session = null
             if (s != null) deactivateSessionExtensionActions(s)
@@ -4860,11 +4866,8 @@ class BrowserActivity : Activity() {
     }
 
     /**
-     * 主页：当前标签回到起始页（账号名 + 搜索框 + 快捷方式）。
-     * 关掉这个标签的会话（网页的连接、内存都释放，页面里的声音 / 视频停掉），网址和标题清空；
-     * 但把离开的网址记在 `Tab.homeFrom`，后退箭头保持可点，点它重新加载这个网址回到页面（`restoreFromHome`）。
-     * 网页自己的后退历史随会话丢失，登录状态在存储里，不受影响。
-     * viaBack：是在标签第一个页面按返回键退回来的，此时再按返回键退出应用。
+     * 回到起始页。加载完成的网页会话停放起来（不活跃，见 [parkSession]），其他情况关掉会话。
+     * 离开的网址记在 `Tab.homeFrom`，后退箭头保持可点，点它回到那个网页（`restoreFromHome`）。
      */
     private fun goHome(viaBack: Boolean = false) {
         val tab = current ?: return
@@ -4872,8 +4875,13 @@ class BrowserActivity : Activity() {
         closeFind()
         val from = tab.url?.takeUnless { it.startsWith("about:") }
         val fromTitle = tab.title
-        tab.pendingUri = null
-        discardSession(tab)
+        // 加载已完成的普通网页：会话留着，下次直接用；其他情况照旧关掉
+        if (from != null && canPark(tab)) {
+            parkSession(tab)
+        } else {
+            tab.pendingUri = null
+            discardSession(tab)
+        }
         tab.dohErrorPage = false
         tab.homeFrom = from
         tab.homeTitle = if (from != null) fromTitle else null
@@ -4885,10 +4893,85 @@ class BrowserActivity : Activity() {
         updateChrome()
     }
 
-    /** 从起始页回到离开的网页：重新创建会话并加载那个网址（和在起始页打开网址同一条路径）。 */
+    /** 只停放“加载完成、没在用摄像头 / 麦克风、不是画中画来源”的普通网页会话。 */
+    private fun canPark(tab: Tab): Boolean {
+        val s = tab.session ?: return false
+        return s.isOpen && !tab.loading && tab.pendingUri == null && !tab.awaitingOpen &&
+            !tab.reloadOnSelect && !tab.dohErrorPage && !tab.blockedPage && tab.recording == null &&
+            !PictureInPictureHost.isSource(s)
+    }
+
+    /** 把会话从标签和 GeckoView 上摘下来、设为不活跃，但不关闭。 */
+    private fun parkSession(tab: Tab) {
+        val s = tab.session ?: return
+        SiteMediaPermissionStore.originOf(tab.url)?.let { resetTemporaryLocationPermission(tab.envId, it) }
+        if (fullScreenSession === s) setWebFullScreen(s, false)
+        prompts.cancelPendingFile(s)
+        // 翻译 / 聊天状态按换页处理：清掉，没有别的标签在用就停用扩展
+        releaseBuiltInsForNewPage(tab)
+        reloadSentAt.remove(tab.id)
+        iconAfterLoad.remove(tab.id)
+        deactivateSessionExtensionActions(s)
+        if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, false)
+        if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
+        tab.parkedPermission = tab.trackingPermission
+        tab.parkedExcluded = tab.trackingProtectionExcluded
+        tab.parked = s
+        tab.session = null
+        tab.finishInBackground = false
+        tab.mediaPlaying = false
+        tab.mediaHeld = false
+        if (geckoView.session === s) {
+            selectionBar.hide()
+            geckoView.releaseSession()
+        }
+        s.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+        s.setActive(false)
+        syncBackgroundTaskScheduler()
+    }
+
+    /** 把停放的会话交还给当前标签（不挂载）。网页进程已被系统结束时丢掉它，返回 false。 */
+    private fun unpark(tab: Tab): Boolean {
+        val s = tab.parked ?: return false
+        if (tab.session != null || !s.isOpen) {
+            dropParked(tab)
+            return false
+        }
+        tab.parked = null
+        tab.session = s
+        activateSessionExtensionActions(s)
+        if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, true)
+        return true
+    }
+
+    /** 关掉停放的会话（标签、网址和“后退回去”的记录都保留）。 */
+    private fun dropParked(tab: Tab) {
+        val s = tab.parked ?: return
+        tab.parked = null
+        tab.parkedPermission = null
+        prompts.releaseUploads(tab.id)
+        s.close()
+    }
+
+    /** 从起始页回到离开的网页：停放的会话还在就直接接回，否则新建会话重新加载。 */
     private fun restoreFromHome(tab: Tab) {
         val url = tab.homeFrom ?: return
         val title = tab.homeTitle
+        if (unpark(tab)) {
+            // 原会话还在：直接接回，不重新加载
+            tab.url = url
+            tab.title = title
+            tab.trackingPermission = tab.parkedPermission
+            tab.trackingProtectionExcluded = tab.parkedExcluded
+            tab.parkedPermission = null
+            tab.homeFrom = null
+            tab.homeTitle = null
+            tab.homeViaBack = false
+            updateStripLabel(tab)
+            tab.session?.let { attach(it) }
+            updateChrome()
+            return
+        }
         load(tab, url)
         // load() 会清掉 homeFrom 并把标题置空：先用离开时的标题，页面加载后会被新标题回调覆盖
         tab.title = title
@@ -4929,8 +5012,6 @@ class BrowserActivity : Activity() {
         if (tab === current) updateLocation(tab)
         // 从起始页打开：网页区域还留着上一个网页的画面，盖白色；内核画出新页面时自动撤掉
         if (old == null && tab === current) geckoView.coverUntilFirstPaint(Color.WHITE)
-        // 需要新建会话时（第一次还要启动 Gecko 引擎）：等界面这一帧画完后的下一帧再做，
-        // 这样点击马上有反应，不会被重活卡住。两次一次性帧回调，没有定时器。
         tab.loading = true
         // load() 已经提交导航意图；不要等 Gecko onPageStart 才暂停后台任务。
         backgroundTaskScheduler.setForegroundLoading(true)
@@ -4944,21 +5025,9 @@ class BrowserActivity : Activity() {
             showConnectingProgress()
         }
         tab.pendingUri = uri
-        // 会话已经在（且已打开）：没有重活要让路，直接加载，不再白等两帧
-        if (tab.session != null && !tab.awaitingOpen) {
-            startLoad(tab, uri)
-            return
-        }
-        diagLoadEvent(tab, "已提交第一次 Choreographer 帧回调")
-        val choreographer = Choreographer.getInstance()
-        // 帧回调在当帧绘制之前执行：第一次回调后这一帧才画，第二次回调时界面反馈已经提交
-        choreographer.postFrameCallback {
-            diagLoadEvent(tab, "第一帧回调执行")
-            choreographer.postFrameCallback {
-                diagLoadEvent(tab, "第二帧回调执行，准备 startLoad")
-                startLoad(tab, uri)
-            }
-        }
+        // 停在起始页时留下的会话接着用；没有会话时 startLoad 里直接新建，不再等帧
+        unpark(tab)
+        startLoad(tab, uri)
     }
 
     private fun startLoad(tab: Tab, uri: String) {
@@ -7536,7 +7605,7 @@ class BrowserActivity : Activity() {
     private fun diagResume() {
         val tab = current ?: return
         val state = when {
-            tab.url == null -> "起始页，没有会话"
+            tab.url == null -> if (tab.parked != null) "起始页，会话停放" else "起始页，没有会话"
             tab.session != null -> "会话还在"
             else -> "会话不在：${tab.lostReason ?: "原因未记录"}"
         }

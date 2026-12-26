@@ -168,13 +168,21 @@ class Tab(val id: String, val envId: String, url: String?) {
     /** 这个标签里画出过网页内容（onFirstContentfulPaint 来过）。网页新开的标签只触发了下载、从没画过内容时，是“空白页”。不保存。 */
     var hadContent = false
     /**
-     * 点了“起始页”：会话已关掉，url 为 null（界面显示起始页），这里记着离开的网页的网址，
-     * 后退（箭头 / 手势）重新加载它。不保存。
+     * 点了“起始页”：url 为 null（界面显示起始页），这里记着离开的网页的网址，
+     * 后退（箭头 / 手势）回到它：会话还停着（[parked]）就直接接回，否则重新加载。不保存。
      */
     var homeFrom: String? = null
     var homeTitle: String? = null
     /** 起始页是按返回键从标签第一个页面退回来的：这时再按返回键退出应用，不再回到网页（否则永远退不出去）。不保存。 */
     var homeViaBack = false
+    /**
+     * 停在起始页时留着的会话（不活跃、不挂在 GeckoView 上）。这期间 [session] 为 null，
+     * 所以它的回调都会被忽略。接回或关闭后置 null。不保存。
+     */
+    var parked: GeckoSession? = null
+    /** 停放前当前网页的跟踪防护权限（url 置空时会被清掉），直接接回时还原。 */
+    var parkedPermission: ContentPermission? = null
+    var parkedExcluded = false
     /** 现在显示的是起始页，并且有可以后退回去的网页。 */
     val atHome: Boolean get() = url == null && homeFrom != null
 }
