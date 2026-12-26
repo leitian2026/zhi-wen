@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 0.23.6 启动性能配置：`app/src/main/baseline-prof.txt`（应用自身和 GeckoView 的 Java 代码）加依赖 `androidx.profileinstaller:1.4.1`。这是“不引入 androidx”的唯一例外（只用于装配置文件，代码里不直接调用）。库在每次安装 / 更新后首次启动时做一次性写入；系统在空闲充电时才据此预编译。只影响 Java / Kotlin 代码，不影响原生内核。
 - 0.23.5 状态显示：地址框耗时位置显示“内核加载中 / 网页连接中 / 网页加载中 / 加载失败”，加载成功后显示耗时，字号和地址一致（`updatePageTime`；把 `tab.loading` 置 false 的地方要调它）；正在播放的标签条文字前加 ♪（`setMediaPlaying`）；切换页账号名后显示播放中 / 未加载 / 桌面版 / 禁用 JS（建卡片时读一次）；菜单“下载（N）”点开菜单时数一次；盾牌弹层显示 DoH 开关状态。全部事件驱动，没有后台工作。
 - 0.23.2：工具栏的账号按钮，默认编号账号（`DEFAULT_ENV_NAME`）显示为 18dp 账号色实心圆 + 白色数字，点按范围 36dp（手机、平板相同）；改过名的账号仍是圆点 + 名称。样式在 `bindChip`。
 - 0.23.0：菜单“整页长截图”（`GeckoView.captureFullPage`，经系统保存界面写 PNG）；`MediaDelegate.onRecordingStatusChanged` 在地址栏左侧提示摄像头 / 麦克风使用中；启动后停在起始页时调一次 `GeckoRuntime.warmUp()`。`GeckoWebExecutor.speculativeConnect` 不带账号 contextId，建的连接账号标签用不上，不要用。

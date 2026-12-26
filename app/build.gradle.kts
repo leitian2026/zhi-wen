@@ -18,8 +18,8 @@ android {
         applicationId = "com.example.multiaccount"
         minSdk = 26
         targetSdk = 36
-        versionCode = 207
-        versionName = "0.23.5"
+        versionCode = 208
+        versionName = "0.23.6"
         buildConfigField("String", "GECKO_VERSION", "\"$geckoVersion\"")
 
         // GeckoView 的 AAR 含多个 CPU 架构，只打 arm64，APK 小很多
@@ -76,4 +76,6 @@ dependencies {
     implementation("org.mozilla.geckoview:geckoview-omni:$geckoVersion")
     // 坚果云（WebDAV）同步用；版本和互传项目一致
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 侧载安装的 APK 要靠它把 src/main/baseline-prof.txt 交给系统做预编译
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

@@ -1,0 +1,6 @@
+HSPLcom/example/multiaccount/**->**(**)**
+Lcom/example/multiaccount/**;
+HSPLorg/mozilla/geckoview/**->**(**)**
+Lorg/mozilla/geckoview/**;
+HSPLorg/mozilla/gecko/**->**(**)**
+Lorg/mozilla/gecko/**;
