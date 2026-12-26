@@ -87,6 +87,7 @@ import org.mozilla.gecko.util.ImageResource
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Collator
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Collections
@@ -150,6 +151,8 @@ class BrowserActivity : Activity() {
     private var pageTimeWidth = 0
     /** 地址框左侧的“不安全”标记：只在显示 http:// 网页且没在输入时出现。 */
     private lateinit var insecureText: TextView
+    private lateinit var recordingText: TextView
+    private var pageShotBusy = false
     private var insecureWidth = 0
     /** 界面上已经显示的标签数、账号名（含颜色）：没变就不重设。 */
     private var shownTabCount = -1
@@ -1178,6 +1181,10 @@ class BrowserActivity : Activity() {
         if (BrowserPrefs.builtinMayBeEnabled(this) || BrowserPrefs.userExtensionsMayBeEnabled(this)) {
             requestInstalledExtensionsLoad()
         }
+        // 启动后停在起始页：先把网页进程启动好；有网页要加载时不做，避免影响打开网页
+        if (current?.url == null) {
+            window.decorView.post { if (!isDestroyed && current?.url == null) Gecko.runtime(this).warmUp() }
+        }
     }
 
     /** 网页导航空闲后才执行数据预热；书签读取与界面应用分成两个可让出调度权的阶段。 */
@@ -1637,6 +1644,10 @@ class BrowserActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (geckoActivityResultDelegate?.onActivityResult(requestCode, resultCode, data) == true) return
         if (prompts.onFileResult(requestCode, resultCode, data)) return
+        if (requestCode == REQ_PAGE_SHOT) {
+            writePageShot(resultCode, data)
+            return
+        }
         if (requestCode == REQ_DIAG_EXPORT) {
             writeDiagnosticFile(resultCode, data)
             return
@@ -2021,6 +2032,7 @@ class BrowserActivity : Activity() {
         prompts.releaseUploads(tab.id)
         tab.pendingUri = null
         tab.session = null
+        updateRecordingBadge()
         tab.lostReason = "网页进程退出（$reason）"
         tab.mediaPlaying = false
         tab.mediaHeld = false
@@ -2103,6 +2115,24 @@ class BrowserActivity : Activity() {
         // 滚动位置只给工具栏诊断日志用：设了它内核滚动时就持续回传，所以诊断关着时不设
         if (diagOn) s.setScrollDelegate(diagScrollDelegate)
         s.setMediaSessionDelegate(FullScreenVideoDelegate(tab))
+        s.setMediaDelegate(object : GeckoSession.MediaDelegate {
+            override fun onRecordingStatusChanged(
+                session: GeckoSession,
+                devices: Array<GeckoSession.MediaDelegate.RecordingDevice>
+            ) {
+                if (tab.session !== session) return
+                tab.recording = devices
+                    .filter { it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING }
+                    .map {
+                        if (it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.CAMERA) "摄像头" else "麦克风"
+                    }
+                    .distinct()
+                    .joinToString("+")
+                    .ifEmpty { null }
+                tab.recordingSession = session
+                updateRecordingBadge()
+            }
+        })
         // 自己的选项条；不设的话 GeckoView 会用系统浮动工具栏，在这台设备上长按文字没有任何选项
         s.setSelectionActionDelegate(selectionBar)
         s.setPictureInPictureDelegate(object : PictureInPictureController.SessionPictureInPicture.Delegate {
@@ -2321,6 +2351,7 @@ class BrowserActivity : Activity() {
         if (fullScreenSession === s) setWebFullScreen(s, false)
         extensionSessionActions.remove(s)
         tab.session = null
+        updateRecordingBadge()
         tab.mediaPlaying = false
         tab.mediaHeld = false
         tab.awaitingOpen = false
@@ -2332,6 +2363,7 @@ class BrowserActivity : Activity() {
             geckoView.releaseSession()
         }
         s.close()
+        updateRecordingBadge()
     }
 
     private fun syncBackgroundTaskScheduler() {
@@ -3754,6 +3786,17 @@ class BrowserActivity : Activity() {
             marginEnd = dp(44)
         })
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
+        // 网页正在用摄像头 / 麦克风时才显示
+        recordingText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(200, 40, 40))
+            maxLines = 1
+            visibility = View.GONE
+        }
+        bar.addView(recordingText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(6)
+            gravity = Gravity.CENTER_VERTICAL
+        })
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
@@ -6317,6 +6360,7 @@ class BrowserActivity : Activity() {
                 if (desktopNow) Icon.Kind.PHONE else Icon.Kind.DESKTOP, INK, hasPage),
             MenuCell(MENU_JAVASCRIPT, if (tab?.noJs == true) "启用 JS" else "禁用 JS", Icon.Kind.SHIELD, if (tab?.noJs == true) BLUE else INK, hasPage),
             MenuCell(MENU_FIND, "在页面中查找", Icon.Kind.SEARCH, INK, hasPage),
+            MenuCell(MENU_PAGE_SHOT, "整页长截图", Icon.Kind.DOWNLOAD, INK, hasPage && hasSession),
             MenuCell(MENU_TRANSLATE, "翻译", Icon.Kind.TRANSLATE, INK, hasPage),
             MenuCell(MENU_READER, "阅读模式", Icon.Kind.FILE, INK, hasSession),
             MenuCell(MENU_EXTRACT, "提取正文", Icon.Kind.FILE, INK, hasSession),
@@ -6403,7 +6447,99 @@ class BrowserActivity : Activity() {
     }
 
     /** 地址栏盾牌弹层：不在网页加载期间读取报告或启动额外任务。 */
+    /** 任意标签的网页在用摄像头 / 麦克风就提示；只在设备状态变化、切换或关闭会话时调用。 */
+    private fun updateRecordingBadge() {
+        if (!::recordingText.isInitialized) return
+        val names = LinkedHashSet<String>()
+        for (t in tabs) {
+            val devices = t.recording ?: continue
+            if (t.session != null && t.session === t.recordingSession) names.addAll(devices.split("+"))
+        }
+        val text = if (names.isEmpty()) "" else "● " + names.joinToString("+")
+        if (!TextUtils.equals(recordingText.text, text)) recordingText.text = text
+        val visibility = if (names.isEmpty()) View.GONE else View.VISIBLE
+        if (recordingText.visibility != visibility) recordingText.visibility = visibility
+    }
+
+    /** 整页长截图：内核出图 → 后台线程写临时文件 → 用户选保存位置。只在点菜单时执行。 */
+    private fun saveFullPageShot() {
+        if (pageShotBusy || current?.session == null) return
+        pageShotBusy = true
+        Toast.makeText(this, "正在截取整页…", Toast.LENGTH_SHORT).show()
+        fun failed() {
+            pageShotBusy = false
+            Toast.makeText(applicationContext, "截图失败，网页可能太长", Toast.LENGTH_SHORT).show()
+        }
+        try {
+            geckoView.captureFullPage().accept({ bitmap ->
+                if (bitmap == null) {
+                    failed()
+                } else {
+                    val file = File(cacheDir, PAGE_SHOT_FILE)
+                    Thread {
+                        val ok = try {
+                            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        } catch (_: Throwable) {
+                            false
+                        } finally {
+                            bitmap.recycle()
+                        }
+                        runOnUiThread {
+                            if (!ok || isDestroyed || !isStarted) {
+                                file.delete()
+                                failed()
+                            } else {
+                                pageShotBusy = false
+                                launchPageShotSave(file)
+                            }
+                        }
+                    }.start()
+                }
+            }, { _ -> failed() })
+        } catch (_: Exception) {
+            failed()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchPageShotSave(file: File) {
+        val name = "网页长截图-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".png"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("image/png")
+            .putExtra(Intent.EXTRA_TITLE, name)
+        try {
+            startActivityForResult(intent, REQ_PAGE_SHOT)
+        } catch (_: Exception) {
+            file.delete()
+            Toast.makeText(this, "无法打开保存界面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun writePageShot(resultCode: Int, data: Intent?) {
+        val file = File(cacheDir, PAGE_SHOT_FILE)
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            file.delete()
+            return
+        }
+        val app = applicationContext
+        Thread {
+            val ok = try {
+                app.contentResolver.openOutputStream(uri)?.use { output ->
+                    file.inputStream().use { it.copyTo(output) }
+                    true
+                } ?: false
+            } catch (_: Exception) {
+                false
+            }
+            file.delete()
+            runOnUiThread { Toast.makeText(app, if (ok) "长截图已保存" else "保存失败", Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
     private fun updateTrackingShield() {
+        updateRecordingBadge()
         if (!::trackingShieldButton.isInitialized) return
         val tab = current
         val enabled = BrowserPrefs.trackingEnabled(this)
@@ -7298,6 +7434,7 @@ class BrowserActivity : Activity() {
             MENU_DESKTOP -> toggleDesktop()
             MENU_JAVASCRIPT -> toggleJavascript()
             MENU_FIND -> openFind()
+            MENU_PAGE_SHOT -> saveFullPageShot()
             MENU_TRANSLATE -> openTranslateBar()
             MENU_READER -> extractCurrentPage(openReader = true)
             MENU_EXTRACT -> extractCurrentPage(openReader = false)
@@ -9117,6 +9254,7 @@ class BrowserActivity : Activity() {
         private const val MENU_PIP = 18
         private const val MENU_READER = 19
         private const val MENU_EXTRACT = 20
+        private const val MENU_PAGE_SHOT = 21
         private const val MENU_EXT_BASE = 1000
         private const val MENU_COLUMNS = 4
         private const val TRANSLATION_EXTENSION_ID = "page-translation@multiaccount.local"
@@ -9149,6 +9287,8 @@ class BrowserActivity : Activity() {
         /** 本进程是否已经走过一次 onCreate：重建界面时不再记“进程启动到 onCreate”。 */
         private var startupTimed = false
         private const val REQ_DIAG_EXPORT = 4712
+        private const val REQ_PAGE_SHOT = 4790
+        private const val PAGE_SHOT_FILE = "page_shot.png"
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")
         private const val LIST_NONE = 0
         private const val LIST_BOOKMARKS = 1
