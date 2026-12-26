@@ -745,6 +745,7 @@ class BackupActivity : Activity() {
                         Gecko.applyHttp3(applicationContext)
                         Gecko.applyIpv6(applicationContext)
                         Gecko.applyHttpsRr(applicationContext)
+                        Gecko.applyCloseOnBackground(applicationContext)
                         Gecko.applyDoh(applicationContext)
                         Gecko.applyStripTrackingParams(applicationContext)
                         Gecko.applyGlobalPrivacyControl(applicationContext)

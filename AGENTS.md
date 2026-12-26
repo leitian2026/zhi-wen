@@ -56,7 +56,7 @@
 
 ## 约束
 
-- 0.22.50：启动内核时设 `network.http.close_connections_on_background=true`（默认 false）。进后台时内核停止复用 HTTP/2、HTTP/3 长连接，回前台后新建连接。用于解决“放后台回来第一次打开慢”，实机效果待确认。
+- 0.22.50：启动内核时设 `network.http.close_connections_on_background=true`（默认 false）。进后台时内核停止复用 HTTP/2、HTTP/3 长连接，回前台后新建连接。用于解决“放后台回来第一次打开慢”，实机效果待确认。0.22.51：设置“连接”分组加开关“退后台断开长连接”（`close_connections_on_background`，默认开；关掉清除内核用户值）。
 - 0.22.36（网页加载链路）：已有会话时 `load` 直接 `startLoad`，只有新建会话才等两帧；起始页、标签切换页、页内查找栏改为第一次使用时创建（访问它们前先判断是否已创建，用 `ensureStartPage` / `ensureSwitcher` / `ensureFindBar`、`startPageShowing` / `switcherShowing` / `findBarShowing`），书签 / 历史 / 下载页不再在首个网页加载后预建；标签会话快照按 `session_<标签 id>` 单独存在 `tabs` 偏好里（`state` 里不再带 `sessionState`，旧格式兼容读取）；加载完成后不再提前序列化当前标签的快照。
 - 0.22.32：严格自动播放开启时，视频尚未开始播放就触发的网页全屏请求会被退出，避免首次点击播放连带全屏；视频播放中再点击全屏仍走原流程。此判断依赖 MediaSession 的播放状态回调，暂停状态下主动请求全屏也会被拦截。
 - 0.22.27：断网 / 解析失败 / 超时 / 拒绝 / 中断 / 代理失败显示本地 `net_error.html`（0.22.31 起证书 / TLS 错误也显示此页，不提供跳过按钮；不自动重试），和 DoH 错误页共用 `Tab.dohErrorPage` 标记（含义：保留原网址的本地错误页）；下文“其他错误保持原行为”以此为准。上传缓存每次选择一个子目录，不删之前的，会话关闭时整个标签目录一起删；下文“下次再弹文件选择时清掉”以此为准。复制失败和 20MB 以上大文件弹一次提示。

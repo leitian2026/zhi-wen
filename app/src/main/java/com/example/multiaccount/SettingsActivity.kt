@@ -209,6 +209,10 @@ class SettingsActivity : Activity() {
             switchRow("禁用 HTTPS 记录和 ECH", "访问的域名少一层加密保护", BrowserPrefs.disableHttpsRr(this)) { on ->
                 BrowserPrefs.setDisableHttpsRr(this, on)
                 Gecko.applyHttpsRr(this)
+            },
+            switchRow("退后台断开长连接", "回来后重新连接；关掉为内核默认", BrowserPrefs.closeOnBackground(this)) { on ->
+                BrowserPrefs.setCloseOnBackground(this, on)
+                Gecko.applyCloseOnBackground(this)
             }
         ))
 

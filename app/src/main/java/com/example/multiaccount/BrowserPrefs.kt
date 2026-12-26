@@ -437,6 +437,16 @@ object BrowserPrefs {
             .edit().putBoolean(KEY_DISABLE_HTTPS_RR, value).apply()
     }
 
+    /** 退后台时是否断开长连接；默认开启。 */
+    fun closeOnBackground(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean("close_connections_on_background", true)
+
+    fun setCloseOnBackground(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putBoolean("close_connections_on_background", value).apply()
+    }
+
     /** 是否启用安全 DNS（DoH）；默认关闭。 */
     fun dohEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

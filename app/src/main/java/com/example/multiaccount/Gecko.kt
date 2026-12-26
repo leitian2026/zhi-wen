@@ -77,10 +77,7 @@ object Gecko {
             GeckoPreferenceController.setGeckoPref(
                 "network.ssl_tokens_cache_persistence", true, GeckoPreferenceController.PREF_BRANCH_USER
             ).accept({ _ -> }, { error -> Log.w("Gecko", "设置会话票据写盘失败", error) })
-            // 退后台时不再复用 HTTP/2、HTTP/3 长连接，回来后新建连接，避免在已失效的连接上干等
-            GeckoPreferenceController.setGeckoPref(
-                "network.http.close_connections_on_background", true, GeckoPreferenceController.PREF_BRANCH_USER
-            ).accept({ _ -> }, { error -> Log.w("Gecko", "设置退后台关连接失败", error) })
+            applyCloseOnBackground(context.applicationContext)
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
@@ -126,6 +123,18 @@ object Gecko {
     fun applyHttpsRr(context: Context) {
         if (runtime == null) return
         setNetworkSwitch(HTTPS_RR_OFF, BrowserPrefs.disableHttpsRr(context.applicationContext))
+    }
+
+    /**
+     * 开（默认）：退后台时不再复用 HTTP/2、HTTP/3 长连接，回来后新建连接，避免在已失效的连接上干等；
+     * 关：清掉用户值，回到内核默认。内核没启动时什么都不做；须在主线程。
+     */
+    fun applyCloseOnBackground(context: Context) {
+        if (runtime == null) return
+        setNetworkSwitch(
+            listOf("network.http.close_connections_on_background" to true),
+            BrowserPrefs.closeOnBackground(context.applicationContext)
+        )
     }
 
     /** 清除网址跟踪参数。内核没启动时什么都不做；须在主线程。 */
