@@ -77,6 +77,10 @@ object Gecko {
             GeckoPreferenceController.setGeckoPref(
                 "network.ssl_tokens_cache_persistence", true, GeckoPreferenceController.PREF_BRANCH_USER
             ).accept({ _ -> }, { error -> Log.w("Gecko", "设置会话票据写盘失败", error) })
+            // 退后台时不再复用 HTTP/2、HTTP/3 长连接，回来后新建连接，避免在已失效的连接上干等
+            GeckoPreferenceController.setGeckoPref(
+                "network.http.close_connections_on_background", true, GeckoPreferenceController.PREF_BRANCH_USER
+            ).accept({ _ -> }, { error -> Log.w("Gecko", "设置退后台关连接失败", error) })
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
