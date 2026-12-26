@@ -19,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONObject
@@ -189,6 +190,33 @@ class SettingsActivity : Activity() {
             prefetchRow("禁止访问预测", "不按访问记录提前连接", BrowserPrefs.Prefetch.PREDICTOR),
             prefetchRow("禁止预连接", "打开新页面可能略慢", BrowserPrefs.Prefetch.PRECONNECT)
         ))
+
+        content.addView(sectionTitle("网站进程隔离", "两个都关 = 全部隔离；改完后划掉应用重新打开"))
+        // 两个开关二选一；都关时是内核默认的全部隔离
+        var noneSwitch: Switch? = null
+        var highSwitch: Switch? = null
+        fun setIsolation(value: Int, on: Boolean, other: Switch?) {
+            if (on) {
+                BrowserPrefs.setIsolationStrategy(this, value)
+                other?.isChecked = false
+            } else if (BrowserPrefs.isolationStrategy(this) == value) {
+                BrowserPrefs.setIsolationStrategy(this, GeckoRuntimeSettings.STRATEGY_ISOLATE_EVERYTHING)
+            } else {
+                return
+            }
+            Gecko.applyIsolationStrategy(this)
+        }
+        val isolateNone = switchRow(
+            "全部不隔离（0）", "普通网站共用进程；防恶意网页跨站读取的保护降低最多",
+            BrowserPrefs.isolationStrategy(this) == GeckoRuntimeSettings.STRATEGY_ISOLATE_NOTHING
+        ) { on -> setIsolation(GeckoRuntimeSettings.STRATEGY_ISOLATE_NOTHING, on, highSwitch) }
+        val isolateHigh = switchRow(
+            "只隔离重要网站（2）", "登录过等网站由内核识别后单独隔离，不保证全部认出",
+            BrowserPrefs.isolationStrategy(this) == GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE
+        ) { on -> setIsolation(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE, on, noneSwitch) }
+        noneSwitch = isolateNone.getChildAt(1) as Switch
+        highSwitch = isolateHigh.getChildAt(1) as Switch
+        addSettingGroup(content, listOf(isolateNone, isolateHigh))
 
         content.addView(sectionTitle("连接", "改完后划掉应用重新打开，效果最完整"))
         dohServerValue = valueText(Uri.parse(BrowserPrefs.dohServer(this)).host ?: BrowserPrefs.dohServer(this))

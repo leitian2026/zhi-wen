@@ -447,6 +447,18 @@ object BrowserPrefs {
             .edit().putBoolean("close_connections_on_background", value).apply()
     }
 
+    /** 网站进程隔离取值：0 全部不隔离，1 全部隔离（内核默认），2 只隔离高价值网站。 */
+    fun isolationStrategy(context: Context): Int =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt("isolation_strategy", 1)
+
+    fun setIsolationStrategy(context: Context, value: Int) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putInt("isolation_strategy", value).apply()
+    }
+
+    fun isolationSwitchTouched(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).contains("isolation_strategy")
+
     /** 是否启用安全 DNS（DoH）；默认关闭。 */
     fun dohEnabled(context: Context): Boolean =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)

@@ -362,3 +362,8 @@
 - `AutoHideLayout`：收起工具栏生效时自己测量，每个子视图只量一次；关闭时走 `LinearLayout` 原逻辑。子视图按无边距竖排。
 - 扩展角标宽高固定，只有文字需要的宽度变化时才重新布局。
 - 刷新发出后到 `onPageStart` 之前忽略连点（上限 1.5 秒兜底，没有定时器）。
+
+## 网站进程隔离开关（0.24.0）
+
+- 设置页“网站进程隔离”两个互斥开关：全部不隔离（0）、只隔离重要网站（2）；都关 = 全部隔离（1，162 内核默认）。偏好 `browser_settings/isolation_strategy`。
+- `Gecko.applyIsolationStrategy` 用 `GeckoRuntimeSettings.setWebContentIsolationStrategy`（已对照 `FIREFOX_162_0_1_RELEASE` 源码）。只在启动内核（拨过开关时）、拨开关、恢复备份后调用。账号的 `contextId` 存储隔离不受影响。效果待实机对比。

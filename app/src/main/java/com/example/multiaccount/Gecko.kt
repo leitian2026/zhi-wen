@@ -78,6 +78,8 @@ object Gecko {
                 "network.ssl_tokens_cache_persistence", true, GeckoPreferenceController.PREF_BRANCH_USER
             ).accept({ _ -> }, { error -> Log.w("Gecko", "设置会话票据写盘失败", error) })
             applyCloseOnBackground(context.applicationContext)
+            // 没拨过隔离开关时不增加任何调用
+            if (BrowserPrefs.isolationSwitchTouched(context.applicationContext)) applyIsolationStrategy(context)
             applyTouchedNetworkSwitches(context.applicationContext)
             // 两项默认关闭；没开时启动不增加任何调用
             if (BrowserPrefs.stripTrackingParams(context.applicationContext)) applyStripTrackingParams(context)
@@ -134,6 +136,17 @@ object Gecko {
         setNetworkSwitch(
             listOf("network.http.close_connections_on_background" to true),
             BrowserPrefs.closeOnBackground(context.applicationContext)
+        )
+    }
+
+    /**
+     * 网站进程隔离（开关都关时写回内核默认的“全部隔离”）。内核没启动时什么都不做；须在主线程。
+     * 取值和 GeckoRuntimeSettings.STRATEGY_ISOLATE_* 一致。
+     */
+    fun applyIsolationStrategy(context: Context) {
+        val target = runtime ?: return
+        target.settings.setWebContentIsolationStrategy(
+            BrowserPrefs.isolationStrategy(context.applicationContext)
         )
     }
 
