@@ -126,6 +126,9 @@ class BrowserActivity : Activity() {
     private val switcherItems = ArrayList<Tab>()
     private var switcherPosition = 0
     private var switcherOffset = 0
+    /** 磁盘上没有缩略图的标签、正在读缩略图的标签（按标签 id）。 */
+    private val thumbMissing = HashSet<String>()
+    private val thumbLoading = HashSet<String>()
 
     private lateinit var geckoView: GeckoView
     private lateinit var pageFrame: FrameLayout
@@ -1516,6 +1519,8 @@ class BrowserActivity : Activity() {
         // 26：只在本界面退过后台时记一行，区分回来时是哪一种恢复
         if (diagOn && stoppedAt != 0L) diagResume()
         showExtensionProcessRecoveryPrompt()
+        // 退后台时缩略图已从内存释放：切换页还开着的话，重建可见卡片把图读回来
+        if (::switcher.isInitialized && switcher.visibility == View.VISIBLE) switcherAdapter.notifyDataSetChanged()
         // 先恢复当前标签和生命周期状态；非必要任务暂不派发，避免抢占网页恢复资源。
         // 仅在浏览器重新进入前台时恢复当前账号的凭据范围。
         PasswordVault.activeAccountId = current?.envId
@@ -1904,6 +1909,7 @@ class BrowserActivity : Activity() {
             }
         }
         for (t in tabs) t.lastUsed = ++seq
+        tabStore.pruneThumbs(tabs.mapTo(HashSet()) { it.id })
         return tabs.firstOrNull { it.id == wantedId } ?: tabs.lastOrNull()
     }
 
@@ -2027,6 +2033,8 @@ class BrowserActivity : Activity() {
         reloadSentAt.remove(tab.id)
         diagLoadStarted.remove(tab.id)
         diagProgressLogged.remove(tab.id)
+        thumbMissing.remove(tab.id)
+        tabStore.deleteThumb(tab.id)
     }
 
     /** 用户关闭网页标签时记录可恢复信息；起始页和内部页面不进入列表。 */
@@ -2772,6 +2780,10 @@ class BrowserActivity : Activity() {
                 for (t in tabs) {
                     if (t.envId != id) continue
                     if (t === current && t.url != null) reloadCurrent = true
+                    // 缩略图是网页画面，清网站数据时一起删
+                    releaseTabThumb(t)
+                    thumbMissing.remove(t.id)
+                    tabStore.deleteThumb(t.id)
                     // 清网站数据也必须清掉磁盘和内存里的 Gecko 快照，避免恢复历史、表单内容。
                     t.sessionState = null
                     t.sessionStateJson = null
@@ -2941,6 +2953,9 @@ class BrowserActivity : Activity() {
                         tab.thumb = scaled
                         if (previous != null && previous !== scaled && !previous.isRecycled) previous.recycle()
                         thumbViewFor(tab)?.setImageBitmap(scaled)
+                        thumbMissing.remove(tab.id)
+                        // 给写盘线程一份副本：内存里的这张随时可能因退后台被释放
+                        scaled.copy(Bitmap.Config.ARGB_8888, false)?.let { tabStore.saveThumb(tab.id, it) }
                     } else {
                         bmp.recycle()
                     }
@@ -2949,6 +2964,24 @@ class BrowserActivity : Activity() {
             )
         } catch (e: Exception) {
             // 截图不可用时不显示缩略图
+        }
+    }
+
+    /** 卡片可见而内存里没有缩略图时，从磁盘读这一张。没有文件的标签记下来，不反复读。 */
+    private fun loadThumb(tab: Tab) {
+        if (tab.id in thumbMissing || !thumbLoading.add(tab.id)) return
+        tabStore.loadThumb(tab.id) { bmp ->
+            thumbLoading.remove(tab.id)
+            if (bmp == null) {
+                if (tab.thumb == null) thumbMissing.add(tab.id)
+            } else if (!isDestroyed && ::switcher.isInitialized && switcher.visibility == View.VISIBLE &&
+                tabs.contains(tab) && tab.thumb == null
+            ) {
+                tab.thumb = bmp
+                thumbViewFor(tab)?.setImageBitmap(bmp)
+            } else {
+                bmp.recycle()
+            }
         }
     }
 
@@ -3033,7 +3066,8 @@ class BrowserActivity : Activity() {
                 }
             }
             clipToOutline = true
-            tab.thumb?.let { setImageBitmap(it) }
+            val cached = tab.thumb
+            if (cached != null) setImageBitmap(cached) else loadThumb(tab)
         }
         card.tag = tab
         card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })

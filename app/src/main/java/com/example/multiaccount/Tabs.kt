@@ -2,6 +2,7 @@ package com.example.multiaccount
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -141,7 +142,7 @@ class Tab(val id: String, val envId: String, url: String?) {
     var openerId: String? = null
     /** 网页用 window.open 要来的新会话，还在等 Gecko 把它打开；打开后再挂到 GeckoView 上。不保存。 */
     var awaitingOpen = false
-    /** 切换页用的缩略图：只在内存里，最近一次在这个标签里打开切换页时截的。不保存。 */
+    /** 切换页用的缩略图：最近一次在这个标签里打开切换页时截的。这里是内存副本，磁盘上另存一份（[TabStore.saveThumb]）。 */
     var thumb: Bitmap? = null
     /** 因切换桌面 / 手机版自动刷新过的网站和时间，只用来防循环。不保存。 */
     val siteModeReloads = HashMap<String, Long>(2)
@@ -224,6 +225,7 @@ class TabStore(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val dir = snapshotDir(app)
+    private val thumbDir = File(app.filesDir, THUMB_DIR)
     /** 上次读出 / 写入时的标签顺序和当前标签；null = 还没有。 */
     private var savedIds: List<String>? = null
     private var savedCurrent = ""
@@ -300,6 +302,60 @@ class TabStore(context: Context) {
                 }
             } finally {
                 done()
+            }
+        }
+    }
+
+    /** 缩略图写盘。[copy] 是专门给写盘用的副本，写完在这里释放。和快照读写同一个线程，保证“先写后删”的顺序。 */
+    fun saveThumb(id: String, copy: Bitmap) {
+        stateIo.execute {
+            try {
+                val file = snapshotFile(thumbDir, id)
+                if (file != null) {
+                    thumbDir.mkdirs()
+                    val atomic = AtomicFile(file)
+                    val out = atomic.startWrite()
+                    var ok = false
+                    try {
+                        ok = copy.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    } finally {
+                        if (ok) atomic.finishWrite(out) else atomic.failWrite(out)
+                    }
+                }
+            } catch (_: Exception) {
+                // 写不进去就只在内存里用
+            } finally {
+                copy.recycle()
+            }
+        }
+    }
+
+    /** 后台读一张缩略图，结果回到主线程；没有文件或解码失败给 null。 */
+    fun loadThumb(id: String, done: (Bitmap?) -> Unit) {
+        stateIo.execute {
+            val bitmap = runCatching {
+                snapshotFile(thumbDir, id)?.let {
+                    val bytes = AtomicFile(it).readFully()
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }.getOrNull()
+            mainHandler.post { done(bitmap) }
+        }
+    }
+
+    fun deleteThumb(id: String) {
+        stateIo.execute {
+            runCatching { snapshotFile(thumbDir, id)?.let { AtomicFile(it).delete() } }
+        }
+    }
+
+    /** 启动恢复标签后清一次：删掉已经不存在的标签留下的缩略图。 */
+    fun pruneThumbs(liveIds: Set<String>) {
+        stateIo.execute {
+            runCatching {
+                thumbDir.listFiles()?.forEach {
+                    if (it.name.removeSuffix(".bak").removeSuffix(".new") !in liveIds) it.delete()
+                }
             }
         }
     }
@@ -574,6 +630,7 @@ class TabStore(context: Context) {
         private const val KEY = "state"
         private const val SESSION_PREFIX = "session_"
         private const val SNAPSHOT_DIR = "tab_sessions"
+        private const val THUMB_DIR = "tab_thumbs"
         private val SAFE_ID = Regex("[A-Za-z0-9_-]+")
         private val writeLock = Any()
         private val stateIo = Executors.newSingleThreadExecutor { runnable ->
@@ -632,6 +689,8 @@ class TabStore(context: Context) {
         fun clearSnapshots(context: Context) {
             drain()
             synchronized(writeLock) { snapshotDir(context).deleteRecursively() }
+            // 恢复备份后标签整批换掉，旧缩略图一起作废
+            File(context.applicationContext.filesDir, THUMB_DIR).deleteRecursively()
         }
 
         fun newId(): String = UUID.randomUUID().toString().replace("-", "")
