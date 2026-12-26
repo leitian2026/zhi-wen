@@ -14,6 +14,8 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import org.json.JSONArray
@@ -326,6 +328,9 @@ object DownloadCenter {
     private const val FILE = "downloads"
     private const val KEY = "items"
     private const val MAX_ITEMS = 100
+
+    /** 下载线程池，整个进程共用：界面重建后仍是最多两个任务同时下载，不会另起一个池。 */
+    val executor: ExecutorService = Executors.newFixedThreadPool(2)
 
     /** 最新的在前。只在主线程访问。 */
     val items = ArrayList<DownloadItem>()

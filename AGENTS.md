@@ -415,3 +415,9 @@
 - `Tab.openerId` 随标签列表保存（键 `opener`，带 `changed`），旧描述“不保存”作废。
 - 读回来的置 `openerRestored`：`isBlankDownloadTab` 排除它，因为 `hadContent` 不保存，否则重启后可能把正常标签当空白下载页关掉。
 - 没有定时器和后台工作。没法编译验证，要实机测。
+
+## 列表图标缓存保留、下载线程池进程级（0.24.11，以此为准）
+
+- 关书签 / 历史页不再清 `iconCache`（旧描述“关页清空”作废）；`onTrimMemory` 除 `UI_HIDDEN` 外、级别达到 `RUNNING_LOW` 时清，恢复备份时清。
+- 下载线程池是 `DownloadCenter.executor`（固定 2 线程，整个进程一个），不再每个 `BrowserActivity` 建一个。
+- 没有定时器和后台工作。没法编译验证，要实机测。

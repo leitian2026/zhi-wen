@@ -253,7 +253,7 @@ class BrowserActivity : Activity() {
     private val collator: Collator by lazy(LazyThreadSafetyMode.NONE) { Collator.getInstance(Locale.CHINA) }
     private lateinit var history: History
 
-    // 书签 / 历史页的网站图标：解码后的小图放在内存里（最多 ICON_CACHE 个，关页清空）；
+    // 书签 / 历史页的网站图标：解码后的小图放在内存里（最多 ICON_CACHE 个；关页保留，内存紧张或恢复备份时清空）；
     // 没有图标的网站排队，一次只拉一个，只拉还在屏幕上的行（见 queueIcon / pumpIcons）
     private val iconCache = LruCache<String, Bitmap>(ICON_CACHE)
     private val iconQueue = ArrayDeque<String>()
@@ -344,7 +344,6 @@ class BrowserActivity : Activity() {
     /** 仅调度浏览器自有的非必要后台任务；网页加载链路不经过此对象。 */
     private val backgroundTaskScheduler = BackgroundTaskScheduler()
     /** 下载最多两个并行，其余任务排队，避免多个大文件同时抢占网页网络与 I/O。 */
-    private val downloadExecutor = Executors.newFixedThreadPool(2)
     /** 书签 JSON 延迟解析；用户主动打开书签或修改书签时会确保数据已加载。 */
     private var bookmarkDataLoaded = false
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
@@ -1639,6 +1638,8 @@ class BrowserActivity : Activity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (diagOn) diagEvent("内存回调 onTrimMemory level=$level，存活会话 ${tabs.count { it.session != null }}/标签 ${tabs.size}")
+        // 列表图标的内存缓存：只是切到别的应用时留着，系统报内存紧张或进程进了后台列表才清
+        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) iconCache.evictAll()
         // 进入后台即可释放纯显示用途的缩略图；保留会话与快照，避免回来重建当前网页。
         if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) {
             for (tab in tabs) releaseTabThumb(tab)
@@ -2359,7 +2360,7 @@ class BrowserActivity : Activity() {
         )
         showDownloadBar("开始下载：$name")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
-        downloadExecutor.execute {
+        DownloadCenter.executor.execute {
             val saved = Downloads.save(app, response, name, { item.cancelled }, { item.awaitResume() }) { done, _ ->
                 DownloadCenter.progress(item, done)
             }
@@ -2668,6 +2669,7 @@ class BrowserActivity : Activity() {
         hideSwitcher()
         hideDownloadsPage()
         hideSuggestions()
+        iconCache.evictAll()
         for (tab in tabs.toList()) {
             discardSession(tab)
             forgetTabState(tab)
@@ -8916,10 +8918,9 @@ class BrowserActivity : Activity() {
         listFolder = null
         listRows.clear()
         listAdapter.notifyDataSetChanged()
-        // 关页后不再拉图标，也不占内存：队列清空，解码的小图丢掉（下次要用再从文件读）
+        // 关页后不再拉图标：队列清空。解码好的小图留着，重开列表直接用（内存紧张时在 onTrimMemory 里清）
         iconQueue.clear()
         iconQueued.clear()
-        iconCache.evictAll()
         iconMissing.clear()
     }
 
