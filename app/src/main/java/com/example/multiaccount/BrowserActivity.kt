@@ -3781,7 +3781,7 @@ class BrowserActivity : Activity() {
         setNavEnabled(tabletBack, false)
         setNavEnabled(tabletForward, false)
         for (b in listOf(tabletBack, tabletForward)) {
-            bar.addView(b, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+            bar.addView(b, LinearLayout.LayoutParams(dp(36), dp(40)))
             b.visibility = View.GONE
             tabletOnly.add(b)
         }
@@ -3882,14 +3882,14 @@ class BrowserActivity : Activity() {
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
         // 平板：主页在地址栏和账号按钮之间（手机上隐藏）
         tabletHome = iconButton(Icon.Kind.HOME, "主页") { goHome() }
-        bar.addView(tabletHome, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+        bar.addView(tabletHome, LinearLayout.LayoutParams(dp(36), dp(40)))
         tabletHome.visibility = View.GONE
         tabletOnly.add(tabletHome)
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
         refreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
-        bar.addView(refreshButton, LinearLayout.LayoutParams(dp(40), dp(40)).apply { leftMargin = dp(2) })
+        bar.addView(refreshButton, LinearLayout.LayoutParams(dp(36), dp(40)))
         refreshButton.visibility = View.GONE
         tabletOnly.add(refreshButton)
 
@@ -3943,9 +3943,8 @@ class BrowserActivity : Activity() {
         val menu = iconButton(Icon.Kind.MORE, "菜单") {}
         menu.setOnClickListener { showBrowserMenu(it) }
         for (v in listOf(count, menu)) {
-            // 标签数方框 18dp，格子 32dp（两边各留 7dp）；菜单按钮 40dp
-            val cellWidth = if (v === count) dp(32) else dp(40)
-            bar.addView(v, LinearLayout.LayoutParams(cellWidth, dp(40)).apply { leftMargin = dp(2) })
+            // 平板工具栏的按钮格子统一 36dp，之间不加边距
+            bar.addView(v, LinearLayout.LayoutParams(dp(36), dp(40)))
             v.visibility = View.GONE
             tabletOnly.add(v)
         }
@@ -4328,10 +4327,13 @@ class BrowserActivity : Activity() {
         if (moveChip) {
             topBar.removeView(chip)
             val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
-            topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply {
-                if (wide) leftMargin = dp(2)
-            })
+            topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
         }
+        // 扩展图标区：平板不留额外间距，手机保持 2dp
+        val extensionGap = if (wide) 0 else dp(2)
+        (extensionActionBar.layoutParams as LinearLayout.LayoutParams).leftMargin = extensionGap
+        extensionActionRow.setPadding(extensionGap, 0, extensionGap, 0)
+        extensionActionBar.requestLayout()
         tabStrip.visibility = vis
         for (v in tabletOnly) v.visibility = vis
         // 状态栏 / 导航栏 / 窗口底色跟着标签条走（手机仍是白色）。
