@@ -396,3 +396,8 @@
 - `goHome` 现在也停放加载中（先 `stopForPark`）和网络错误页的会话；拦截页、恢复快照中、摄像头 / 麦克风使用中、画中画来源仍关闭。0.24.1 里“正在加载、错误页照旧关闭”作废。
 - 这两种置 `Tab.parkedNeedsLoad`：从起始页后退回来走 `load()` 重新加载（仍复用会话）；网址带 `#` 时改为新建会话。
 - 网页翻译用固定 2 线程的 `translationExecutor`，取消按 `TranslationJob`，不直接按线程。没法编译验证，要实机测。
+
+## 起始页的后退记录写盘（0.24.8，以此为准）
+
+- `homeFrom` / `homeTitle` / `homeViaBack` 随标签列表保存（带 `changed`），旧描述“不写盘”作废。快照仍是原来的文件。
+- `restoreFromHome` 没有停放会话时，有快照就走 `selectTab`（`restoreState`，快照当前页与网址不一致则按网址加载），没有快照才 `load`。停放会话的 `onSessionStateChange` 也收下。没有定时器和后台工作；没法编译验证，要实机测。

@@ -173,12 +173,30 @@ class Tab(val id: String, val envId: String, url: String?) {
     var hadContent = false
     /**
      * 点了“起始页”：url 为 null（界面显示起始页），这里记着离开的网页的网址，
-     * 后退（箭头 / 手势）回到它：会话还停着（[parked]）就直接接回，否则重新加载。不保存。
+     * 后退（箭头 / 手势）回到它：会话还停着（[parked]）就直接接回，否则用快照恢复或重新加载。随标签列表保存。
      */
     var homeFrom: String? = null
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     var homeTitle: String? = null
-    /** 起始页是按返回键从标签第一个页面退回来的：这时再按返回键退出应用，不再回到网页（否则永远退不出去）。不保存。 */
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
+    /** 起始页是按返回键从标签第一个页面退回来的：这时再按返回键退出应用，不再回到网页（否则永远退不出去）。随标签列表保存。 */
     var homeViaBack = false
+        set(value) {
+            if (field != value) {
+                field = value
+                changed = true
+            }
+        }
     /**
      * 停在起始页时留着的会话（不活跃、不挂在 GeckoView 上）。这期间 [session] 为 null，
      * 所以它的回调都会被忽略。接回或关闭后置 null。不保存。
@@ -226,6 +244,9 @@ class TabStore(context: Context) {
         val noJs: Boolean,
         val pinned: Boolean,
         val dohErrorPage: Boolean,
+        val homeFrom: String?,
+        val homeTitle: String?,
+        val homeViaBack: Boolean,
         val stateDirty: Boolean,
         val state: GeckoSession.SessionState?,
         val stateVersion: Long,
@@ -338,6 +359,12 @@ class TabStore(context: Context) {
                 tab.noJs = o.optBoolean("noJs", false)
                 tab.pinned = o.optBoolean("pinned", false)
                 tab.dohErrorPage = o.optBoolean("dohErrorPage", false)
+                // 停在起始页的标签：离开的网页，后退可以回去
+                if (url.isEmpty()) {
+                    tab.homeFrom = o.optString("homeFrom", "").ifEmpty { null }
+                    tab.homeTitle = o.optString("homeTitle", "").ifEmpty { null }
+                    tab.homeViaBack = o.optBoolean("homeViaBack", false)
+                }
                 if (o.has("sessionState")) legacy = true
                 val old = if (o.has("sessionState")) {
                     o.optString("sessionState", "")
@@ -391,6 +418,9 @@ class TabStore(context: Context) {
                 noJs = tab.noJs,
                 pinned = tab.pinned,
                 dohErrorPage = tab.dohErrorPage,
+                homeFrom = tab.homeFrom,
+                homeTitle = tab.homeTitle,
+                homeViaBack = tab.homeViaBack,
                 stateDirty = tab.sessionStateDirty,
                 state = tab.sessionState,
                 stateVersion = tab.sessionStateVersion,
@@ -420,6 +450,11 @@ class TabStore(context: Context) {
             o.put("noJs", snapshot.noJs)
             o.put("pinned", snapshot.pinned)
             o.put("dohErrorPage", snapshot.dohErrorPage)
+            if (snapshot.homeFrom != null) {
+                o.put("homeFrom", snapshot.homeFrom)
+                o.put("homeTitle", snapshot.homeTitle ?: "")
+                o.put("homeViaBack", snapshot.homeViaBack)
+            }
             arr.put(o)
             if (!snapshot.stateDirty) continue
             val json = snapshot.cachedStateJson
@@ -472,7 +507,10 @@ class TabStore(context: Context) {
                     tab.desktop == snapshot.desktop &&
                     tab.noJs == snapshot.noJs &&
                     tab.pinned == snapshot.pinned &&
-                    tab.dohErrorPage == snapshot.dohErrorPage
+                    tab.dohErrorPage == snapshot.dohErrorPage &&
+                    tab.homeFrom == snapshot.homeFrom &&
+                    tab.homeTitle == snapshot.homeTitle &&
+                    tab.homeViaBack == snapshot.homeViaBack
                 ) {
                     tab.changed = false
                 }

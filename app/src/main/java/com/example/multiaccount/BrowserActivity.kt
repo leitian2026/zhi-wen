@@ -995,7 +995,8 @@ class BrowserActivity : Activity() {
 
     private inner class ProgDelegate(private val tab: Tab) : GeckoSession.ProgressDelegate {
         override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
-            if (tab.session !== session) return
+            // 停放的会话晚到的快照也收下：重启后从起始页后退要靠它
+            if (tab.session !== session && tab.parked !== session) return
             tab.sessionState = sessionState
             tab.sessionStateJson = null
             tab.sessionStateDirty = true
@@ -5090,6 +5091,19 @@ class BrowserActivity : Activity() {
             updateStripLabel(tab)
             tab.session?.let { attach(it) }
             updateChrome()
+            return
+        }
+        // 停放的会话不在了（浏览器重启过、或被回收）：有快照就用它恢复后退历史
+        if (tab.parked == null && tab.session == null && !externalChoicePending &&
+            (tab.sessionState != null || tab.sessionStateJson != null || tab.stateOnDisk)
+        ) {
+            tab.url = url
+            tab.title = title
+            tab.homeFrom = null
+            tab.homeTitle = null
+            tab.homeViaBack = false
+            updateStripLabel(tab)
+            selectTab(tab)
             return
         }
         load(tab, url)
