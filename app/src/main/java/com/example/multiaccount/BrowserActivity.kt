@@ -714,6 +714,7 @@ class BrowserActivity : Activity() {
                 }
                 return null
             }
+            if (tab.session === session) uncoverStale(tab)
             askOpenExternal(tab, session, request.uri, request.hasUserGesture)
             return GeckoResult.fromValue(AllowOrDeny.DENY)
         }
@@ -924,6 +925,7 @@ class BrowserActivity : Activity() {
                 try { response.body?.close() } catch (e: Exception) { }
                 return
             }
+            uncoverStale(tab)
             handleDownload(tab, response)
         }
 
@@ -950,6 +952,8 @@ class BrowserActivity : Activity() {
         override fun onFirstContentfulPaint(session: GeckoSession) {
             if (tab.session !== session) return
             diagLoadEvent(tab, "首次内容绘制 FCP")
+            // 新网页开始加载之后的首次内容绘制：可以露出网页了
+            if (tab.started) uncoverStale(tab)
             tab.hadContent = true
             if (tab.started) markPainted(tab)
             requestBookmarkPreloadAfterFirstPaint()
@@ -1081,6 +1085,7 @@ class BrowserActivity : Activity() {
                 return
             }
             refreshingTabs.remove(tab.id)
+            uncoverStale(tab)
             if (diagOn) {
                 diagLoadEvent(tab, "Gecko onPageStop success=$success")
                 diagLoadStarted.remove(tab.id)
@@ -2036,6 +2041,7 @@ class BrowserActivity : Activity() {
         prompts.releaseUploads(tab.id)
         tab.pendingUri = null
         tab.session = null
+        uncoverStale(tab)
         updateRecordingBadge()
         tab.lostReason = "网页进程退出（$reason）"
         tab.mediaPlaying = false
@@ -2328,6 +2334,7 @@ class BrowserActivity : Activity() {
     /** 关闭一个标签的会话（标签本身和网址保留）。如果它还挂在 GeckoView 上，先摘下来。 */
     private fun discardSession(tab: Tab) {
         dropParked(tab)
+        uncoverStale(tab)
         tab.session?.let { PictureInPictureHost.closeForSource(it) }
         SiteMediaPermissionStore.originOf(tab.url)?.let { origin ->
             resetTemporaryLocationPermission(tab.envId, origin)
@@ -3116,8 +3123,34 @@ class BrowserActivity : Activity() {
     // ───────────────────────── 界面刷新（只更新用到的那一块） ─────────────────────────
 
     /** 切换标签 / 没有标签时，把顶栏、页面区、底栏按钮整体对到当前标签。 */
+    /** 按当前标签显示 / 撤掉盖旧网页的白层；第一次用到时才创建。 */
+    private fun syncStaleCover() {
+        if (current?.coverStale != true) {
+            staleCover?.visibility = View.GONE
+            return
+        }
+        val cover = staleCover ?: View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            // 挡住触摸，免得点到下面看不见的旧网页
+            isClickable = true
+        }.also {
+            staleCover = it
+            pageFrame.addView(it, pageFrame.indexOfChild(geckoView) + 1, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+        }
+        cover.visibility = View.VISIBLE
+    }
+
+    private fun uncoverStale(tab: Tab) {
+        if (!tab.coverStale) return
+        tab.coverStale = false
+        if (tab === current) syncStaleCover()
+    }
+
     private fun updateChrome() {
         closeFind()
+        syncStaleCover()
         updateTabCount()
         updateTranslateBar()
         val tab = current
@@ -3358,6 +3391,7 @@ class BrowserActivity : Activity() {
             }
             return
         }
+        uncoverStale(tab)
         tab.pendingUri = null
         tab.session?.stop()
         tab.loading = false
@@ -3544,6 +3578,8 @@ class BrowserActivity : Activity() {
             startTitle.setTextColor(it.color)
         }
     }
+
+    private var staleCover: View? = null
 
     private fun startPageShowing(): Boolean = ::startPage.isInitialized && startPage.visibility == View.VISIBLE
 
@@ -5005,6 +5041,7 @@ class BrowserActivity : Activity() {
         tab.url = uri
         if (old == null || oldHost != tab.host) tab.title = null
         // 从起始页（下面还有活着的会话）打开新网址：接在原来的历史后面
+        val leftPage = tab.homeFrom
         tab.homeFrom = null
         tab.homeTitle = null
         tab.homeViaBack = false
@@ -5026,7 +5063,14 @@ class BrowserActivity : Activity() {
         }
         tab.pendingUri = uri
         // 停在起始页时留下的会话接着用；没有会话时 startLoad 里直接新建，不再等帧
-        unpark(tab)
+        if (unpark(tab) && old == null && tab === current) {
+            // 只有 # 后面不同是页内跳转，没有新网页可等，不盖
+            val inPage = uri.contains('#') && leftPage?.substringBefore('#') == uri.substringBefore('#')
+            if (!inPage) {
+                tab.coverStale = true
+                syncStaleCover()
+            }
+        }
         startLoad(tab, uri)
     }
 

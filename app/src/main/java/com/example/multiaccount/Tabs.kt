@@ -183,6 +183,8 @@ class Tab(val id: String, val envId: String, url: String?) {
     /** 停放前当前网页的跟踪防护权限（url 置空时会被清掉），直接接回时还原。 */
     var parkedPermission: ContentPermission? = null
     var parkedExcluded = false
+    /** 重用停放会话打开新网址：新网页画出来之前用白层盖住旧网页。只在内存里。 */
+    var coverStale = false
     /** 现在显示的是起始页，并且有可以后退回去的网页。 */
     val atHome: Boolean get() = url == null && homeFrom != null
 }

@@ -375,3 +375,8 @@
 - 从起始页打开网址接着用停放的会话（历史接在后面，后退回到上一个网页）；直接后退回去不重新加载。
 - 停放会话计入后台上限（`trimBackground`），内存紧张、关标签、删账号、清网站数据、恢复备份时关闭。新增遍历 `session` 做清理的代码要同时处理 `parked`。
 - `load()` 直接调用 `startLoad`。没法编译验证，要实机看。
+
+## 重用会话时的白层（0.24.2，用户同意新增）
+
+- 从起始页打开网址且接着用停放会话时，`Tab.coverStale` + `syncStaleCover` 盖白层。内核的 `coverUntilFirstPaint` 会被旧网页的重绘撤掉，不能单靠它。
+- 撤掉：`onPageStart` 之后的 `onFirstContentfulPaint`，兜底 `onPageStop`；下载、外部链接、停止加载、关会话、进程退出时也撤。没有定时器。
