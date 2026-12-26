@@ -192,6 +192,8 @@ class BrowserActivity : Activity() {
     /** 最近一次按下的窗口内坐标，以及这次触摸是否被系统接管（返回手势）。用来区分上 / 下半屏返回。 */
     private var downWindowX = 0f
     private var downWindowY = 0f
+    /** 最近一次按下事件的时间（uptimeMillis），只给返回手势诊断用。 */
+    private var downEventAt = 0L
     private var touchTakenOver = false
     private lateinit var startPage: View
     private lateinit var startPageContent: LinearLayout
@@ -1735,6 +1737,7 @@ class BrowserActivity : Activity() {
             lastDownY = ev.rawY
             downWindowX = ev.x
             downWindowY = ev.y
+            downEventAt = ev.eventTime
             touchTakenOver = false
             multiTouch = false
         } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
@@ -1821,6 +1824,7 @@ class BrowserActivity : Activity() {
      * 三键导航没有左右手势区域（insets 为 0），系统没把这次触摸交给应用时也判为否，都按普通返回处理。
      */
     private fun takeLowerEdgeSwipe(): Boolean {
+        if (diagOn) diagBackGesture()
         val takenOver = touchTakenOver
         touchTakenOver = false
         if (!takenOver || multiTouch || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
@@ -1830,6 +1834,25 @@ class BrowserActivity : Activity() {
         val fromLeft = edges.left > 0 && downWindowX <= edges.left
         val fromRight = edges.right > 0 && downWindowX >= root.width - edges.right
         return (fromLeft || fromRight) && downWindowY > root.height / 2f
+    }
+
+    /** 诊断模式：每次返回记一行下半屏手势的判断依据（要在 [takeLowerEdgeSwipe] 清标记之前调用）。 */
+    private fun diagBackGesture() {
+        val root = window.decorView
+        val edges = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
+            root.rootWindowInsets?.systemGestureInsets
+        } else {
+            null
+        }
+        // 距上次按下很久 = 这次手势的触摸没有交给应用，坐标是之前某次点击的
+        val age = if (downEventAt == 0L) -1L else android.os.SystemClock.uptimeMillis() - downEventAt
+        diagEvent(
+            "返回手势：收到取消=$touchTakenOver，多指=$multiTouch，距按下=${age}ms，" +
+                "按下=(${downWindowX.toInt()},${downWindowY.toInt()})，窗口=${root.width}x${root.height}，" +
+                "边缘宽 左=${edges?.left} 右=${edges?.right}，SDK=${Build.VERSION.SDK_INT}，" +
+                "有网页=${current?.url != null}，可后退=${current?.canGoBack}"
+        )
     }
 
     @Suppress("OVERRIDE_DEPRECATION")

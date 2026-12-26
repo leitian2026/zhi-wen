@@ -421,3 +421,7 @@
 - 关书签 / 历史页不再清 `iconCache`（旧描述“关页清空”作废）；`onTrimMemory` 除 `UI_HIDDEN` 外、级别达到 `RUNNING_LOW` 时清，恢复备份时清。
 - 下载线程池是 `DownloadCenter.executor`（固定 2 线程，整个进程一个），不再每个 `BrowserActivity` 建一个。
 - 没有定时器和后台工作。没法编译验证，要实机测。
+
+## 返回手势诊断（0.24.12）
+
+- 诊断模式开着时，每次返回在 `takeLowerEdgeSwipe` 开头记一条 `diagEvent`（取消事件、按下坐标和时间差、窗口尺寸、边缘手势宽度）。手势判断逻辑不变。关着时只多记一个按下时间。没法编译验证，要实机测。
