@@ -56,6 +56,7 @@
 
 ## 约束
 
+- 0.23.1：工具栏的账号按钮，默认编号账号（`DEFAULT_ENV_NAME`）显示为 36dp 圆圈 + 居中数字（手机、平板相同）；改过名的账号仍是圆点 + 名称。样式在 `bindChip`。
 - 0.23.0：菜单“整页长截图”（`GeckoView.captureFullPage`，经系统保存界面写 PNG）；`MediaDelegate.onRecordingStatusChanged` 在地址栏左侧提示摄像头 / 麦克风使用中；启动后停在起始页时调一次 `GeckoRuntime.warmUp()`。`GeckoWebExecutor.speculativeConnect` 不带账号 contextId，建的连接账号标签用不上，不要用。
 - 0.22.50：启动内核时设 `network.http.close_connections_on_background=true`（默认 false）。进后台时内核停止复用 HTTP/2、HTTP/3 长连接，回前台后新建连接。用于解决“放后台回来第一次打开慢”，实机效果待确认。0.22.51：设置“连接”分组加开关“退后台断开长连接”（`close_connections_on_background`，默认开；关掉清除内核用户值）。
 - 0.22.36（网页加载链路）：已有会话时 `load` 直接 `startLoad`，只有新建会话才等两帧；起始页、标签切换页、页内查找栏改为第一次使用时创建（访问它们前先判断是否已创建，用 `ensureStartPage` / `ensureSwitcher` / `ensureFindBar`、`startPageShowing` / `switcherShowing` / `findBarShowing`），书签 / 历史 / 下载页不再在首个网页加载后预建；标签会话快照按 `session_<标签 id>` 单独存在 `tabs` 偏好里（`state` 里不再带 `sessionState`，旧格式兼容读取）；加载完成后不再提前序列化当前标签的快照。

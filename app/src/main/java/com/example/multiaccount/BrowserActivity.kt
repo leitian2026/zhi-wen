@@ -3405,10 +3405,17 @@ class BrowserActivity : Activity() {
             startTitle.text = env.name
             startTitle.setTextColor(env.color)
         }
-        chip.text = chipName(env.name)
+        val label = chipName(env.name)
+        chip.text = label
         chip.contentDescription = "${env.name}，新建标签"
         chip.setTextColor(env.color)
-        chip.setCompoundDrawablesWithIntrinsicBounds(Ui.dot(this, env.color, 8), null, null, null)
+        // 默认编号账号（“账号3”）：36dp 圆圈，数字居中；改过名的账号仍是“圆点 + 名称”的胶囊
+        val circle = DEFAULT_ENV_NAME.matches(env.name.trim())
+        chip.minWidth = dp(if (circle) 36 else 40)
+        chip.maxWidth = dp(if (circle) 36 else 120)
+        chip.gravity = if (circle) Gravity.CENTER else Gravity.CENTER_VERTICAL
+        chip.setPadding(if (circle) 0 else dp(10), 0, if (circle) 0 else dp(12), 0)
+        chip.setCompoundDrawablesWithIntrinsicBounds(if (circle) null else Ui.dot(this, env.color, 8), null, null, null)
         chip.background = rounded(Ui.tint(env.color, 0.14f), 18)
     }
 
