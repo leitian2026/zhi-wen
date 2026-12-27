@@ -3665,7 +3665,7 @@ class BrowserActivity : Activity() {
         if (n == shownTabCount) return
         shownTabCount = n
         val text = if (n > 99) "99+" else n.toString()
-        val size = if (n > 99) 14f else if (n > 9) 19f else 22f
+        val size = if (n > 99) 14f else if (n > 9) 19f else 20f
         for (t in tabCountTexts) {
             t.text = text
             t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size)
@@ -3691,18 +3691,18 @@ class BrowserActivity : Activity() {
         val label = chipName(env.name)
         chip.text = label
         chip.contentDescription = "${env.name}，新建标签"
-        // 默认编号账号（“账号3”）：账号色实心圆 + 白色数字，圆的直径和刷新图标看起来一样大（18dp），
+        // 默认编号账号（“账号3”）：账号色实心圆 + 白色数字，圆的直径 20dp，
         // 点按范围仍是 36dp；改过名的账号仍是“圆点 + 名称”的胶囊
         val circle = DEFAULT_ENV_NAME.matches(env.name.trim())
         chip.setTextColor(if (circle) Color.WHITE else env.color)
         // 圆圈里的数字用 dp：系统字体调大时也不会超出圆
-        chip.setTextSize(if (circle) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP, if (circle) 11f else 13f)
+        chip.setTextSize(if (circle) TypedValue.COMPLEX_UNIT_DIP else TypedValue.COMPLEX_UNIT_SP, if (circle) 12.2f else 13f)
         chip.includeFontPadding = !circle
         chip.minWidth = dp(if (circle) 36 else 40)
         chip.maxWidth = dp(if (circle) 36 else 120)
         chip.gravity = if (circle) Gravity.CENTER else Gravity.CENTER_VERTICAL
         chip.setCompoundDrawablesWithIntrinsicBounds(if (circle) null else Ui.dot(this, env.color, 8), null, null, null)
-        chip.background = if (circle) InsetDrawable(Ui.dot(this, env.color, 18), dp(9))
+        chip.background = if (circle) InsetDrawable(Ui.dot(this, env.color, 20), dp(8))
             else rounded(Ui.tint(env.color, 0.14f), 18)
         // 放在换背景之后：InsetDrawable 会改控件内边距
         chip.setPadding(if (circle) 0 else dp(10), 0, if (circle) 0 else dp(12), 0)
@@ -4317,7 +4317,7 @@ class BrowserActivity : Activity() {
         cell.setOnClickListener { showTabMenu(cell) }
         val countText = TextView(this).apply {
             // 按钮格子是固定大小：文字按 dp 计，不随系统字体放大
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 22f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 20f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
             gravity = Gravity.CENTER
@@ -5005,10 +5005,10 @@ class BrowserActivity : Activity() {
         labelBox.addView(label, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(labelBox, LinearLayout.LayoutParams(0, MATCH, 1f))
         val close = ImageView(this).apply {
-            setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
+            setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(16)))
             scaleType = ImageView.ScaleType.CENTER
             contentDescription = "关闭标签"
-            background = ripple(14)
+            background = ripple(16)
             setOnClickListener { closeTabFromStrip(tab) }
         }
         root.addView(close, LinearLayout.LayoutParams(dp(30), dp(30)))

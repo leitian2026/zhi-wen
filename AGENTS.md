@@ -492,3 +492,10 @@
 
 - 缩略图、SHA-256、另存为、清理失效、批量删文件的线程都是 `THREAD_PRIORITY_BACKGROUND`。新增同类线程照做。
 - 网页加载期间不解码缩略图：`BackgroundTaskScheduler.onForegroundLoadingChanged` → `DownloadsPage.setPageLoading`，加载结束只补看得见的行。没法编译验证，要实机测。
+
+## 按键尺寸微调（0.24.24，以此为准）
+
+- 默认账号圆直径 20dp，里面数字 12.2dp（点按范围仍 36dp）。前文“18dp 账号色实心圆”作废。
+- 标签数 1 位 20dp（2 位仍 19dp，“99+”仍 14dp）。前文“1 位 24dp”“22dp”作废。
+- 标签条 × 图标 16dp（点按范围仍 30dp）。
+- 没法编译验证，要实机看。
