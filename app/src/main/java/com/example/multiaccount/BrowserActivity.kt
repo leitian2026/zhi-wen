@@ -207,6 +207,12 @@ class BrowserActivity : Activity() {
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
     private val tabCountTexts = ArrayList<TextView>()
+    private val tabMenuItems = ArrayList<Tab>()
+    private var tabMenuPopup: PopupWindow? = null
+    private var tabMenuAnchor: View? = null
+    private var tabMenuList: ListView? = null
+    private var tabMenuTop: TextView? = null
+    private var tabMenuBottom: TextView? = null
     private lateinit var switcher: View
     private lateinit var downloadBarView: View
     private lateinit var switcherTitle: TextView
@@ -1591,6 +1597,7 @@ class BrowserActivity : Activity() {
     }
 
     override fun onStop() {
+        hideTabMenu()
         scrollPerfDiag.release()
         isStarted = false
         // 回前台时画面重建前，SurfaceView 挖空处会透出别的应用：先盖纯色，内核画出首帧后自动撤掉
@@ -1821,6 +1828,7 @@ class BrowserActivity : Activity() {
     /** 旋转 / 折叠屏展开 / 分屏改变宽度时，按宽度在手机布局和平板布局之间切换（只切换显示，不重建界面）。 */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        hideTabMenu()
         applyLayoutMode()
         if (::downloadsPage.isInitialized && downloadsPage.isShowing) downloadsPage.relayout()
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) listPage.post { layoutListPanel() }
@@ -3612,10 +3620,12 @@ class BrowserActivity : Activity() {
 
     private fun updateTabCount() {
         val n = tabs.size
+        // 展开着时冒出了新标签（扩展 / 后台打开）：列表已过时，收起
+        if (tabMenuPopup != null && n > tabMenuItems.size) hideTabMenu()
         if (n == shownTabCount) return
         shownTabCount = n
         val text = if (n > 99) "99+" else n.toString()
-        val size = if (n > 99) 8f else if (n > 9) 10f else 11f
+        val size = if (n > 99) 15f else if (n > 9) 21f else 24f
         for (t in tabCountTexts) {
             t.text = text
             t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size)
@@ -3761,6 +3771,7 @@ class BrowserActivity : Activity() {
     private fun switcherShowing(): Boolean = ::switcher.isInitialized && switcher.visibility == View.VISIBLE
 
     private fun hideSwitcher() {
+        hideTabMenu()
         if (!::switcher.isInitialized) return
         switcher.visibility = View.GONE
         // 卡片下次打开时会重建，关页后不留着；只记住滚动位置
@@ -4222,29 +4233,241 @@ class BrowserActivity : Activity() {
         return bottomBar
     }
 
-    /** 标签数量按钮：圆角方框里写数字，点一下进入标签切换页。手机底栏和平板工具栏各有一个。 */
+    /** 标签数量按钮：只显示数字，点一下在按钮旁就地展开标签列表。手机底栏和平板工具栏各有一个。 */
     private fun tabCountButton(): View {
         val cell = FrameLayout(this).apply {
             contentDescription = "标签页"
             background = ripple(18)
-            setOnClickListener { showSwitcher() }
         }
+        cell.setOnClickListener { showTabMenu(cell) }
         val countText = TextView(this).apply {
-            // 框是固定的 18dp：文字按 dp 计，不随系统字体放大
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 11f)
+            // 按钮格子是固定大小：文字按 dp 计，不随系统字体放大
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 24f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
             gravity = Gravity.CENTER
             includeFontPadding = false
-            background = GradientDrawable().apply {
-                setColor(Color.TRANSPARENT)
-                setStroke(dp(2), ICON)
-                cornerRadius = dp(5).toFloat()
-            }
         }
         tabCountTexts.add(countText)
-        cell.addView(countText, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+        cell.addView(countText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ))
         return cell
+    }
+
+    // ───────────────────────── 就地展开的标签列表 ─────────────────────────
+
+    private class TabMenuRow(val dot: View, val label: TextView, val close: ImageView)
+
+    /** 按钮旁展开：有几个标签就几行，最多同时露出 [TAB_MENU_MAX] 行，其余上下滑动，两端红色计数。 */
+    private fun showTabMenu(anchor: View) {
+        if (tabMenuPopup?.isShowing == true) return
+        endUrlEdit()
+        if (tabs.isEmpty()) {
+            newTab(anchor)
+            return
+        }
+        tabMenuItems.clear()
+        tabMenuItems.addAll(tabs)
+        tabMenuAnchor = anchor
+
+        val list = ListView(this).apply {
+            divider = null
+            dividerHeight = 0
+            overScrollMode = View.OVER_SCROLL_NEVER
+            adapter = tabMenuAdapter
+        }
+        val top = tabMenuCountView(-1)
+        val bottom = tabMenuCountView(1)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Color.WHITE, 14).apply { setStroke(dp(1), DIVIDER) }
+            setPadding(dp(4), dp(TAB_MENU_PAD), dp(4), dp(TAB_MENU_PAD))
+        }
+        box.addView(top, LinearLayout.LayoutParams(MATCH, dp(TAB_MENU_COUNT_H)))
+        box.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        box.addView(bottom, LinearLayout.LayoutParams(MATCH, dp(TAB_MENU_COUNT_H)))
+        tabMenuList = list
+        tabMenuTop = top
+        tabMenuBottom = bottom
+
+        val overflow = tabMenuItems.size > TAB_MENU_MAX
+        top.visibility = if (overflow) View.INVISIBLE else View.GONE
+        bottom.visibility = if (overflow) View.INVISIBLE else View.GONE
+        // 只在列表滚动 / 重新布局时算两端的数字
+        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(view: android.widget.AbsListView?, scrollState: Int) {}
+            override fun onScroll(view: android.widget.AbsListView?, first: Int, visible: Int, total: Int) {
+                updateTabMenuCounts()
+            }
+        })
+
+        val popup = PopupWindow(
+            box,
+            minOf(dp(TAB_MENU_W), resources.displayMetrics.widthPixels - dp(32)),
+            tabMenuHeight(),
+            true
+        ).apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(12).toFloat()
+        }
+        popup.setOnDismissListener { if (tabMenuPopup === popup) clearTabMenu() }
+        tabMenuPopup = popup
+        // 超过可见行数时，打开时让当前标签露出来
+        val index = tabMenuItems.indexOfFirst { it === current }
+        if (index >= TAB_MENU_MAX) list.setSelection(index - TAB_MENU_MAX + 1)
+        popup.showAsDropDown(anchor, 0, 0, Gravity.END)
+    }
+
+    private fun tabMenuHeight(): Int {
+        val rows = minOf(tabMenuItems.size, TAB_MENU_MAX)
+        val counts = if (tabMenuItems.size > TAB_MENU_MAX) TAB_MENU_COUNT_H * 2 else 0
+        return dp(TAB_MENU_ROW_H) * rows + dp(counts) + dp(TAB_MENU_PAD) * 2
+    }
+
+    private fun tabMenuCountView(direction: Int) = TextView(this).apply {
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(STRIP_COUNT)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        includeFontPadding = false
+        background = rowRipple()
+        setOnClickListener { tabMenuList?.let { it.smoothScrollBy(direction * it.height, 200) } }
+    }
+
+    /** 和标签条同一规则：中心点在可见区域外算藏起来。只看首尾两行。 */
+    private fun updateTabMenuCounts() {
+        val list = tabMenuList ?: return
+        val top = tabMenuTop ?: return
+        val bottom = tabMenuBottom ?: return
+        val total = tabMenuItems.size
+        if (total <= TAB_MENU_MAX) return
+        val firstView = list.getChildAt(0) ?: return
+        val lastView = list.getChildAt(list.childCount - 1) ?: return
+        var above = list.firstVisiblePosition
+        if ((firstView.top + firstView.bottom) / 2 < 0) above++
+        var below = total - 1 - list.lastVisiblePosition
+        if ((lastView.top + lastView.bottom) / 2 > list.height) below++
+        setTabMenuCount(top, above, "▲ $above", "上面还有 $above 个标签")
+        setTabMenuCount(bottom, below, "▼ $below", "下面还有 $below 个标签")
+    }
+
+    private fun setTabMenuCount(view: TextView, count: Int, label: String, description: String) {
+        val visibility = if (count == 0) View.INVISIBLE else View.VISIBLE
+        if (view.visibility != visibility) view.visibility = visibility
+        if (count > 0 && view.text.toString() != label) {
+            view.text = label
+            view.contentDescription = description
+        }
+    }
+
+    private val tabMenuAdapter = object : BaseAdapter() {
+        override fun getCount(): Int = tabMenuItems.size
+        override fun getItem(position: Int): Any = tabMenuItems[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: newTabMenuRow()
+            bindTabMenuRow(view, tabMenuItems[position])
+            return view
+        }
+    }
+
+    private fun newTabMenuRow(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), 0, dp(2), 0)
+            layoutParams = android.widget.AbsListView.LayoutParams(MATCH, dp(TAB_MENU_ROW_H))
+        }
+        val dot = View(this)
+        row.addView(dot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { rightMargin = dp(10) })
+        val label = TextView(this).apply {
+            textSize = 14f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val close = ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "关闭标签"
+            background = ripple(14)
+            // 不抢焦点，整行才能响应点按和长按
+            isFocusable = false
+        }
+        row.addView(close, LinearLayout.LayoutParams(dp(40), dp(40)))
+        row.tag = TabMenuRow(dot, label, close)
+        return row
+    }
+
+    private fun bindTabMenuRow(view: View, tab: Tab) {
+        val row = view.tag as TabMenuRow
+        val color = envs[tab.envId]?.color ?: BLUE
+        val active = tab === current
+        row.dot.background = Ui.dot(this, color, 9)
+        row.label.text = (if (tab.mediaPlaying) "♪ " else "") + (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
+        row.label.setTextColor(color)
+        row.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        view.background = if (active) rounded(Ui.tint(color, 0.14f), 10) else null
+        row.close.visibility = if (tab.pinned) View.INVISIBLE else View.VISIBLE
+        row.close.setOnClickListener { closeTabFromStrip(tab) }
+        view.setOnClickListener {
+            hideTabMenu()
+            if (tab !== current) selectTab(tab)
+        }
+        view.setOnLongClickListener {
+            tab.pinned = !tab.pinned
+            updateStripLock(tab)
+            updateTabMenuRow(tab)
+            Toast.makeText(this, if (tab.pinned) "标签已锁定" else "已解除标签锁定", Toast.LENGTH_SHORT).show()
+            true
+        }
+    }
+
+    /** 展开着时只重绑屏幕上的这一行；没展开什么都不做。 */
+    private fun updateTabMenuRow(tab: Tab) {
+        val list = tabMenuList ?: return
+        val index = list.firstVisiblePosition
+        for (i in 0 until list.childCount) {
+            if (tabMenuItems.getOrNull(index + i) === tab) {
+                bindTabMenuRow(list.getChildAt(i), tab)
+                return
+            }
+        }
+    }
+
+    /** 标签被关掉：从展开着的列表里去掉，高度跟着收缩。 */
+    private fun removeTabMenuRow(tab: Tab) {
+        val popup = tabMenuPopup ?: return
+        if (!tabMenuItems.remove(tab)) return
+        if (tabMenuItems.isEmpty()) {
+            hideTabMenu()
+            return
+        }
+        if (tabMenuItems.size <= TAB_MENU_MAX) {
+            tabMenuTop?.visibility = View.GONE
+            tabMenuBottom?.visibility = View.GONE
+        }
+        tabMenuAdapter.notifyDataSetChanged()
+        val anchor = tabMenuAnchor ?: return
+        popup.update(anchor, popup.width, tabMenuHeight())
+    }
+
+    private fun hideTabMenu() {
+        val popup = tabMenuPopup ?: return
+        clearTabMenu()
+        popup.dismiss()
+    }
+
+    private fun clearTabMenu() {
+        tabMenuPopup = null
+        tabMenuAnchor = null
+        tabMenuList = null
+        tabMenuTop = null
+        tabMenuBottom = null
+        tabMenuItems.clear()
     }
 
     private fun buildSwitcher(): View {
@@ -4671,6 +4894,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun removeStripTab(tab: Tab) {
+        removeTabMenuRow(tab)
         val c = tabViews.remove(tab.id) ?: return
         tabsRow.removeView(c.root)
     }
@@ -4684,6 +4908,7 @@ class BrowserActivity : Activity() {
 
     /** 只更新这一个标签的文字。 */
     private fun updateStripLabel(tab: Tab) {
+        updateTabMenuRow(tab)
         val c = tabViews[tab.id] ?: return
         val text = (if (tab.mediaPlaying) "♪ " else "") + (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
         if (c.label.text.toString() != text) c.label.text = text
@@ -4699,6 +4924,7 @@ class BrowserActivity : Activity() {
 
     /** 当前标签：和工具栏同色、上面两个圆角，像连在一起；其他标签：透明。 */
     private fun styleStripTab(tab: Tab) {
+        updateTabMenuRow(tab)
         val c = tabViews[tab.id] ?: return
         val active = tab === current
         c.root.background = if (active) {
@@ -9648,6 +9874,11 @@ class BrowserActivity : Activity() {
         private val STAR_ON = Color.rgb(240, 170, 30)
         private val STRIP_COUNT = Color.rgb(215, 45, 45)
         private const val STRIP_COUNT_W = 30
+        private const val TAB_MENU_MAX = 5
+        private const val TAB_MENU_W = 280
+        private const val TAB_MENU_ROW_H = 48
+        private const val TAB_MENU_COUNT_H = 22
+        private const val TAB_MENU_PAD = 4
         private const val DOWNLOAD_BAR_MS = 4000L
         /** 下载提示条底边距屏幕底部的高度（dp），按原系统 Toast 的位置量的；不合适只改这个数。 */
         private const val DOWNLOAD_BAR_BOTTOM_DP = 116
