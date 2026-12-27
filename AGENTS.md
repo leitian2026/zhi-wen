@@ -451,3 +451,8 @@
 - 列表用 `ListView`，只建可见行；标题 / 播放 / 锁定 / 当前标签变化经 `updateStripLabel`、`styleStripTab` 只重绑那一行，关闭经 `removeStripTab` 移除。没有定时器和后台工作。
 - 全屏标签切换页（`showSwitcher` 及缩略图代码）保留在源码里，但已没有入口。
 
+## 展开列表改为完整卡片（0.24.17，以此为准）
+
+- 每项和原切换页卡片一样：缩略图、账号名和状态、标题、网址、×；行高 `TAB_MENU_ROW_H`（100dp，含间隙）。最多 5 张，按钮上下可用高度不够时更少（`tabMenuHeight` / `tabMenuVisible`）。
+- 缩略图沿用原逻辑：展开时只截当前标签一次，看得见的卡片缺图时从磁盘读一次；`thumbViewFor` 现在查展开列表。
+

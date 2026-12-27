@@ -213,6 +213,8 @@ class BrowserActivity : Activity() {
     private var tabMenuList: ListView? = null
     private var tabMenuTop: TextView? = null
     private var tabMenuBottom: TextView? = null
+    private var tabMenuMaxHeight = 0
+    private var tabMenuVisible = 0
     private lateinit var switcher: View
     private lateinit var downloadBarView: View
     private lateinit var switcherTitle: TextView
@@ -3065,7 +3067,7 @@ class BrowserActivity : Activity() {
             thumbLoading.remove(tab.id)
             if (bmp == null) {
                 if (tab.thumb == null) thumbMissing.add(tab.id)
-            } else if (!isDestroyed && ::switcher.isInitialized && switcher.visibility == View.VISIBLE &&
+            } else if (!isDestroyed && tabMenuPopup != null &&
                 tabs.contains(tab) && tab.thumb == null
             ) {
                 tab.thumb = bmp
@@ -3095,10 +3097,10 @@ class BrowserActivity : Activity() {
 
     /** 正在屏幕上的那张卡片的缩略图；没显示返回 null。 */
     private fun thumbViewFor(tab: Tab): ImageView? {
-        if (!::switcherList.isInitialized) return null
-        for (i in 0 until switcherList.childCount) {
-            val card = switcherList.getChildAt(i) as? ViewGroup ?: continue
-            if (card.tag === tab) return card.getChildAt(0) as? ImageView
+        val list = tabMenuList ?: return null
+        for (i in 0 until list.childCount) {
+            val row = list.getChildAt(i).tag as? TabMenuRow ?: continue
+            if (row.tab === tab) return row.thumb
         }
         return null
     }
@@ -4257,9 +4259,14 @@ class BrowserActivity : Activity() {
 
     // ───────────────────────── 就地展开的标签列表 ─────────────────────────
 
-    private class TabMenuRow(val dot: View, val label: TextView, val close: ImageView)
+    private class TabMenuRow(
+        val card: View, val thumb: ImageView, val account: TextView,
+        val label: TextView, val url: TextView, val close: View
+    ) {
+        var tab: Tab? = null
+    }
 
-    /** 按钮旁展开：有几个标签就几行，最多同时露出 [TAB_MENU_MAX] 行，其余上下滑动，两端红色计数。 */
+    /** 按钮旁展开：有几个标签就几张卡片，最多同时露出 [TAB_MENU_MAX] 张（屏幕放不下就更少），其余上下滑动，两端红色计数。 */
     private fun showTabMenu(anchor: View) {
         if (tabMenuPopup?.isShowing == true) return
         endUrlEdit()
@@ -4291,7 +4298,19 @@ class BrowserActivity : Activity() {
         tabMenuTop = top
         tabMenuBottom = bottom
 
-        val overflow = tabMenuItems.size > TAB_MENU_MAX
+        val popup = PopupWindow(this).apply {
+            contentView = box
+            width = minOf(dp(TAB_MENU_W), resources.displayMetrics.widthPixels - dp(24))
+            isFocusable = true
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(12).toFloat()
+        }
+        // 按钮上方或下方实际能用的高度，展开时读一次
+        tabMenuMaxHeight = popup.getMaxAvailableHeight(anchor)
+        popup.height = tabMenuHeight()
+
+        val overflow = tabMenuItems.size > tabMenuVisible
         top.visibility = if (overflow) View.INVISIBLE else View.GONE
         bottom.visibility = if (overflow) View.INVISIBLE else View.GONE
         // 只在列表滚动 / 重新布局时算两端的数字
@@ -4302,28 +4321,26 @@ class BrowserActivity : Activity() {
             }
         })
 
-        val popup = PopupWindow(
-            box,
-            minOf(dp(TAB_MENU_W), resources.displayMetrics.widthPixels - dp(32)),
-            tabMenuHeight(),
-            true
-        ).apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            isOutsideTouchable = true
-            elevation = dp(12).toFloat()
-        }
         popup.setOnDismissListener { if (tabMenuPopup === popup) clearTabMenu() }
         tabMenuPopup = popup
         // 超过可见行数时，打开时让当前标签露出来
         val index = tabMenuItems.indexOfFirst { it === current }
-        if (index >= TAB_MENU_MAX) list.setSelection(index - TAB_MENU_MAX + 1)
+        if (index >= tabMenuVisible) list.setSelection(index - tabMenuVisible + 1)
+        // 只给当前标签截一张图（展开时一次）；其他标签用它们上次被截的图
+        captureThumb(current)
         popup.showAsDropDown(anchor, 0, 0, Gravity.END)
     }
 
+    /** 同时算出能完整露出几张卡片（[tabMenuVisible]）。 */
     private fun tabMenuHeight(): Int {
-        val rows = minOf(tabMenuItems.size, TAB_MENU_MAX)
-        val counts = if (tabMenuItems.size > TAB_MENU_MAX) TAB_MENU_COUNT_H * 2 else 0
-        return dp(TAB_MENU_ROW_H) * rows + dp(counts) + dp(TAB_MENU_PAD) * 2
+        val row = dp(TAB_MENU_ROW_H)
+        val pad = dp(TAB_MENU_PAD) * 2
+        val wanted = minOf(tabMenuItems.size, TAB_MENU_MAX)
+        val fitsAll = tabMenuItems.size <= TAB_MENU_MAX && row * wanted + pad <= tabMenuMaxHeight
+        val counts = if (fitsAll) 0 else dp(TAB_MENU_COUNT_H) * 2
+        tabMenuVisible = if (fitsAll) wanted
+            else ((tabMenuMaxHeight - pad - counts) / row).coerceIn(1, wanted)
+        return row * tabMenuVisible + counts + pad
     }
 
     private fun tabMenuCountView(direction: Int) = TextView(this).apply {
@@ -4343,7 +4360,7 @@ class BrowserActivity : Activity() {
         val top = tabMenuTop ?: return
         val bottom = tabMenuBottom ?: return
         val total = tabMenuItems.size
-        if (total <= TAB_MENU_MAX) return
+        if (total <= tabMenuVisible) return
         val firstView = list.getChildAt(0) ?: return
         val lastView = list.getChildAt(list.childCount - 1) ?: return
         var above = list.firstVisiblePosition
@@ -4375,49 +4392,92 @@ class BrowserActivity : Activity() {
     }
 
     private fun newTabMenuRow(): View {
-        val row = LinearLayout(this).apply {
+        val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), 0, dp(2), 0)
-            layoutParams = android.widget.AbsListView.LayoutParams(MATCH, dp(TAB_MENU_ROW_H))
+            setPadding(dp(12), 0, dp(4), 0)
         }
-        val dot = View(this)
-        row.addView(dot, LinearLayout.LayoutParams(dp(9), dp(9)).apply { rightMargin = dp(10) })
+        val thumb = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(8).toFloat())
+                }
+            }
+            clipToOutline = true
+        }
+        card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })
+        val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val account = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            compoundDrawablePadding = dp(6)
+            gravity = Gravity.CENTER_VERTICAL
+        }
         val label = TextView(this).apply {
-            textSize = 14f
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(INK)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, 0)
+        }
+        val url = TextView(this).apply {
+            textSize = 12f
+            setTextColor(MUTED)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val close = ImageView(this).apply {
-            setImageDrawable(Icon(Icon.Kind.CLOSE, ICON, dp(14)))
-            scaleType = ImageView.ScaleType.CENTER
-            contentDescription = "关闭标签"
-            background = ripple(14)
-            // 不抢焦点，整行才能响应点按和长按
-            isFocusable = false
+        info.addView(account)
+        info.addView(label)
+        info.addView(url)
+        card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val close = iconButton(Icon.Kind.CLOSE, "关闭标签") {}
+        // 不抢焦点，整张卡片才能响应点按和长按
+        close.isFocusable = false
+        card.addView(close, LinearLayout.LayoutParams(dp(44), dp(44)))
+        // 外层只留卡片之间的空隙
+        val row = FrameLayout(this).apply {
+            setPadding(0, dp(2), 0, dp(2))
+            layoutParams = android.widget.AbsListView.LayoutParams(MATCH, dp(TAB_MENU_ROW_H))
+            addView(card, FrameLayout.LayoutParams(MATCH, MATCH))
         }
-        row.addView(close, LinearLayout.LayoutParams(dp(40), dp(40)))
-        row.tag = TabMenuRow(dot, label, close)
+        row.tag = TabMenuRow(card, thumb, account, label, url, close)
         return row
     }
 
     private fun bindTabMenuRow(view: View, tab: Tab) {
         val row = view.tag as TabMenuRow
-        val color = envs[tab.envId]?.color ?: BLUE
-        val active = tab === current
-        row.dot.background = Ui.dot(this, color, 9)
-        row.label.text = (if (tab.mediaPlaying) "♪ " else "") + (if (tab.pinned) "🔒 " else "") + tabLabel(tab)
-        row.label.setTextColor(color)
-        row.label.typeface = if (active) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        view.background = if (active) rounded(Ui.tint(color, 0.14f), 10) else null
+        row.tab = tab
+        val env = envs[tab.envId]
+        val color = env?.color ?: BLUE
+        val url = tab.url
+        row.card.background = rounded(Ui.tint(color, 0.10f), 12).apply {
+            if (tab === current) setStroke(dp(2), color) else setStroke(dp(1), Ui.tint(color, 0.35f))
+        }
+        row.thumb.background = rounded(Ui.tint(color, 0.18f), 8)
+        val cached = tab.thumb
+        if (cached != null) {
+            row.thumb.setImageBitmap(cached)
+        } else {
+            row.thumb.setImageDrawable(null)
+            loadThumb(tab)
+        }
+        row.account.text = (env?.name ?: "") + tabStateSuffix(tab)
+        row.account.setTextColor(color)
+        row.account.setCompoundDrawablesWithIntrinsicBounds(Ui.dot(this, color, 8), null, null, null)
+        row.label.text = (if (tab.pinned) "🔒 " else "") + (tab.title ?: if (url != null) hostOf(url) else "新标签页")
+        row.url.text = url ?: ""
+        row.url.visibility = if (url != null) View.VISIBLE else View.GONE
         row.close.visibility = if (tab.pinned) View.INVISIBLE else View.VISIBLE
         row.close.setOnClickListener { closeTabFromStrip(tab) }
-        view.setOnClickListener {
+        row.card.setOnClickListener {
             hideTabMenu()
             if (tab !== current) selectTab(tab)
         }
-        view.setOnLongClickListener {
+        row.card.setOnLongClickListener {
             tab.pinned = !tab.pinned
             updateStripLock(tab)
             updateTabMenuRow(tab)
@@ -4446,13 +4506,14 @@ class BrowserActivity : Activity() {
             hideTabMenu()
             return
         }
-        if (tabMenuItems.size <= TAB_MENU_MAX) {
+        val height = tabMenuHeight()
+        if (tabMenuItems.size <= tabMenuVisible) {
             tabMenuTop?.visibility = View.GONE
             tabMenuBottom?.visibility = View.GONE
         }
         tabMenuAdapter.notifyDataSetChanged()
         val anchor = tabMenuAnchor ?: return
-        popup.update(anchor, popup.width, tabMenuHeight())
+        popup.update(anchor, popup.width, height)
     }
 
     private fun hideTabMenu() {
@@ -9875,8 +9936,8 @@ class BrowserActivity : Activity() {
         private val STRIP_COUNT = Color.rgb(215, 45, 45)
         private const val STRIP_COUNT_W = 30
         private const val TAB_MENU_MAX = 5
-        private const val TAB_MENU_W = 280
-        private const val TAB_MENU_ROW_H = 48
+        private const val TAB_MENU_W = 360
+        private const val TAB_MENU_ROW_H = 100
         private const val TAB_MENU_COUNT_H = 22
         private const val TAB_MENU_PAD = 4
         private const val DOWNLOAD_BAR_MS = 4000L
