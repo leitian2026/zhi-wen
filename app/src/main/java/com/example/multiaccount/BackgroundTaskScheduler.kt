@@ -46,8 +46,14 @@ internal class BackgroundTaskScheduler {
         if (!foreground) runningControl?.cancel() else dispatch()
     }
 
+    /** 加载状态变化时通知（调用方线程，即主线程）。 */
+    var onForegroundLoadingChanged: ((Boolean) -> Unit)? = null
+    val isForegroundLoading: Boolean get() = foregroundLoading
+
     fun setForegroundLoading(loading: Boolean) {
+        val changed = foregroundLoading != loading
         foregroundLoading = loading
+        if (changed) onForegroundLoadingChanged?.invoke(loading)
         if (!loading) dispatch()
     }
 

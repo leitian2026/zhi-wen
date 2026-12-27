@@ -478,3 +478,17 @@
 - 图标按扩展名 / 类型：图片、压缩包、安装包、文档，其他用文件图标。
 - 速度在 `DownloadCenter.progress` 的回调里算（间隔至少 500 毫秒），不加定时器；传输停住时显示的是最后一次的值。
 - 没法编译验证，要实机测。
+
+## 下载页扩展与下载前台服务（0.24.22，以此为准）
+
+- `DownloadService`（dataSync 前台服务）只在有未暂停的下载时运行，固定通知、不刷新进度；由 `DownloadService.sync` 事件驱动启停。前文“没有前台服务 / 没有通知”作废。
+- 通知权限第一次下载时问一次（复用 `BrowserPrefs.notifyAsked`）。
+- 计费网络下超过 `METERED_WARN_BYTES`（100MB）先确认。
+- 下载页：账号 / 类型 / 排序工具行、清理失效记录、链接下载、多选分享、详情、SHA-256、另存为、剩余时间、图片缩略图（Android 10+，内存缓存，关页清空）、安装包安装授权。筛选和排序关页即复位。
+- 长按“保存图片”用 `GeckoWebExecutor` 匿名请求（不带账号 Cookie，需登录的图片会失败）；“下载链接”在当前账号新开标签。
+- 没法编译验证，要实机测。
+
+## 下载页让路给网页加载（0.24.23）
+
+- 缩略图、SHA-256、另存为、清理失效、批量删文件的线程都是 `THREAD_PRIORITY_BACKGROUND`。新增同类线程照做。
+- 网页加载期间不解码缩略图：`BackgroundTaskScheduler.onForegroundLoadingChanged` → `DownloadsPage.setPageLoading`，加载结束只补看得见的行。没法编译验证，要实机测。

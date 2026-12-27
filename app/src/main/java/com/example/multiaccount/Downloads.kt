@@ -411,6 +411,9 @@ object DownloadCenter {
     /** 打开下载页时调用：保证记录已经读进内存。 */
     fun load(app: Context) = ensureLoaded(app)
 
+    /** 有没有正在传输（未暂停）的下载。 */
+    fun hasActive(): Boolean = items.any { it.state == DownloadItem.RUNNING && !it.paused }
+
     fun hasFinished(): Boolean = items.any { it.state != DownloadItem.RUNNING }
 
     /** 主线程。新增一条正在下载的记录（排在最前）。 */
@@ -438,6 +441,7 @@ object DownloadCenter {
         }
         persist(app)
         listener?.onListChanged()
+        DownloadService.sync(app)
         return item
     }
 
@@ -485,6 +489,7 @@ object DownloadCenter {
             }
             persist(app)
             listener?.onItemChanged(item)
+            DownloadService.sync(app)
         }
     }
 
@@ -510,6 +515,7 @@ object DownloadCenter {
             val paths = targets.mapNotNull { it.path }
             val uris = targets.mapNotNull { it.uri }
             Thread {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 for (p in paths) File(p).delete()
                 for (u in uris) {
                     try { app.contentResolver.delete(Uri.parse(u), null, null) } catch (e: Exception) { }

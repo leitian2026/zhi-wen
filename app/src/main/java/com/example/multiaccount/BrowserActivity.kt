@@ -1696,6 +1696,10 @@ class BrowserActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (geckoActivityResultDelegate?.onActivityResult(requestCode, resultCode, data) == true) return
         if (prompts.onFileResult(requestCode, resultCode, data)) return
+        if (requestCode == DownloadsPage.REQ_SAVE_AS) {
+            if (::downloadsPage.isInitialized) downloadsPage.onSaveAsResult(resultCode, data)
+            return
+        }
         if (requestCode == REQ_PAGE_SHOT) {
             writePageShot(resultCode, data)
             return
@@ -2417,6 +2421,35 @@ class BrowserActivity : Activity() {
 
     /** 开始下载；如果触发下载的是空白页标签，把它关掉（会话留到下载结束再关，免得中断正在读的数据流）。 */
     private fun beginDownload(tab: Tab, response: WebResponse, name: String) {
+        confirmMetered(
+            Downloads.totalSizeOf(response),
+            onOk = { runDownload(tab, response, name) },
+            onCancel = {
+                closeQuietly(response)
+                if (isBlankDownloadTab(tab)) closeTabLater(tab, false)
+            }
+        )
+    }
+
+    /** 按流量计费的网络上下载大文件先问一次；大小未知时不问。只在开始下载时判断。 */
+    private fun confirmMetered(size: Long, onOk: () -> Unit, onCancel: () -> Unit) {
+        val metered = size > METERED_WARN_BYTES &&
+            getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+        if (!metered) {
+            onOk()
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("当前网络按流量计费")
+            .setMessage("文件大小 ${android.text.format.Formatter.formatFileSize(this, size)}，继续下载？")
+            .setPositiveButton("下载") { _, _ -> onOk() }
+            .setNegativeButton("取消") { _, _ -> onCancel() }
+            .setOnCancelListener { onCancel() }
+            .show()
+    }
+
+    private fun runDownload(tab: Tab, response: WebResponse, name: String) {
+        askNotificationOnce()
         if (isBlankDownloadTab(tab)) {
             val s = tab.session
             // 空白下载页自己没有网页：来源是打开它的那个标签
@@ -3864,9 +3897,12 @@ class BrowserActivity : Activity() {
             onBookmarks = { showList(LIST_BOOKMARKS) },
             onHistory = { showList(LIST_HISTORY) },
             onRedownload = { redownload(it) },
-            onOpenSource = { openDownloadSource(it) }
+            onOpenSource = { openDownloadSource(it) },
+            onDownloadLink = { downloadFromLink(it) }
         )
         rootFrame.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
+        downloadsPage.setPageLoading(backgroundTaskScheduler.isForegroundLoading)
+        backgroundTaskScheduler.onForegroundLoadingChanged = { downloadsPage.setPageLoading(it) }
     }
 
     private fun showDownloads() {
@@ -5757,17 +5793,75 @@ class BrowserActivity : Activity() {
             }
             add("复制链接") { copyText("链接", link) }
             add("分享链接") { shareText(link) }
+            // 用当前账号新开标签打开，能下载的会进下载流程
+            if (link.startsWith("http", true)) add("下载链接") { openForDownload(tab.envId, link) }
         }
         if (image != null) {
             add("在新标签打开图片") { openTab(tab.envId, image) }
             add("复制图片地址") { copyText("图片地址", image) }
             add("分享图片地址") { shareText(image) }
+            if (image.startsWith("http", true)) add("保存图片") { saveImage(tab, image) }
         }
         popup.setOnMenuItemClickListener { item ->
             actions[item.itemId]()
             true
         }
         popup.show()
+    }
+
+    private fun openForDownload(envId: String, url: String) {
+        val openerId = current?.id
+        openTab(envId, url)
+        current?.openerId = openerId
+    }
+
+    /** 保存图片：不带 Cookie 请求一次（避免拿到别的账号的数据），需要登录才能看的图片会失败。 */
+    private fun saveImage(tab: Tab, url: String) {
+        val envId = tab.envId
+        val page = tab.url
+        val builder = org.mozilla.geckoview.WebRequest.Builder(url)
+        if (page != null) builder.referrer(page)
+        val failed = { Toast.makeText(this, "保存图片失败", Toast.LENGTH_SHORT).show() }
+        org.mozilla.geckoview.GeckoWebExecutor(Gecko.runtime(this))
+            .fetch(builder.build(), org.mozilla.geckoview.GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS)
+            .accept(
+                GeckoResult.Consumer<WebResponse?> { response ->
+                    if (response == null || response.statusCode !in 200..299 || isDestroyed) {
+                        if (response != null) closeQuietly(response)
+                        failed()
+                    } else {
+                        confirmMetered(
+                            Downloads.totalSizeOf(response),
+                            onOk = {
+                                askNotificationOnce()
+                                startDownload(response, Downloads.filenameOf(response), null, envId, envs[envId]?.name, page)
+                            },
+                            onCancel = { closeQuietly(response) }
+                        )
+                    }
+                },
+                GeckoResult.Consumer<Throwable?> { failed() }
+            )
+    }
+
+    /** Android 13+ 第一次下载时问一次通知权限（下载中的常驻通知）；拒绝不影响下载。 */
+    private fun askNotificationOnce() {
+        if (Build.VERSION.SDK_INT < 33 || BrowserPrefs.notifyAsked(this)) return
+        BrowserPrefs.setNotifyAsked(this)
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+    }
+
+    /** 下载页“粘贴链接下载”：先选账号。 */
+    private fun downloadFromLink(url: String) {
+        val list = envs.values.toList()
+        if (list.isEmpty()) return
+        android.app.AlertDialog.Builder(this)
+            .setTitle("用哪个账号下载")
+            .setItems(list.map { it.name }.toTypedArray()) { _, i ->
+                hideDownloadsPage()
+                openForDownload(list[i].id, url)
+            }
+            .show()
     }
 
     /** “在其他账号中打开”：列出除当前标签账号以外的账号，选一个就在那个账号里新开标签。 */
@@ -10046,6 +10140,8 @@ class BrowserActivity : Activity() {
         /** 本进程是否收到过内核的网页事件。 */
         private var engineResponded = false
         private const val REQ_DIAG_EXPORT = 4712
+        private const val REQ_NOTIFY = 4791
+        private const val METERED_WARN_BYTES = 100L * 1024 * 1024
         private const val REQ_PAGE_SHOT = 4790
         private const val PAGE_SHOT_FILE = "page_shot.png"
         private val DEFAULT_ENV_NAME = Regex("^账号\\s*(\\d+)$")

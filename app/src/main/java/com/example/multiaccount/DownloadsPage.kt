@@ -8,18 +8,23 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.Settings
+import android.text.InputType
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.TextUtils
 import android.text.format.Formatter
+import android.util.Size
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -33,6 +38,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Calendar
@@ -54,7 +60,8 @@ class DownloadsPage(
     private val onBookmarks: () -> Unit,
     private val onHistory: () -> Unit,
     private val onRedownload: (DownloadItem) -> Unit,
-    private val onOpenSource: (DownloadItem) -> Unit
+    private val onOpenSource: (DownloadItem) -> Unit,
+    private val onDownloadLink: (String) -> Unit
 ) : DownloadCenter.Listener {
 
     private class Holder(
@@ -66,7 +73,6 @@ class DownloadsPage(
         val more: ImageView,
         val icon: ImageView
     ) {
-        var kind = Icon.Kind.FILE
         var item: DownloadItem? = null
     }
 
@@ -89,6 +95,17 @@ class DownloadsPage(
     private val accountButton: TextView
     /** 只看某个账号：null = 全部，"" = 未知账号。 */
     private var accountFilter: String? = null
+    private val typeButton: TextView
+    private val sortButton: TextView
+    private var typeFilter: Icon.Kind? = null
+    private var sort = SORT_TIME
+    /** 缩略图只在本页打开期间缓存；失败的本次打开不再重试。 */
+    private val thumbs = android.util.LruCache<Long, Bitmap>(40)
+    private val thumbPending = HashSet<Long>()
+    private val thumbFailed = HashSet<Long>()
+    private var saveSource: String? = null
+    /** 有网页正在加载时不解码缩略图。 */
+    @Volatile private var pageLoading = false
     private var query = ""
     /** 多选中的记录 id；非空表示在多选模式。 */
     private val selected = LinkedHashSet<Long>()
@@ -146,8 +163,6 @@ class DownloadsPage(
             setOnClickListener { toggleSearch() }
         }
         titleRow.addView(searchButton, LinearLayout.LayoutParams(dp(44), dp(40)))
-        accountButton = textButton("账号") { showAccountMenu(it) }
-        titleRow.addView(accountButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         clear = textButton("清空") { confirmClear() }
         titleRow.addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         panel.addView(titleRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -168,6 +183,7 @@ class DownloadsPage(
         }
         selectRow.addView(selectCount, LinearLayout.LayoutParams(0, wrap, 1f))
         selectRow.addView(textButton("全选") { selectAll() }, LinearLayout.LayoutParams(wrap, dp(40)))
+        selectRow.addView(textButton("分享") { shareSelected() }, LinearLayout.LayoutParams(wrap, dp(40)))
         selectRow.addView(textButton("删除") { confirmDeleteSelected() }, LinearLayout.LayoutParams(wrap, dp(40)))
         panel.addView(selectRow, LinearLayout.LayoutParams(MATCH, wrap))
 
@@ -195,6 +211,23 @@ class DownloadsPage(
             leftMargin = dp(16)
             rightMargin = dp(16)
         })
+
+        val tools = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        fun tool(label: String, onClick: (View) -> Unit) = textButton(label, onClick).also {
+            // 一行五个，手机窄屏要放得下四个字
+            it.textSize = 14f
+            it.setPadding(0, 0, 0, 0)
+            tools.addView(it, LinearLayout.LayoutParams(0, dp(40), 1f))
+        }
+        accountButton = tool("账号") { showAccountMenu(it) }
+        typeButton = tool("类型") { showTypeMenu(it) }
+        sortButton = tool("按时间") { showSortMenu(it) }
+        tool("清理失效") { cleanMissing() }
+        tool("链接下载") { askLink() }
+        panel.addView(tools, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         usage = TextView(activity).apply {
             textSize = 15f
@@ -288,6 +321,10 @@ class DownloadsPage(
         // 下次打开回到完整列表
         selected.clear()
         accountFilter = null
+        typeFilter = null
+        sort = SORT_TIME
+        thumbs.evictAll()
+        thumbFailed.clear()
         query = ""
         closeSearch()
         titleRow.visibility = View.VISIBLE
@@ -413,6 +450,7 @@ class DownloadsPage(
 
     private fun matches(item: DownloadItem) =
         (accountFilter == null || (item.envId ?: "") == accountFilter) &&
+            (typeFilter == null || kindOf(item) == typeFilter) &&
             (query.isEmpty() || item.name.contains(query, ignoreCase = true))
 
     private fun toggleSelected(item: DownloadItem) {
@@ -486,6 +524,7 @@ class DownloadsPage(
         // 暂停 / 继续后重新采样速度
         item.speed = -1L
         item.speedAt = 0L
+        DownloadService.sync(activity.applicationContext)
         refreshRow(item)
     }
 
@@ -508,8 +547,17 @@ class DownloadsPage(
         var last: String? = null
         // 筛选的账号已经没有记录了，回到全部
         if (accountFilter != null && DownloadCenter.items.none { (it.envId ?: "") == accountFilter }) accountFilter = null
-        for (item in DownloadCenter.items) {
+        val source: List<DownloadItem> = when (sort) {
+            SORT_SIZE -> DownloadCenter.items.sortedByDescending { it.total }
+            SORT_NAME -> DownloadCenter.items.sortedBy { it.name.lowercase() }
+            else -> DownloadCenter.items
+        }
+        for (item in source) {
             if (!matches(item)) continue
+            if (sort != SORT_TIME) {
+                rows.add(item)
+                continue
+            }
             val g = when {
                 now - item.time < HOUR_MS -> "刚才"
                 item.time >= today -> "今天"
@@ -542,6 +590,8 @@ class DownloadsPage(
             val shown = name?.takeIf { it.isNotBlank() } ?: "未知账号"
             if (shown.length > 4) shown.take(4) + "…" else shown
         } ?: "账号"
+        typeButton.text = TYPES.firstOrNull { it.first == typeFilter }?.second ?: "类型"
+        sortButton.text = SORTS[sort]
         var used = 0L
         for (d in DownloadCenter.items) if (d.state == DownloadItem.DONE) used += d.total
         if (totalSpace > 0) {
@@ -597,6 +647,7 @@ class DownloadsPage(
                 setColor(Color.rgb(240, 241, 243))
             }
         }
+        iconBox.clipToOutline = true
         val icon = ImageView(activity).apply {
             setImageDrawable(Icon(Icon.Kind.FILE, INK, dp(26)))
             scaleType = ImageView.ScaleType.CENTER
@@ -660,6 +711,8 @@ class DownloadsPage(
                 val base = if (p >= 0) "$p%  ·  ${size(item.done)} / ${size(item.total)}"
                 else "已下载 ${size(item.done)}"
                 text = if (item.paused) "已暂停  ·  $base"
+                else if (item.speed > 0 && p >= 0)
+                    "$base  ·  ${size(item.speed)}/s  ·  剩 ${duration((item.total - item.done) / item.speed)}"
                 else if (item.speed >= 0) "$base  ·  ${size(item.speed)}/s"
                 else base
                 val tint = if (item.paused) mutedTint else blueTint
@@ -684,10 +737,19 @@ class DownloadsPage(
         }
         if (h.status.text.toString() != text) h.status.text = text
         val kind = kindOf(item)
-        if (h.kind != kind) {
-            h.kind = kind
-            h.icon.setImageDrawable(Icon(kind, INK, dp(26)))
+        val thumb = if (kind == Icon.Kind.IMAGE && item.state == DownloadItem.DONE) thumbs.get(item.id) else null
+        val shown: Any = thumb ?: kind
+        if (h.icon.tag != shown) {
+            h.icon.tag = shown
+            if (thumb != null) {
+                h.icon.scaleType = ImageView.ScaleType.CENTER_CROP
+                h.icon.setImageBitmap(thumb)
+            } else {
+                h.icon.scaleType = ImageView.ScaleType.CENTER
+                h.icon.setImageDrawable(Icon(kind, INK, dp(26)))
+            }
         }
+        if (thumb == null && kind == Icon.Kind.IMAGE && item.state == DownloadItem.DONE) loadThumb(item)
         // 多选中：右边换成勾选框，点按交给整行
         val selecting = selected.isNotEmpty()
         val checked = item.id in selected
@@ -753,9 +815,17 @@ class DownloadsPage(
             // 有文件地址的已完成下载：删除 = 记录和文件一起删；其他（失败 / 已取消 / Android 10 以下没有地址）只能删记录
             popup.menu.add(0, M_REMOVE, 7, if (hasFile(item)) "删除" else "删除记录")
         }
+        if (item.state == DownloadItem.DONE && hasFile(item)) {
+            if (item.uri != null) popup.menu.add(0, M_SAVE_AS, 2, "另存为")
+            popup.menu.add(0, M_SHA, 2, "查看 SHA-256")
+        }
+        popup.menu.add(0, M_INFO, 6, "详情")
         popup.setOnMenuItemClickListener { m ->
             val app = activity.applicationContext
             when (m.itemId) {
+                M_SAVE_AS -> saveAs(item)
+                M_SHA -> showSha(item)
+                M_INFO -> showInfo(item)
                 M_PAUSE -> togglePause(item)
                 M_CANCEL -> item.cancel() // 下载线程读下一块数据时发现（暂停中的会被唤醒），中断并删掉半截文件
                 M_RENAME -> rename(item)
@@ -772,6 +842,262 @@ class DownloadsPage(
         popup.show()
     }
 
+    fun onSaveAsResult(resultCode: Int, data: Intent?) {
+        val from = saveSource ?: return
+        saveSource = null
+        val to = data?.data
+        if (resultCode != Activity.RESULT_OK || to == null) return
+        val app = activity.applicationContext
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val ok = try {
+                app.contentResolver.openInputStream(Uri.parse(from))!!.use { input ->
+                    app.contentResolver.openOutputStream(to)!!.use { input.copyTo(it) }
+                }
+                true
+            } catch (e: Exception) {
+                false
+            }
+            view.post { Toast.makeText(app, if (ok) "已另存" else "另存失败", Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
+    private fun saveAs(item: DownloadItem) {
+        saveSource = item.uri ?: return
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(item.mime)
+            .putExtra(Intent.EXTRA_TITLE, item.name)
+        try {
+            activity.startActivityForResult(intent, REQ_SAVE_AS)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(activity, "系统没有可用的保存界面", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 点了才计算；关掉“计算中”对话框即停止。 */
+    private fun showSha(item: DownloadItem) {
+        val app = activity.applicationContext
+        val uri = item.uri
+        val path = item.path
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle("SHA-256")
+            .setMessage("计算中…")
+            .setNegativeButton("取消") { _, _ -> cancelled.set(true) }
+            .setOnCancelListener { cancelled.set(true) }
+            .show()
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val hex = try {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                val input = if (uri != null) app.contentResolver.openInputStream(Uri.parse(uri))!!
+                else java.io.FileInputStream(path!!)
+                input.use {
+                    val buf = ByteArray(64 * 1024)
+                    while (!cancelled.get()) {
+                        val n = it.read(buf)
+                        if (n < 0) break
+                        digest.update(buf, 0, n)
+                    }
+                }
+                digest.digest().joinToString("") { b -> "%02x".format(b.toInt() and 0xff) }
+            } catch (e: Exception) {
+                null
+            }
+            view.post {
+                if (cancelled.get() || activity.isDestroyed) return@post
+                dialog.dismiss()
+                if (hex == null) Toast.makeText(activity, "读取文件失败", Toast.LENGTH_SHORT).show()
+                else showText("SHA-256", hex)
+            }
+        }.start()
+    }
+
+    private fun showInfo(item: DownloadItem) {
+        val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault())
+            .format(java.util.Date(item.time))
+        showText("详情", buildString {
+            append("文件名：").append(item.name)
+            append("\n大小：").append(if (item.total >= 0) Formatter.formatFileSize(activity, item.total) else "未知")
+            append("\n时间：").append(time)
+            append("\n账号：").append(item.envName ?: "未知账号")
+            item.url?.let { append("\n下载网址：").append(it) }
+            item.pageUrl?.let { append("\n来源网页：").append(it) }
+        })
+    }
+
+    /** 文字可选可复制的对话框。 */
+    private fun showText(title: String, text: String) {
+        val body = TextView(activity).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(INK)
+            setTextIsSelectable(true)
+            setPadding(dp(24), dp(12), dp(24), 0)
+        }
+        val scroll = ScrollView(activity).apply { addView(body) }
+        AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .setNeutralButton("复制") { _, _ ->
+                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText(title, text))
+            }
+            .show()
+    }
+
+    private fun showTypeMenu(anchorView: View) {
+        val popup = PopupMenu(activity, anchorView)
+        TYPES.forEachIndexed { i, t -> popup.menu.add(0, i, i, t.second) }
+        popup.setOnMenuItemClickListener { m ->
+            typeFilter = TYPES[m.itemId].first
+            rebuild()
+            true
+        }
+        popup.show()
+    }
+
+    private fun showSortMenu(anchorView: View) {
+        val popup = PopupMenu(activity, anchorView)
+        SORTS.forEachIndexed { i, t -> popup.menu.add(0, i, i, t) }
+        popup.setOnMenuItemClickListener { m ->
+            if (sort != m.itemId) {
+                sort = m.itemId
+                rebuild()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun askLink() {
+        val input = EditText(activity).apply {
+            hint = "https://"
+            setSingleLine()
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("链接下载")
+            .setView(input)
+            .setPositiveButton("下一步") { _, _ ->
+                val url = input.text.toString().trim()
+                if (url.startsWith("http://", true) || url.startsWith("https://", true)) onDownloadLink(url)
+                else Toast.makeText(activity, "请输入 http 或 https 开头的网址", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    /** 点击后检查一遍，只把确认“文件不存在”的记录算作失效；读不了（权限等）的保留。 */
+    private fun cleanMissing() {
+        val app = activity.applicationContext
+        val checks = DownloadCenter.items.filter { hasFile(it) }.map { Triple(it, it.uri, it.path) }
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val missing = checks.filter { (_, uri, path) ->
+                try {
+                    if (uri != null) {
+                        app.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.close()
+                        false
+                    } else {
+                        !java.io.File(path!!).exists()
+                    }
+                } catch (e: java.io.FileNotFoundException) {
+                    true
+                } catch (e: Exception) {
+                    false
+                }
+            }.map { it.first }
+            view.post {
+                if (activity.isDestroyed || !isShowing) return@post
+                if (missing.isEmpty()) {
+                    Toast.makeText(activity, "没有失效记录", Toast.LENGTH_SHORT).show()
+                } else {
+                    AlertDialog.Builder(activity)
+                        .setTitle("清理失效记录")
+                        .setMessage("${missing.size} 条记录的文件已不存在，删掉这些记录？")
+                        .setPositiveButton("删除记录") { _, _ -> DownloadCenter.removeMany(app, missing, false) }
+                        .setNegativeButton("取消", null)
+                        .show()
+                }
+            }
+        }.start()
+    }
+
+    private fun shareSelected() {
+        val uris = ArrayList(DownloadCenter.items.filter { it.id in selected && it.state == DownloadItem.DONE }
+            .mapNotNull { d -> d.uri?.let { Uri.parse(it) } })
+        if (uris.isEmpty()) {
+            Toast.makeText(activity, "选中的项里没有可分享的文件", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val send = Intent(Intent.ACTION_SEND_MULTIPLE)
+                .setType("*/*")
+                .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            activity.startActivity(Intent.createChooser(send, null))
+        } catch (e: Exception) {
+            Toast.makeText(activity, "分享失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** 主线程。加载结束时只重绑看得见的行，缺的缩略图这时补。 */
+    fun setPageLoading(loading: Boolean) {
+        if (pageLoading == loading) return
+        pageLoading = loading
+        if (loading || !isShowing) return
+        for (i in 0 until list.childCount) {
+            val h = list.getChildAt(i).tag as? Holder ?: continue
+            h.item?.let { bind(h, it) }
+        }
+    }
+
+    /** 只为看得见的图片行解码，一个后台线程依次做。 */
+    private fun loadThumb(item: DownloadItem) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val uri = item.uri ?: return
+        val id = item.id
+        if (pageLoading || id in thumbFailed || !thumbPending.add(id)) return
+        val app = activity.applicationContext
+        val px = dp(52)
+        thumbExecutor.execute {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            // 排队期间网页开始加载了：这次不解码，也不记为失败
+            if (pageLoading) {
+                view.post {
+                    thumbPending.remove(id)
+                    // 投递期间加载已经结束的话补上
+                    if (!pageLoading && isShowing) refreshRow(item)
+                }
+                return@execute
+            }
+            val bitmap = try {
+                app.contentResolver.loadThumbnail(Uri.parse(uri), Size(px, px), null)
+            } catch (e: Exception) {
+                null
+            }
+            view.post {
+                thumbPending.remove(id)
+                if (!isShowing) return@post
+                if (bitmap == null) {
+                    thumbFailed.add(id)
+                } else {
+                    thumbs.put(id, bitmap)
+                    refreshRow(item)
+                }
+            }
+        }
+    }
+
+    private fun duration(seconds: Long): String = when {
+        seconds < 60 -> "$seconds 秒"
+        seconds < 3600 -> "${seconds / 60} 分 ${seconds % 60} 秒"
+        else -> "${seconds / 3600} 小时 ${seconds % 3600 / 60} 分"
+    }
+
     private fun copyLink(item: DownloadItem) {
         val url = item.url ?: return
         val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -786,9 +1112,19 @@ class DownloadsPage(
             Toast.makeText(activity, "文件在应用的下载目录里，系统版本太老，不能直接打开", Toast.LENGTH_LONG).show()
             return
         }
+        val apk = item.name.endsWith(".apk", true)
+        if (apk && !activity.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(activity, "请允许本应用安装应用，返回后再点一次安装包", Toast.LENGTH_LONG).show()
+            try {
+                activity.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
+                )
+            } catch (e: Exception) { }
+            return
+        }
         try {
             val intent = Intent(Intent.ACTION_VIEW)
-                .setDataAndType(Uri.parse(uri), item.mime)
+                .setDataAndType(Uri.parse(uri), if (apk) "application/vnd.android.package-archive" else item.mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             activity.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
@@ -859,29 +1195,42 @@ class DownloadsPage(
     private fun rowRipple() =
         RippleDrawable(ColorStateList.valueOf(Color.argb(30, 0, 0, 0)), null, ColorDrawable(Color.WHITE))
 
-    private companion object {
-        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+    companion object {
+        const val REQ_SAVE_AS = 4792
+        private const val SORT_TIME = 0
+        private const val SORT_SIZE = 1
+        private const val SORT_NAME = 2
+        private val SORTS = listOf("按时间", "按大小", "按名称")
+        private val TYPES = listOf<Pair<Icon.Kind?, String>>(
+            null to "全部类型", Icon.Kind.IMAGE to "图片", Icon.Kind.ARCHIVE to "压缩包",
+            Icon.Kind.APK to "安装包", Icon.Kind.DOC to "文档", Icon.Kind.FILE to "其他"
+        )
+        private val thumbExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+        private const val M_SAVE_AS = 12
+        private const val M_SHA = 13
+        private const val M_INFO = 14
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         /** 和 BrowserActivity.TABLET_DP 一致。 */
-        const val TABLET_DP = 600
-        const val HOUR_MS = 60L * 60 * 1000
-        const val DAY_MS = 24L * HOUR_MS
-        const val M_CANCEL = 1
-        const val M_OPEN = 2
-        const val M_SHARE = 3
-        const val M_REMOVE = 4
-        const val M_PAUSE = 6
-        const val M_RENAME = 7
-        const val M_REDOWNLOAD = 8
-        const val M_COPY_LINK = 9
-        const val M_SOURCE = 10
-        const val M_RECORD_ONLY = 11
-        val ARCHIVES = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst")
-        val DOCS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub", "json")
-        val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "svg")
-        val BLUE = Color.rgb(35, 105, 190)
-        val INK = Color.rgb(35, 45, 58)
-        val MUTED = Color.rgb(125, 135, 148)
-        val ICON = Color.rgb(55, 65, 80)
-        val DIVIDER = Color.rgb(228, 232, 237)
+        private const val TABLET_DP = 600
+        private const val HOUR_MS = 60L * 60 * 1000
+        private const val DAY_MS = 24L * HOUR_MS
+        private const val M_CANCEL = 1
+        private const val M_OPEN = 2
+        private const val M_SHARE = 3
+        private const val M_REMOVE = 4
+        private const val M_PAUSE = 6
+        private const val M_RENAME = 7
+        private const val M_REDOWNLOAD = 8
+        private const val M_COPY_LINK = 9
+        private const val M_SOURCE = 10
+        private const val M_RECORD_ONLY = 11
+        private val ARCHIVES = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst")
+        private val DOCS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub", "json")
+        private val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "svg")
+        private val BLUE = Color.rgb(35, 105, 190)
+        private val INK = Color.rgb(35, 45, 58)
+        private val MUTED = Color.rgb(125, 135, 148)
+        private val ICON = Color.rgb(55, 65, 80)
+        private val DIVIDER = Color.rgb(228, 232, 237)
     }
 }
