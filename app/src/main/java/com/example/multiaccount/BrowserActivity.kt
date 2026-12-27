@@ -142,6 +142,8 @@ class BrowserActivity : Activity() {
     private var urlActionsPopup: PopupWindow? = null
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
+    /** 只在自己的 GitHub 仓库首页显示的“上传到此仓库”按钮。 */
+    private lateinit var repoUploadButton: ImageView
     /** 地址栏左侧的跟踪防护入口；弹层只在用户点击时创建。 */
     private lateinit var trackingShieldButton: ImageView
     private var trackingPopup: PopupWindow? = null
@@ -3379,6 +3381,7 @@ class BrowserActivity : Activity() {
             urlInput.setText("")
             updateUrlPadding(false)
             updateStar()
+            updateRepoUploadButton(null)
             updateTrackingShield()
             if (::startPage.isInitialized) startPage.visibility = View.GONE
             emptyPage.visibility = View.VISIBLE
@@ -3546,9 +3549,27 @@ class BrowserActivity : Activity() {
         updateUrlPadding(urlInput.hasFocus())
         // 网址没变（重复的位置回调）时星星不会变：书签增删都会自己调 updateStar
         if (urlChanged) updateStar()
+        updateRepoUploadButton(tab.url)
         updatePageTime(tab)
         updateTrackingShield()
         if (blank && iconsWanted.isNotEmpty()) fetchWantedIcons()
+    }
+
+    /** 网址是自己的仓库首页时返回“用户名/仓库名”，否则返回 null。 */
+    private fun ownRepoHome(url: String?): String? =
+        url?.let { OWN_REPO_HOME.matchEntire(it) }?.groupValues?.get(1)
+
+    private fun updateRepoUploadButton(url: String?) {
+        if (!::repoUploadButton.isInitialized) return
+        val wanted = if (ownRepoHome(url) != null) View.VISIBLE else View.GONE
+        if (repoUploadButton.visibility != wanted) repoUploadButton.visibility = wanted
+    }
+
+    /** 用当前账号新开标签打开上传工具，并指定当前仓库（工具的 Token 按账号保存）。 */
+    private fun openRepoUploader() {
+        val tab = current ?: return
+        val repo = ownRepoHome(tab.url) ?: return
+        openTab(tab.envId, "$REPO_UPLOADER_URL?repo=$repo")
     }
 
     /** 刷新 / 停止按钮跟随当前标签的实际加载状态。 */
@@ -4130,6 +4151,9 @@ class BrowserActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
         })
         bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+        repoUploadButton = iconButton(Icon.Kind.UPLOAD, "上传到此仓库") { openRepoUploader() }
+        repoUploadButton.visibility = View.GONE
+        bar.addView(repoUploadButton, LinearLayout.LayoutParams(dp(36), dp(40)))
         // 平板：主页在地址栏和账号按钮之间（手机上隐藏）
         tabletHome = iconButton(Icon.Kind.HOME, "主页") { goHome() }
         bar.addView(tabletHome, LinearLayout.LayoutParams(dp(36), dp(40)))
@@ -10179,6 +10203,12 @@ class BrowserActivity : Activity() {
         private const val SUGGEST_MAX = 6
         private const val RELOAD_REPEAT_MS = 1500L
         private const val STRIP_H = 40
+        private const val REPO_UPLOADER_URL = "https://leitian2026.github.io/-ok/repo-uploader.html"
+        /** 仓库首页：后面最多带 "/"、查询参数或锚点，不含子页面。 */
+        private val OWN_REPO_HOME = Regex(
+            """https://(?:www\.)?github\.com/(leitian2026/[A-Za-z0-9._-]+)/?(?:\?[^#]*)?(?:#.*)?""",
+            RegexOption.IGNORE_CASE
+        )
         private const val TAB_W = 176
         private const val TILE_DP = 50
         private const val SHORTCUT_COLUMNS = 5
