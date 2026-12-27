@@ -222,6 +222,7 @@ class BrowserActivity : Activity() {
     private lateinit var switcherEmpty: TextView
     private lateinit var switcherAddTabButton: View
     private lateinit var phoneAddTabButton: View
+    private lateinit var phoneChipCell: FrameLayout
     private lateinit var phoneRefreshButton: ImageView
     private var accountPickerPopup: PopupWindow? = null
 
@@ -3627,7 +3628,7 @@ class BrowserActivity : Activity() {
         if (n == shownTabCount) return
         shownTabCount = n
         val text = if (n > 99) "99+" else n.toString()
-        val size = if (n > 99) 15f else if (n > 9) 21f else 24f
+        val size = if (n > 99) 14f else if (n > 9) 19f else 22f
         for (t in tabCountTexts) {
             t.text = text
             t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, size)
@@ -4229,6 +4230,9 @@ class BrowserActivity : Activity() {
         phoneRefreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
         actions.addView(phoneRefreshButton, cell())
         actions.addView(tabCountButton(), cell())
+        // 账号按钮（用当前账号新开标签）在手机上放这里；按内容定宽，改过名的账号不会被挤掉
+        phoneChipCell = FrameLayout(this).apply { minimumWidth = dp(44) }
+        actions.addView(phoneChipCell, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MATCH))
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
@@ -4244,7 +4248,7 @@ class BrowserActivity : Activity() {
         cell.setOnClickListener { showTabMenu(cell) }
         val countText = TextView(this).apply {
             // 按钮格子是固定大小：文字按 dp 计，不随系统字体放大
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 24f)
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 22f)
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(ICON)
             gravity = Gravity.CENTER
@@ -4266,7 +4270,7 @@ class BrowserActivity : Activity() {
         var tab: Tab? = null
     }
 
-    /** 按钮旁展开：有几个标签就几张卡片，最多同时露出 [TAB_MENU_MAX] 张（屏幕放不下就更少），其余上下滑动，两端红色计数。 */
+    /** 按钮旁展开：有几个标签就几张卡片，手机最多同时露出 [TAB_MENU_MAX_PHONE] 张、平板 [TAB_MENU_MAX_TABLET] 张（屏幕放不下就更少），其余上下滑动，两端红色计数。 */
     private fun showTabMenu(anchor: View) {
         if (tabMenuPopup?.isShowing == true) return
         endUrlEdit()
@@ -4335,8 +4339,9 @@ class BrowserActivity : Activity() {
     private fun tabMenuHeight(): Int {
         val row = dp(TAB_MENU_ROW_H)
         val pad = dp(TAB_MENU_PAD) * 2
-        val wanted = minOf(tabMenuItems.size, TAB_MENU_MAX)
-        val fitsAll = tabMenuItems.size <= TAB_MENU_MAX && row * wanted + pad <= tabMenuMaxHeight
+        val max = if (tablet) TAB_MENU_MAX_TABLET else TAB_MENU_MAX_PHONE
+        val wanted = minOf(tabMenuItems.size, max)
+        val fitsAll = tabMenuItems.size <= max && row * wanted + pad <= tabMenuMaxHeight
         val counts = if (fitsAll) 0 else dp(TAB_MENU_COUNT_H) * 2
         tabMenuVisible = if (fitsAll) wanted
             else ((tabMenuMaxHeight - pad - counts) / row).coerceIn(1, wanted)
@@ -4776,11 +4781,17 @@ class BrowserActivity : Activity() {
         chipPlacedWide = wide
         tablet = wide
         val vis = if (wide) View.VISIBLE else View.GONE
-        // 平板把账号标识放到主页按钮之后、刷新按钮之前；手机仍留在最左侧。
+        // 平板把账号标识放到主页按钮之后、刷新按钮之前；手机放在底栏标签数右边。
         if (moveChip) {
-            topBar.removeView(chip)
-            val chipIndex = if (wide) topBar.indexOfChild(refreshButton).coerceAtLeast(0) else 0
-            topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+            (chip.parent as? ViewGroup)?.removeView(chip)
+            if (wide) {
+                val chipIndex = topBar.indexOfChild(refreshButton).coerceAtLeast(0)
+                topBar.addView(chip, chipIndex, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
+            } else {
+                phoneChipCell.addView(chip, FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.CENTER
+                ))
+            }
         }
         // 扩展图标区：平板不留额外间距，手机保持 2dp
         val extensionGap = if (wide) 0 else dp(2)
@@ -9935,7 +9946,8 @@ class BrowserActivity : Activity() {
         private val STAR_ON = Color.rgb(240, 170, 30)
         private val STRIP_COUNT = Color.rgb(215, 45, 45)
         private const val STRIP_COUNT_W = 30
-        private const val TAB_MENU_MAX = 5
+        private const val TAB_MENU_MAX_PHONE = 4
+        private const val TAB_MENU_MAX_TABLET = 6
         private const val TAB_MENU_W = 360
         private const val TAB_MENU_ROW_H = 100
         private const val TAB_MENU_COUNT_H = 22
