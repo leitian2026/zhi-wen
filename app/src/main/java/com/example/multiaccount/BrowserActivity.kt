@@ -142,7 +142,7 @@ class BrowserActivity : Activity() {
     private var urlActionsPopup: PopupWindow? = null
     /** 地址框右端的书签星星：0 = 没有网页（灰），1 = 未收藏，2 = 已收藏；-1 = 还没画过。 */
     private lateinit var starButton: ImageView
-    /** 只在自己的 GitHub 仓库首页显示的“上传到此仓库”按钮。 */
+    /** 只在自己的 GitHub 仓库页面显示的“上传到此仓库”按钮。 */
     private lateinit var repoUploadButton: ImageView
     /** 地址栏左侧的跟踪防护入口；弹层只在用户点击时创建。 */
     private lateinit var trackingShieldButton: ImageView
@@ -3555,20 +3555,20 @@ class BrowserActivity : Activity() {
         if (blank && iconsWanted.isNotEmpty()) fetchWantedIcons()
     }
 
-    /** 网址是自己的仓库首页时返回“用户名/仓库名”，否则返回 null。 */
-    private fun ownRepoHome(url: String?): String? =
-        url?.let { OWN_REPO_HOME.matchEntire(it) }?.groupValues?.get(1)
+    /** 网址是自己仓库的页面时返回“用户名/仓库名”，否则返回 null。 */
+    private fun ownRepo(url: String?): String? =
+        url?.let { OWN_REPO_PAGE.matchEntire(it) }?.groupValues?.get(1)
 
     private fun updateRepoUploadButton(url: String?) {
         if (!::repoUploadButton.isInitialized) return
-        val wanted = if (ownRepoHome(url) != null) View.VISIBLE else View.GONE
+        val wanted = if (ownRepo(url) != null) View.VISIBLE else View.GONE
         if (repoUploadButton.visibility != wanted) repoUploadButton.visibility = wanted
     }
 
     /** 用当前账号新开标签打开上传工具，并指定当前仓库（工具的 Token 按账号保存）。 */
     private fun openRepoUploader() {
         val tab = current ?: return
-        val repo = ownRepoHome(tab.url) ?: return
+        val repo = ownRepo(tab.url) ?: return
         openTab(tab.envId, "$REPO_UPLOADER_URL?repo=$repo")
     }
 
@@ -10204,9 +10204,9 @@ class BrowserActivity : Activity() {
         private const val RELOAD_REPEAT_MS = 1500L
         private const val STRIP_H = 40
         private const val REPO_UPLOADER_URL = "https://leitian2026.github.io/-ok/repo-uploader.html"
-        /** 仓库首页：后面最多带 "/"、查询参数或锚点，不含子页面。 */
-        private val OWN_REPO_HOME = Regex(
-            """https://(?:www\.)?github\.com/(leitian2026/[A-Za-z0-9._-]+)/?(?:\?[^#]*)?(?:#.*)?""",
+        /** 仓库的首页和所有子页面。 */
+        private val OWN_REPO_PAGE = Regex(
+            """https://(?:www\.)?github\.com/(leitian2026/[A-Za-z0-9._-]+)(?:[/?#].*)?""",
             RegexOption.IGNORE_CASE
         )
         private const val TAB_W = 176
