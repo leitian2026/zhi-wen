@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import org.mozilla.geckoview.WebResponse
@@ -255,8 +256,17 @@ class DownloadItem(
     val mime: String,
     /** 下载来源账号；旧记录没有该字段时保持 null，不猜测归属。账号数据被清掉时置空。 */
     var envId: String? = null,
-    var envName: String? = null
+    var envName: String? = null,
+    /** 下载网址（只记 http / https）；旧记录、blob: / data: 下载为 null。 */
+    val url: String? = null,
+    /** 触发下载时所在的网页（只记 http / https）；没有时为 null。 */
+    val pageUrl: String? = null
 ) {
+    /** 下载速度（字节 / 秒），-1 = 还没算出来。和下面两个采样值都只在主线程读写，不写盘。 */
+    var speed = -1L
+    var speedAt = 0L
+    var speedDone = 0L
+
     var state = RUNNING
     /** 已下载字节。 */
     var done = 0L
@@ -359,7 +369,9 @@ object DownloadCenter {
                     o.getString("name"),
                     o.optString("mime", "application/octet-stream"),
                     o.optString("envId", "").takeIf { it.isNotEmpty() },
-                    o.optString("envName", "").takeIf { it.isNotEmpty() }
+                    o.optString("envName", "").takeIf { it.isNotEmpty() },
+                    o.optString("url", "").takeIf { it.isNotEmpty() },
+                    o.optString("page", "").takeIf { it.isNotEmpty() }
                 )
                 var state = o.optInt("state", DownloadItem.FAILED)
                 if (state == DownloadItem.RUNNING) state = DownloadItem.FAILED
@@ -387,6 +399,7 @@ object DownloadCenter {
                         .put("state", d.state).put("done", d.done).put("total", d.total)
                         .put("uri", d.uri ?: "").put("path", d.path ?: "").put("time", d.time)
                         .put("envId", d.envId ?: "").put("envName", d.envName ?: "")
+                        .put("url", d.url ?: "").put("page", d.pageUrl ?: "")
                 )
             }
             app.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()
@@ -407,10 +420,13 @@ object DownloadCenter {
         mime: String,
         total: Long,
         envId: String?,
-        envName: String?
+        envName: String?,
+        url: String?,
+        pageUrl: String?
     ): DownloadItem {
         ensureLoaded(app)
-        val item = DownloadItem(++seq, name, mime, envId, envName)
+        fun web(u: String?) = u?.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+        val item = DownloadItem(++seq, name, mime, envId, envName, web(url), web(pageUrl)?.takeIf { it != url })
         item.total = total
         lastProgressBucket[item.id] = -1L
         items.add(0, item)
@@ -438,6 +454,16 @@ object DownloadCenter {
         main.post {
             if (item.state != DownloadItem.RUNNING) return@post
             item.done = done
+            // 速度跟着进度回调算，两次采样至少隔 500 毫秒；不加定时器
+            val now = SystemClock.elapsedRealtime()
+            if (item.speedAt == 0L) {
+                item.speedAt = now
+                item.speedDone = done
+            } else if (now - item.speedAt >= 500L) {
+                item.speed = (done - item.speedDone) * 1000L / (now - item.speedAt)
+                item.speedAt = now
+                item.speedDone = done
+            }
             listener?.onItemChanged(item)
         }
     }
@@ -472,6 +498,25 @@ object DownloadCenter {
             }
         }
         items.remove(item)
+        persist(app)
+        listener?.onListChanged()
+    }
+
+    /** 主线程。批量删除已结束的记录：记录只写一次盘；删文件放到一次性后台线程，避免卡界面。 */
+    fun removeMany(app: Context, selected: List<DownloadItem>, deleteFile: Boolean) {
+        val targets = selected.filter { it.state != DownloadItem.RUNNING }
+        if (targets.isEmpty()) return
+        if (deleteFile) {
+            val paths = targets.mapNotNull { it.path }
+            val uris = targets.mapNotNull { it.uri }
+            Thread {
+                for (p in paths) File(p).delete()
+                for (u in uris) {
+                    try { app.contentResolver.delete(Uri.parse(u), null, null) } catch (e: Exception) { }
+                }
+            }.start()
+        }
+        items.removeAll(targets.toHashSet())
         persist(app)
         listener?.onListChanged()
     }

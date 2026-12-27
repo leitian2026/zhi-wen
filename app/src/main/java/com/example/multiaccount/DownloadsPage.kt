@@ -3,6 +3,9 @@ package com.example.multiaccount
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -13,12 +16,17 @@ import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
+import android.text.Editable
+import android.text.TextWatcher
 import android.text.TextUtils
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -36,6 +44,7 @@ import java.util.Calendar
  * 内容：最上面一排图标（书签 / 历史 / 下载（当前，蓝色下划线）/ 关闭），“下载”标题，一行“使用 总空间 的 下载大小”，
  * 然后按“刚才 / 今天 / 昨天 / 更早”分组的列表。每行：文件图标、文件名、大小（下载中换成进度条和百分比）、⋮ 菜单。
  * 数据在 DownloadCenter；本页打开期间是它的监听者，进度变化时只刷新对应那一行（不整表重建）。
+ * 标题行可搜索文件名、按账号筛选；长按进入多选批量删除。
  * 页面关闭时取消监听，下载继续在后台线程里跑，只改内存里的数字。
  */
 class DownloadsPage(
@@ -43,7 +52,9 @@ class DownloadsPage(
     /** 平板面板的顶部对齐到这个视图（网页区域）的顶边。 */
     private val anchor: () -> View,
     private val onBookmarks: () -> Unit,
-    private val onHistory: () -> Unit
+    private val onHistory: () -> Unit,
+    private val onRedownload: (DownloadItem) -> Unit,
+    private val onOpenSource: (DownloadItem) -> Unit
 ) : DownloadCenter.Listener {
 
     private class Holder(
@@ -52,8 +63,10 @@ class DownloadsPage(
         val bar: ProgressBar,
         val account: TextView,
         val status: TextView,
-        val more: ImageView
+        val more: ImageView,
+        val icon: ImageView
     ) {
+        var kind = Icon.Kind.FILE
         var item: DownloadItem? = null
     }
 
@@ -69,6 +82,16 @@ class DownloadsPage(
     private val mutedTint = ColorStateList.valueOf(MUTED)
     /** 列表的展开形式：String = 分组标题，DownloadItem = 一条下载。 */
     private val rows = ArrayList<Any>()
+    private val titleRow: LinearLayout
+    private val selectRow: LinearLayout
+    private val selectCount: TextView
+    private val search: EditText
+    private val accountButton: TextView
+    /** 只看某个账号：null = 全部，"" = 未知账号。 */
+    private var accountFilter: String? = null
+    private var query = ""
+    /** 多选中的记录 id；非空表示在多选模式。 */
+    private val selected = LinkedHashSet<Long>()
     private var totalSpace = -1L
 
     val isShowing: Boolean get() = view.visibility == View.VISIBLE
@@ -101,7 +124,7 @@ class DownloadsPage(
         panel.addView(View(activity).apply { setBackgroundColor(DIVIDER) }, LinearLayout.LayoutParams(MATCH, dp(1)))
 
         // 标题行：“下载” + 右边的“清空”
-        val titleRow = LinearLayout(activity).apply {
+        titleRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(14), dp(8), 0)
@@ -115,17 +138,63 @@ class DownloadsPage(
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        clear = TextView(activity).apply {
-            text = "清空"
-            textSize = 15f
-            setTextColor(BLUE)
-            gravity = Gravity.CENTER
-            setPadding(dp(12), 0, dp(12), 0)
-            background = rowRipple()
-            setOnClickListener { confirmClear() }
+        val searchButton = ImageView(activity).apply {
+            setImageDrawable(Icon(Icon.Kind.SEARCH, ICON, dp(24)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "搜索"
+            background = ripple()
+            setOnClickListener { toggleSearch() }
         }
+        titleRow.addView(searchButton, LinearLayout.LayoutParams(dp(44), dp(40)))
+        accountButton = textButton("账号") { showAccountMenu(it) }
+        titleRow.addView(accountButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
+        clear = textButton("清空") { confirmClear() }
         titleRow.addView(clear, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
         panel.addView(titleRow, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // 多选时替换标题行
+        selectRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(14), dp(8), 0)
+            visibility = View.GONE
+        }
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        selectRow.addView(textButton("取消") { endSelection() }, LinearLayout.LayoutParams(wrap, dp(40)))
+        selectCount = TextView(activity).apply {
+            textSize = 17f
+            setTextColor(INK)
+            setPadding(dp(8), 0, 0, 0)
+        }
+        selectRow.addView(selectCount, LinearLayout.LayoutParams(0, wrap, 1f))
+        selectRow.addView(textButton("全选") { selectAll() }, LinearLayout.LayoutParams(wrap, dp(40)))
+        selectRow.addView(textButton("删除") { confirmDeleteSelected() }, LinearLayout.LayoutParams(wrap, dp(40)))
+        panel.addView(selectRow, LinearLayout.LayoutParams(MATCH, wrap))
+
+        search = EditText(activity).apply {
+            hint = "按文件名搜索"
+            textSize = 16f
+            setTextColor(INK)
+            setHintTextColor(MUTED)
+            setSingleLine()
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            visibility = View.GONE
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString()?.trim().orEmpty()
+                    if (q == query) return
+                    query = q
+                    if (isShowing) rebuild()
+                }
+            })
+            setOnEditorActionListener { _, _, _ -> hideKeyboard(); true }
+        }
+        panel.addView(search, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            leftMargin = dp(16)
+            rightMargin = dp(16)
+        })
 
         usage = TextView(activity).apply {
             textSize = 15f
@@ -142,8 +211,24 @@ class DownloadsPage(
             dividerHeight = 0
             setOnItemClickListener { _, _, position, _ ->
                 (rows.getOrNull(position) as? DownloadItem)?.let {
-                    // 下载中：单击暂停 / 继续；已完成：打开
-                    if (it.state == DownloadItem.RUNNING) togglePause(it) else open(it)
+                    // 多选中：单击勾选；否则下载中单击暂停 / 继续，已完成打开
+                    if (selected.isNotEmpty()) toggleSelected(it)
+                    else if (it.state == DownloadItem.RUNNING) togglePause(it) else open(it)
+                }
+            }
+            setOnItemLongClickListener { _, _, position, _ ->
+                val item = rows.getOrNull(position) as? DownloadItem
+                if (item == null || item.state == DownloadItem.RUNNING) {
+                    false
+                } else {
+                    if (selected.isEmpty()) {
+                        hideKeyboard()
+                        selected.add(item.id)
+                        applySelectionMode()
+                    } else {
+                        toggleSelected(item)
+                    }
+                    true
                 }
             }
         }
@@ -200,6 +285,13 @@ class DownloadsPage(
 
     fun hide() {
         if (DownloadCenter.listener === this) DownloadCenter.listener = null
+        // 下次打开回到完整列表
+        selected.clear()
+        accountFilter = null
+        query = ""
+        closeSearch()
+        titleRow.visibility = View.VISIBLE
+        selectRow.visibility = View.GONE
         view.visibility = View.GONE
     }
 
@@ -260,8 +352,140 @@ class DownloadsPage(
         }
     }
 
+    /** 返回键：处理掉了（退出多选 / 搜索）返回 true。 */
+    fun handleBack(): Boolean {
+        if (selected.isNotEmpty()) {
+            endSelection()
+            return true
+        }
+        if (search.visibility == View.VISIBLE) {
+            toggleSearch()
+            return true
+        }
+        return false
+    }
+
+    // ───────────── 搜索 / 按账号筛选 / 多选 ─────────────
+
+    private fun toggleSearch() {
+        if (search.visibility == View.VISIBLE) {
+            // 先清 query，清空输入框时监听器就不会再重建一次
+            val had = query.isNotEmpty()
+            query = ""
+            closeSearch()
+            if (had) rebuild()
+        } else {
+            search.visibility = View.VISIBLE
+            search.requestFocus()
+            keyboard().showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun closeSearch() {
+        if (search.visibility != View.VISIBLE) return
+        hideKeyboard()
+        search.visibility = View.GONE
+        search.setText("") // 调用前已清空 query
+    }
+
+    private fun keyboard() = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+    private fun hideKeyboard() {
+        keyboard().hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
+    private fun showAccountMenu(anchorView: View) {
+        val accounts = LinkedHashMap<String, String>()
+        for (d in DownloadCenter.items) {
+            accounts.getOrPut(d.envId ?: "") { d.envName?.takeIf { it.isNotBlank() } ?: "未知账号" }
+        }
+        val keys = accounts.keys.toList()
+        val popup = PopupMenu(activity, anchorView, Gravity.END)
+        popup.menu.add(0, 0, 0, "全部账号")
+        keys.forEachIndexed { i, k -> popup.menu.add(0, i + 1, i + 1, accounts.getValue(k)) }
+        popup.setOnMenuItemClickListener { m ->
+            accountFilter = if (m.itemId == 0) null else keys.getOrNull(m.itemId - 1)
+            rebuild()
+            true
+        }
+        popup.show()
+    }
+
+    private fun matches(item: DownloadItem) =
+        (accountFilter == null || (item.envId ?: "") == accountFilter) &&
+            (query.isEmpty() || item.name.contains(query, ignoreCase = true))
+
+    private fun toggleSelected(item: DownloadItem) {
+        if (item.state == DownloadItem.RUNNING) return
+        if (!selected.remove(item.id)) selected.add(item.id)
+        if (selected.isEmpty()) {
+            applySelectionMode()
+        } else {
+            selectCount.text = "已选 ${selected.size} 项"
+            refreshRow(item)
+        }
+    }
+
+    private fun selectAll() {
+        for (r in rows) if (r is DownloadItem && r.state != DownloadItem.RUNNING) selected.add(r.id)
+        applySelectionMode()
+    }
+
+    private fun endSelection() {
+        selected.clear()
+        applySelectionMode()
+    }
+
+    /** 进入 / 退出多选：换标题行，重绑看得见的行。 */
+    private fun applySelectionMode() {
+        updateSelectionBar()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSelectionBar() {
+        val on = selected.isNotEmpty()
+        titleRow.visibility = if (on) View.GONE else View.VISIBLE
+        selectRow.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) selectCount.text = "已选 ${selected.size} 项"
+    }
+
+    private fun confirmDeleteSelected() {
+        val targets = DownloadCenter.items.filter { it.id in selected }
+        if (targets.isEmpty()) return
+        val app = activity.applicationContext
+        val builder = AlertDialog.Builder(activity)
+            .setTitle("删除 ${targets.size} 项")
+            .setNegativeButton("取消", null)
+        fun run(deleteFile: Boolean) {
+            selected.clear()
+            DownloadCenter.removeMany(app, targets, deleteFile)
+            updateSelectionBar()
+        }
+        if (targets.any { hasFile(it) }) {
+            builder.setMessage("“删除文件”会同时删掉下载好的文件，无法恢复。")
+                .setPositiveButton("删除文件") { _, _ -> run(true) }
+                .setNeutralButton("仅删除记录") { _, _ -> run(false) }
+        } else {
+            builder.setMessage("删除选中的下载记录？")
+                .setPositiveButton("删除记录") { _, _ -> run(false) }
+        }
+        builder.show()
+    }
+
+    private fun confirmDelete(item: DownloadItem) {
+        AlertDialog.Builder(activity)
+            .setTitle("删除文件")
+            .setMessage("删除“${item.name}”？文件和记录都会删掉，无法恢复。")
+            .setPositiveButton("删除") { _, _ -> DownloadCenter.remove(activity.applicationContext, item, true) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun togglePause(item: DownloadItem) {
         item.setPaused(!item.paused)
+        // 暂停 / 继续后重新采样速度
+        item.speed = -1L
+        item.speedAt = 0L
         refreshRow(item)
     }
 
@@ -282,7 +506,10 @@ class DownloadsPage(
         val today = cal.timeInMillis
         val now = System.currentTimeMillis()
         var last: String? = null
+        // 筛选的账号已经没有记录了，回到全部
+        if (accountFilter != null && DownloadCenter.items.none { (it.envId ?: "") == accountFilter }) accountFilter = null
         for (item in DownloadCenter.items) {
+            if (!matches(item)) continue
             val g = when {
                 now - item.time < HOUR_MS -> "刚才"
                 item.time >= today -> "今天"
@@ -295,13 +522,26 @@ class DownloadsPage(
             }
             rows.add(item)
         }
+        // 被筛掉或已删除的不保留勾选，免得删到看不见的
+        if (selected.isNotEmpty()) {
+            val visible = rows.mapNotNullTo(HashSet<Long>()) { (it as? DownloadItem)?.id }
+            selected.retainAll(visible)
+            updateSelectionBar()
+        }
         refreshHeader()
         adapter.notifyDataSetChanged()
     }
 
     private fun refreshHeader() {
         clear.visibility = if (DownloadCenter.hasFinished()) View.VISIBLE else View.GONE
-        empty.visibility = if (DownloadCenter.items.isEmpty()) View.VISIBLE else View.GONE
+        empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        empty.text = if (DownloadCenter.items.isEmpty()) "还没有下载" else "没有匹配的下载"
+        accountButton.setTextColor(if (accountFilter == null) BLUE else Color.rgb(200, 100, 0))
+        accountButton.text = accountFilter?.let { key ->
+            val name = DownloadCenter.items.firstOrNull { (it.envId ?: "") == key }?.envName
+            val shown = name?.takeIf { it.isNotBlank() } ?: "未知账号"
+            if (shown.length > 4) shown.take(4) + "…" else shown
+        } ?: "账号"
         var used = 0L
         for (d in DownloadCenter.items) if (d.state == DownloadItem.DONE) used += d.total
         if (totalSpace > 0) {
@@ -357,13 +597,11 @@ class DownloadsPage(
                 setColor(Color.rgb(240, 241, 243))
             }
         }
-        iconBox.addView(
-            ImageView(activity).apply {
-                setImageDrawable(Icon(Icon.Kind.FILE, INK, dp(26)))
-                scaleType = ImageView.ScaleType.CENTER
-            },
-            FrameLayout.LayoutParams(MATCH, MATCH)
-        )
+        val icon = ImageView(activity).apply {
+            setImageDrawable(Icon(Icon.Kind.FILE, INK, dp(26)))
+            scaleType = ImageView.ScaleType.CENTER
+        }
+        iconBox.addView(icon, FrameLayout.LayoutParams(MATCH, MATCH))
         root.addView(iconBox, LinearLayout.LayoutParams(dp(52), dp(52)))
 
         val info = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -403,7 +641,7 @@ class DownloadsPage(
             background = ripple()
         }
         root.addView(more, LinearLayout.LayoutParams(dp(48), dp(48)))
-        return Holder(root, name, bar, account, status, more)
+        return Holder(root, name, bar, account, status, more, icon)
     }
 
     private fun bind(h: Holder, item: DownloadItem) {
@@ -421,7 +659,9 @@ class DownloadsPage(
                 h.bar.progress = maxOf(p, 0)
                 val base = if (p >= 0) "$p%  ·  ${size(item.done)} / ${size(item.total)}"
                 else "已下载 ${size(item.done)}"
-                text = if (item.paused) "已暂停  ·  $base" else base
+                text = if (item.paused) "已暂停  ·  $base"
+                else if (item.speed >= 0) "$base  ·  ${size(item.speed)}/s"
+                else base
                 val tint = if (item.paused) mutedTint else blueTint
                 if (h.bar.progressTintList !== tint) h.bar.progressTintList = tint
                 h.status.setTextColor(MUTED)
@@ -443,15 +683,59 @@ class DownloadsPage(
             }
         }
         if (h.status.text.toString() != text) h.status.text = text
-        h.more.setOnClickListener { showMenu(it, item) }
+        val kind = kindOf(item)
+        if (h.kind != kind) {
+            h.kind = kind
+            h.icon.setImageDrawable(Icon(kind, INK, dp(26)))
+        }
+        // 多选中：右边换成勾选框，点按交给整行
+        val selecting = selected.isNotEmpty()
+        val checked = item.id in selected
+        val mode = if (!selecting) 0 else if (item.state == DownloadItem.RUNNING) 1 else if (checked) 2 else 3
+        if (h.more.tag != mode) {
+            h.more.tag = mode
+            h.more.setImageDrawable(
+                when (mode) {
+                    0 -> Icon(Icon.Kind.MORE, ICON, dp(24))
+                    2 -> Icon(Icon.Kind.CHECK, BLUE, dp(24))
+                    3 -> GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setStroke(dp(2), MUTED)
+                        setSize(dp(20), dp(20))
+                    }
+                    else -> null
+                }
+            )
+        }
+        h.root.setBackgroundColor(if (checked) Color.rgb(232, 241, 252) else Color.TRANSPARENT)
+        if (selecting) {
+            h.more.setOnClickListener(null)
+            h.more.isClickable = false
+        } else {
+            h.more.setOnClickListener { showMenu(it, item) }
+        }
     }
 
-    /** ⋮ 菜单：下载中只有“取消下载”；已完成有打开、分享、删除；其他只有删除记录。 */
+    /** 按扩展名和类型选图标；认不出的用普通文件图标。 */
+    private fun kindOf(item: DownloadItem): Icon.Kind {
+        val ext = item.name.substringAfterLast('.', "").lowercase()
+        return when {
+            ext == "apk" || ext == "apks" || ext == "xapk" -> Icon.Kind.APK
+            ext in ARCHIVES -> Icon.Kind.ARCHIVE
+            ext in DOCS || item.mime.startsWith("text/") -> Icon.Kind.DOC
+            item.mime.startsWith("image/") || ext in IMAGES -> Icon.Kind.IMAGE
+            else -> Icon.Kind.FILE
+        }
+    }
+
+    /** ⋮ 菜单：下载中有暂停 / 继续、取消；已完成有打开、分享、重命名、删除；其他有删除记录。记了网址的另有复制链接，已结束的还有重新下载。 */
     private fun showMenu(anchorView: View, item: DownloadItem) {
         val popup = PopupMenu(activity, anchorView, Gravity.END)
         if (item.state == DownloadItem.RUNNING) {
             popup.menu.add(0, M_PAUSE, 0, if (item.paused) "继续" else "暂停")
-            popup.menu.add(0, M_CANCEL, 1, "取消下载")
+            if (item.url != null) popup.menu.add(0, M_COPY_LINK, 1, "复制下载链接")
+            if (item.pageUrl != null && item.envId != null) popup.menu.add(0, M_SOURCE, 1, "打开来源网页")
+            popup.menu.add(0, M_CANCEL, 2, "取消下载")
         } else {
             if (item.state == DownloadItem.DONE) {
                 popup.menu.add(0, M_OPEN, 0, "打开")
@@ -460,8 +744,14 @@ class DownloadsPage(
                     popup.menu.add(0, M_RENAME, 2, "重命名")
                 }
             }
+            if (item.url != null) {
+                if (item.envId != null) popup.menu.add(0, M_REDOWNLOAD, 3, "重新下载")
+                popup.menu.add(0, M_COPY_LINK, 4, "复制下载链接")
+            }
+            if (item.pageUrl != null && item.envId != null) popup.menu.add(0, M_SOURCE, 5, "打开来源网页")
+            if (hasFile(item)) popup.menu.add(0, M_RECORD_ONLY, 6, "仅删除记录")
             // 有文件地址的已完成下载：删除 = 记录和文件一起删；其他（失败 / 已取消 / Android 10 以下没有地址）只能删记录
-            popup.menu.add(0, M_REMOVE, 3, if (hasFile(item)) "删除" else "删除记录")
+            popup.menu.add(0, M_REMOVE, 7, if (hasFile(item)) "删除" else "删除记录")
         }
         popup.setOnMenuItemClickListener { m ->
             val app = activity.applicationContext
@@ -471,11 +761,22 @@ class DownloadsPage(
                 M_RENAME -> rename(item)
                 M_OPEN -> open(item)
                 M_SHARE -> share(item)
-                M_REMOVE -> DownloadCenter.remove(app, item, hasFile(item))
+                M_REDOWNLOAD -> onRedownload(item)
+                M_COPY_LINK -> copyLink(item)
+                M_REMOVE -> if (hasFile(item)) confirmDelete(item) else DownloadCenter.remove(app, item, false)
+                M_RECORD_ONLY -> DownloadCenter.remove(app, item, false)
+                M_SOURCE -> onOpenSource(item)
             }
             true
         }
         popup.show()
+    }
+
+    private fun copyLink(item: DownloadItem) {
+        val url = item.url ?: return
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("下载链接", url))
+        Toast.makeText(activity, "已复制下载链接", Toast.LENGTH_SHORT).show()
     }
 
     private fun open(item: DownloadItem) {
@@ -540,6 +841,17 @@ class DownloadsPage(
 
     private fun dp(v: Int) = Ui.dp(activity, v)
 
+    private fun textButton(label: String, onClick: (View) -> Unit) = TextView(activity).apply {
+        text = label
+        textSize = 15f
+        setTextColor(BLUE)
+        gravity = Gravity.CENTER
+        maxLines = 1
+        setPadding(dp(12), 0, dp(12), 0)
+        background = rowRipple()
+        setOnClickListener { onClick(it) }
+    }
+
     /** 图标按钮的点按反馈：圆形、直径等于图标大小（24dp），不超出图标。 */
     private fun ripple() =
         RippleDrawable(ColorStateList.valueOf(Color.argb(48, 0, 0, 0)), null, CircleMask(dp(24)))
@@ -559,6 +871,13 @@ class DownloadsPage(
         const val M_REMOVE = 4
         const val M_PAUSE = 6
         const val M_RENAME = 7
+        const val M_REDOWNLOAD = 8
+        const val M_COPY_LINK = 9
+        const val M_SOURCE = 10
+        const val M_RECORD_ONLY = 11
+        val ARCHIVES = setOf("zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst")
+        val DOCS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv", "epub", "json")
+        val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif", "svg")
         val BLUE = Color.rgb(35, 105, 190)
         val INK = Color.rgb(35, 45, 58)
         val MUTED = Color.rgb(125, 135, 148)

@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD, PHONE }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD, PHONE, IMAGE, ARCHIVE, APK, DOC }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -193,6 +193,40 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
                 path.moveTo(5.5f, 12f); path.lineTo(8.5f, 12f); path.lineTo(10.5f, 8f)
                 path.lineTo(13.5f, 16f); path.lineTo(15.5f, 11f); path.lineTo(18.5f, 11f)
                 canvas.drawPath(path, stroke)
+            }
+            Kind.IMAGE -> {
+                box.set(4f, 5f, 20f, 19f)
+                canvas.drawRoundRect(box, 2f, 2f, stroke)
+                canvas.drawCircle(9f, 10f, 1.5f, fill)
+                path.moveTo(5f, 18f); path.lineTo(11f, 13f); path.lineTo(14f, 15.5f); path.lineTo(16.5f, 12.5f); path.lineTo(20f, 16f)
+                canvas.drawPath(path, stroke)
+            }
+            Kind.ARCHIVE -> {
+                box.set(5f, 3.5f, 19f, 20.5f)
+                canvas.drawRoundRect(box, 2f, 2f, stroke)
+                canvas.drawLine(12f, 5f, 12f, 7f, stroke)
+                canvas.drawLine(12f, 9.5f, 12f, 11.5f, stroke)
+                box.set(10f, 13.5f, 14f, 17.5f)
+                canvas.drawRect(box, stroke)
+            }
+            Kind.APK -> {
+                box.set(5f, 8f, 19f, 22f)
+                canvas.drawArc(box, 180f, 180f, false, stroke)
+                canvas.drawLine(5f, 15f, 5f, 19f, stroke)
+                canvas.drawLine(19f, 15f, 19f, 19f, stroke)
+                canvas.drawLine(5f, 19f, 19f, 19f, stroke)
+                canvas.drawLine(8.5f, 9f, 7f, 6f, stroke)
+                canvas.drawLine(15.5f, 9f, 17f, 6f, stroke)
+                canvas.drawCircle(9f, 13f, 1.1f, fill)
+                canvas.drawCircle(15f, 13f, 1.1f, fill)
+            }
+            Kind.DOC -> {
+                path.moveTo(6f, 3.5f); path.lineTo(14f, 3.5f); path.lineTo(18f, 7.5f)
+                path.lineTo(18f, 20.5f); path.lineTo(6f, 20.5f); path.close()
+                canvas.drawPath(path, stroke)
+                canvas.drawLine(9f, 10f, 15f, 10f, stroke)
+                canvas.drawLine(9f, 13.5f, 15f, 13.5f, stroke)
+                canvas.drawLine(9f, 17f, 13f, 17f, stroke)
             }
             Kind.FILE -> {
                 path.moveTo(7f, 3.5f); path.lineTo(14f, 3.5f); path.lineTo(18f, 7.5f)

@@ -1938,7 +1938,8 @@ class BrowserActivity : Activity() {
             return
         }
         if (::downloadsPage.isInitialized && downloadsPage.isShowing) {
-            downloadsPage.hide()
+            // 先退出多选 / 搜索，再按一次才关下载页
+            if (!downloadsPage.handleBack()) downloadsPage.hide()
             return
         }
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) {
@@ -2418,10 +2419,12 @@ class BrowserActivity : Activity() {
     private fun beginDownload(tab: Tab, response: WebResponse, name: String) {
         if (isBlankDownloadTab(tab)) {
             val s = tab.session
-            startDownload(response, name, s, tab.envId, envs[tab.envId]?.name)
+            // 空白下载页自己没有网页：来源是打开它的那个标签
+            val page = tab.downloadSource ?: tabs.firstOrNull { it.id == tab.openerId }?.url
+            startDownload(response, name, s, tab.envId, envs[tab.envId]?.name, page)
             closeTabLater(tab, s != null)
         } else {
-            startDownload(response, name, null, tab.envId, envs[tab.envId]?.name)
+            startDownload(response, name, null, tab.envId, envs[tab.envId]?.name, tab.url)
         }
     }
 
@@ -2444,11 +2447,12 @@ class BrowserActivity : Activity() {
         name: String,
         closeWhenDone: GeckoSession?,
         envId: String,
-        envName: String?
+        envName: String?,
+        pageUrl: String?
     ) {
         val app = applicationContext
         val item = DownloadCenter.begin(
-            app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response), envId, envName
+            app, name, Downloads.mimeFor(response, name), Downloads.totalSizeOf(response), envId, envName, response.uri, pageUrl
         )
         showDownloadBar("开始下载：$name")
         val main = android.os.Handler(android.os.Looper.getMainLooper())
@@ -3858,7 +3862,9 @@ class BrowserActivity : Activity() {
             this,
             anchor = { pageFrame },
             onBookmarks = { showList(LIST_BOOKMARKS) },
-            onHistory = { showList(LIST_HISTORY) }
+            onHistory = { showList(LIST_HISTORY) },
+            onRedownload = { redownload(it) },
+            onOpenSource = { openDownloadSource(it) }
         )
         rootFrame.addView(downloadsPage.view, FrameLayout.LayoutParams(MATCH, MATCH))
     }
@@ -3866,6 +3872,33 @@ class BrowserActivity : Activity() {
     private fun showDownloads() {
         ensureSecondaryPages()
         downloadsPage.show()
+    }
+
+    /** 下载页“重新下载”：用原账号新开标签打开下载网址。只触发下载、没有画出内容时，这个标签会自动关掉。 */
+    private fun redownload(item: DownloadItem) {
+        val url = item.url ?: return
+        val envId = item.envId?.takeIf { envs.containsKey(it) }
+        if (envId == null) {
+            Toast.makeText(this, "原账号已不存在，请复制下载链接后手动打开", Toast.LENGTH_LONG).show()
+            return
+        }
+        val openerId = current?.id
+        hideDownloadsPage()
+        openTab(envId, url)
+        current?.openerId = openerId
+        current?.downloadSource = item.pageUrl
+    }
+
+    /** 下载页“打开来源网页”：用原账号新开标签；原账号已删时不换账号打开。 */
+    private fun openDownloadSource(item: DownloadItem) {
+        val url = item.pageUrl ?: return
+        val envId = item.envId?.takeIf { envs.containsKey(it) }
+        if (envId == null) {
+            Toast.makeText(this, "原账号已不存在，无法打开来源网页", Toast.LENGTH_LONG).show()
+            return
+        }
+        hideDownloadsPage()
+        openTab(envId, url)
     }
 
     private fun hideDownloadsPage() {

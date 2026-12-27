@@ -138,6 +138,9 @@ class Tab(val id: String, val envId: String, url: String?) {
         }
     /** 最近使用的先后顺序（递增序号，不是时间），回收后台会话时选最小的。 */
     var lastUsed = 0L
+    /** “重新下载”开的标签带着原记录的来源网页；只在内存里。 */
+    var downloadSource: String? = null
+
     /** 由哪个标签打开的（target=_blank / window.open）。关掉这个标签时优先回到它。随标签列表保存。 */
     var openerId: String? = null
         set(value) {
