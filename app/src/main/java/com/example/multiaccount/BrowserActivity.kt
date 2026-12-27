@@ -4455,7 +4455,7 @@ class BrowserActivity : Activity() {
         val color = env?.color ?: BLUE
         val url = tab.url
         row.card.background = rounded(Ui.tint(color, 0.10f), 12).apply {
-            if (tab === current) setStroke(dp(2), color) else setStroke(dp(1), Ui.tint(color, 0.35f))
+            if (tab === this@BrowserActivity.current) setStroke(dp(2), color) else setStroke(dp(1), Ui.tint(color, 0.35f))
         }
         row.thumb.background = rounded(Ui.tint(color, 0.18f), 8)
         val cached = tab.thumb
