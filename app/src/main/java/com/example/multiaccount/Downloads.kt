@@ -167,11 +167,15 @@ object Downloads {
     /** 响应头里的总大小（供下载页显示），没有返回 -1。 */
     fun totalSizeOf(response: WebResponse): Long = totalOf(response)
 
-    /** 文件类型：响应头优先，其次按扩展名猜，都不行就是通用二进制。 */
-    fun mimeFor(response: WebResponse, name: String): String =
-        mimeOf(response)
-            ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-            ?: "application/octet-stream"
+    /**
+     * 文件类型：有扩展名就按扩展名定（系统不认识的用通用二进制），没有扩展名才用响应头。
+     * 类型和扩展名对不上时，系统会在文件名后面自动追加扩展名（text/plain 的 a.js 会存成 a.js.txt）。
+     */
+    fun mimeFor(response: WebResponse, name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = if (ext.isEmpty()) mimeOf(response) else MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        return mime ?: "application/octet-stream"
+    }
 
     /**
      * 阻塞，只能在后台线程调用。成功返回 Saved，失败 / 被取消返回 null。无论成败都会关掉 body。
