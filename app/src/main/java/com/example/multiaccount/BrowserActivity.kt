@@ -5481,7 +5481,7 @@ class BrowserActivity : Activity() {
     }
 
     /**
-     * 回到起始页。加载完成的网页会话停放起来（不活跃，见 [parkSession]），其他情况关掉会话。
+     * 回到起始页并关掉会话（0.24.30）：起始页上不保留会联网的网页。
      * 离开的网址记在 `Tab.homeFrom`，后退箭头保持可点，点它回到那个网页（`restoreFromHome`）。
      */
     private fun goHome(viaBack: Boolean = false) {
@@ -5490,26 +5490,27 @@ class BrowserActivity : Activity() {
         closeFind()
         val from = tab.url?.takeUnless { it.startsWith("about:") }
         val fromTitle = tab.title
-        // 普通网页会话留着下次用（没加载完的先停止，错误页也留）；其他情况照旧关掉
-        if (from != null && canPark(tab)) {
-            tab.parkedNeedsLoad = tab.loading || tab.dohErrorPage
-            if (tab.loading) stopForPark(tab)
-            if (tab.retryOnNetwork) {
-                tab.retryOnNetwork = false
-                tab.dohErrorPage = false
-                syncNetworkRetry()
-            }
-            parkSession(tab)
-            // 停止的加载不会再回调给这个标签：补做原来在 onPageStop 里的收尾
-            if (trimPending && current?.loading != true) {
-                trimPending = false
-                trimBackground()
-            }
-            runDeferredBackgroundWorkIfIdle()
-        } else {
-            tab.pendingUri = null
-            discardSession(tab)
+        // 关掉会话，回起始页后这个网页不再联网；会话快照（tab.sessionState）留在内存里，后退时用它新建会话恢复。
+        // 没加载完或是错误页的快照不能代表目标网页：丢掉，后退时按网址重新加载。
+        if (tab.loading || tab.dohErrorPage) {
+            tab.sessionState = null
+            tab.sessionStateJson = null
+            tab.sessionStateDirty = true
+            tab.changed = true
         }
+        if (tab.retryOnNetwork) {
+            tab.retryOnNetwork = false
+            syncNetworkRetry()
+        }
+        pageLoadStartedAt.remove(tab.id)
+        refreshingTabs.remove(tab.id)
+        discardSession(tab)
+        // 关掉的加载不会再回调：补做原来在 onPageStop 里的收尾
+        if (trimPending && current?.loading != true) {
+            trimPending = false
+            trimBackground()
+        }
+        runDeferredBackgroundWorkIfIdle()
         tab.dohErrorPage = false
         tab.homeFrom = from
         tab.homeTitle = if (from != null) fromTitle else null
@@ -5530,54 +5531,6 @@ class BrowserActivity : Activity() {
         startPageContent.animate().cancel()
         startPageContent.alpha = 0f
         startPageContent.animate().alpha(1f).setDuration(150).start()
-    }
-
-    /** 停放前停掉还没完成的加载，并清掉这次加载的界面状态。 */
-    private fun stopForPark(tab: Tab) {
-        uncoverStale(tab)
-        tab.session?.stop()
-        tab.loading = false
-        tab.progress = 0
-        pageLoadStartedAt.remove(tab.id)
-        refreshingTabs.remove(tab.id)
-    }
-
-    /** 停放没在用摄像头 / 麦克风、不是画中画来源、不是拦截页的网页会话（含加载中和网络错误页）。 */
-    private fun canPark(tab: Tab): Boolean {
-        val s = tab.session ?: return false
-        return s.isOpen && tab.pendingUri == null && !tab.awaitingOpen && !tab.restoringSessionState &&
-            !tab.reloadOnSelect && !tab.blockedPage && tab.recording == null &&
-            !PictureInPictureHost.isSource(s)
-    }
-
-    /** 把会话从标签和 GeckoView 上摘下来、设为不活跃，但不关闭。 */
-    private fun parkSession(tab: Tab) {
-        val s = tab.session ?: return
-        SiteMediaPermissionStore.originOf(tab.url)?.let { resetTemporaryLocationPermission(tab.envId, it) }
-        if (fullScreenSession === s) setWebFullScreen(s, false)
-        prompts.cancelPendingFile(s)
-        // 翻译 / 聊天状态按换页处理：清掉，没有别的标签在用就停用扩展
-        releaseBuiltInsForNewPage(tab)
-        reloadSentAt.remove(tab.id)
-        iconAfterLoad.remove(tab.id)
-        tab.holdExtensionActions = false
-        deactivateSessionExtensionActions(s)
-        if (installedExtensions.isNotEmpty()) extensionController.setTabActive(s, false)
-        if (extensionPopup?.isShowing == true) extensionPopup?.dismiss()
-        tab.parkedPermission = tab.trackingPermission
-        tab.parkedExcluded = tab.trackingProtectionExcluded
-        tab.parked = s
-        tab.session = null
-        tab.finishInBackground = false
-        tab.mediaPlaying = false
-        tab.mediaHeld = false
-        if (geckoView.session === s) {
-            selectionBar.hide()
-            geckoView.releaseSession()
-        }
-        s.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-        s.setActive(false)
-        syncBackgroundTaskScheduler()
     }
 
     /** 把停放的会话交还给当前标签（不挂载）。网页进程已被系统结束时丢掉它，返回 false。 */
