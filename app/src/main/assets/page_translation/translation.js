@@ -35,10 +35,22 @@ export function createTranslationRuntime(port) {
     return parts;
   }
 
+  // closest() 过不了 Shadow DOM 边界，要沿宿主元素逐层往外查
+  function isIgnored(element) {
+    while (element) {
+      if (element.closest(ignored)) return true;
+      const root = element.getRootNode();
+      element = root.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? root.host : null;
+    }
+    return false;
+  }
+
   function addTextNode(node) {
     if (!active || !node || node.nodeType !== Node.TEXT_NODE) return;
-    const element = node.parentElement;
-    if (!element || element.closest(ignored) || !element.getClientRects().length) return;
+    const parent = node.parentNode;
+    // 直接挂在 Shadow DOM 根下的文字没有父元素，用宿主元素判断
+    const element = node.parentElement || (parent && parent.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? parent.host : null);
+    if (!element || isIgnored(element) || !element.getClientRects().length) return;
     const raw = node.nodeValue || "";
     const leading = (raw.match(/^\s*/) || [""])[0];
     const trailing = (raw.match(/\s*$/) || [""])[0];
@@ -78,18 +90,34 @@ export function createTranslationRuntime(port) {
     pump();
   }
 
+  const observeOptions = { childList: true, subtree: true, characterData: true };
+
+  // 组件内部（如 GitHub 的 relative-time）要单独监听，document 的观察器看不到
+  function collectShadow(element) {
+    const shadow = element.shadowRoot;
+    if (!shadow || !observer || element.closest(ignored)) return;
+    observer.observe(shadow, observeOptions);
+    collectTree(shadow);
+  }
+
   function collectTree(root) {
     if (!active || !root) return;
     if (root.nodeType === Node.TEXT_NODE) {
       addTextNode(root);
       return;
     }
-    if (root.nodeType !== Node.ELEMENT_NODE && root !== document) return;
-    if (root.nodeType === Node.ELEMENT_NODE && root.closest && root.closest(ignored)) return;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    if (root.nodeType !== Node.ELEMENT_NODE && root.nodeType !== Node.DOCUMENT_FRAGMENT_NODE && root !== document) return;
+    if (root.nodeType === Node.ELEMENT_NODE) {
+      if (root.closest && root.closest(ignored)) return;
+      collectShadow(root);
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     let node;
     // 这里只收集节点（开销小）；样式和布局相关的检查放到分批处理里
-    while ((node = walker.nextNode())) scan.push(node);
+    while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.TEXT_NODE) scan.push(node);
+      else if (node.shadowRoot) collectShadow(node);
+    }
     scheduleScan();
   }
 
@@ -185,7 +213,7 @@ export function createTranslationRuntime(port) {
     engine = message.engine === "microsoft" ? "microsoft" : "google";
     target = typeof message.target === "string" ? message.target : "zh-CN";
     active = true;
-    collectTree(document.body);
+    // 先建观察器，扫描时遇到的 Shadow DOM 要挂到它上面
     observer = new MutationObserver(mutations => {
       if (!active) return;
       for (const mutation of mutations) {
@@ -196,7 +224,8 @@ export function createTranslationRuntime(port) {
         }
       }
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    observer.observe(document.documentElement, observeOptions);
+    collectTree(document.body);
     pump(); // 没有可翻译的文字时也要通知“完成”
   }
 
