@@ -170,9 +170,6 @@ class BrowserActivity : Activity() {
     /** 网页已经打开成功、但还没拉图标的快捷方式：回到起始页时才拉。 */
     private val iconsWanted = LinkedHashMap<Shortcut, View>()
     private var shownChipKey: String? = null
-    /** 翻译栏语言文字对应的“源语言|目标语言”，以及目标语言设置的内存副本。 */
-    private var translateLangKey: String? = null
-    private var translateTargetCode: String? = null
     private lateinit var refreshButton: ImageView
     /** 诊断模式开启时常驻显示在地址栏工具栏，手机和平板都可见。 */
     private lateinit var diagnosticStatus: FrameLayout
@@ -368,7 +365,7 @@ class BrowserActivity : Activity() {
     /** 两个内置扩展各自的定向注入：脚本只注入到用户点击的那个标签。 */
     private val translationInjector = BuiltinInjector(TRANSLATION_NATIVE_APP)
     private val youtubeChatInjector = BuiltinInjector(YOUTUBE_CHAT_NATIVE_APP)
-    /** 用户点击“翻译”后等待内容脚本连通的单次命令；打开翻译栏本身不启用扩展。 */
+    /** 用户点击“翻译”后等待内容脚本连通的单次命令；显示“译”按钮本身不启用扩展。 */
     private val translationPendingCommands = HashMap<String, JSONObject>()
     private var translationRequested = false
     private var youtubeChatRequested = false
@@ -381,13 +378,13 @@ class BrowserActivity : Activity() {
     private val youtubeChatActivationWaiters = LinkedHashMap<String, BuiltinActivationWaiter>()
     /** 当前标签已展开直播下方实时聊天的标签 ID。 */
     private val youtubeChatExpandedTabs = HashSet<String>()
-    /** 翻译栏：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
+    /** 翻译按钮：哪些标签打开了它；每个标签的翻译状态（1 翻译中，2 已翻译，没有 = 未翻译）；网页声明的语言。换页面 / 会话关闭时清掉。 */
     private val translateBarTabs = HashSet<String>()
     private val translateState = HashMap<String, Int>()
     private val translateSourceLang = HashMap<String, String>()
-    private lateinit var translateBar: View
-    private lateinit var translateLangText: TextView
+    /** 地址框里星标左边的“译”按钮；translateIconState 是它当前画的样子（-1 = 还没画过）。 */
     private lateinit var translateButton: TextView
+    private var translateIconState = -1
     private lateinit var extensionActionBar: HorizontalScrollView
     private lateinit var extensionActionRow: LinearLayout
     private val installedExtensions = LinkedHashMap<String, WebExtension>()
@@ -2830,7 +2827,6 @@ class BrowserActivity : Activity() {
         historySort = BrowserPrefs.historySort(this)
         history = History(this)
         invalidateSuggestionCache()
-        translateTargetCode = null
 
         val first = restoreTabs()
         if (first != null) selectTab(first) else newTab()
@@ -3437,7 +3433,8 @@ class BrowserActivity : Activity() {
 
     /** 输入网址时不显示耗时。宽度固定预留，这里只改文字和可见性，不让地址框重新排版；文字没变不动。 */
     private fun applyPageTime(value: String?) {
-        val v = if (urlInput.hasFocus()) null else value
+        // 手机地址框窄：显示“译”按钮时不显示耗时
+        val v = if (urlInput.hasFocus() || (!tablet && translateButtonShown())) null else value
         if (v == pageTimeShown) return
         pageTimeShown = v
         if (v == null) {
@@ -3450,7 +3447,10 @@ class BrowserActivity : Activity() {
 
     /** 地址框右侧留白：平时给星星和耗时留位置；输入网址时耗时不显示，只给星星留。只在焦点变化时改。 */
     private fun updateUrlPadding(focused: Boolean) {
-        val right = if (focused) dp(44) else dp(44) + pageTimeWidth + dp(6)
+        val shown = translateButtonShown()
+        val translateWidth = if (shown) dp(36) else 0
+        val timeWidth = if (shown && !tablet) 0 else pageTimeWidth + dp(6)
+        val right = if (focused) dp(44) else dp(44) + translateWidth + timeWidth
         val insecure = !focused && current?.url?.startsWith("http://", true) == true
         val visibility = if (insecure) View.VISIBLE else View.GONE
         if (insecureText.visibility != visibility) insecureText.visibility = visibility
@@ -3779,13 +3779,12 @@ class BrowserActivity : Activity() {
         )
         startPreparedStartupTab()
 
-        // 网页请求已经发出，再创建不参与请求的工具栏、翻译栏和起始页。
+        // 网页请求已经发出，再创建不参与请求的工具栏和起始页。
         browser.addView(buildTabStrip(), 0, LinearLayout.LayoutParams(MATCH, dp(STRIP_H)))
         browser.addView(buildTopBar(), 1, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         // 首个网页请求发出时地址框还没建好：建好后补一次状态
         updatePageTime(current)
         buildUrlActionsBar()
-        browser.addView(buildTranslateBar(), 2, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         emptyPage = buildEmptyPage()
         pageFrame.addView(emptyPage, FrameLayout.LayoutParams(MATCH, MATCH))
@@ -3862,7 +3861,6 @@ class BrowserActivity : Activity() {
             !startPageShowing() &&
             ::emptyPage.isInitialized && emptyPage.visibility != View.VISIBLE &&
             !findBarShowing() &&
-            ::translateBar.isInitialized && translateBar.visibility != View.VISIBLE &&
             ::urlInput.isInitialized && !urlInput.hasFocus()
 
     /** 切换页、书签 / 历史、下载页盖在网页上时，里面的滑动不算。 */
@@ -4081,6 +4079,7 @@ class BrowserActivity : Activity() {
                 if (!hasFocus) hideSuggestions()
                 updateUrlPadding(hasFocus)
                 updatePageTime(current)
+                updateTranslateBar()
             }
             // 联想：只在用户输入文字时，用内存里的书签和历史筛一遍；地址栏被程序改写时不会触发（没有焦点）
             addTextChangedListener(object : TextWatcher {
@@ -4139,6 +4138,19 @@ class BrowserActivity : Activity() {
             marginEnd = dp(44)
         })
         urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
+        // “译”按钮：菜单里点了“翻译”才显示。点按翻译 / 显示原文，长按选语言或关闭
+        translateButton = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            visibility = View.GONE
+            setOnClickListener { onTranslateButton() }
+            setOnLongClickListener { showTranslateMenu(); true }
+        }
+        urlBox.addView(translateButton, FrameLayout.LayoutParams(dp(36), dp(40), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+            marginEnd = dp(40)
+        })
         // 网页正在用摄像头 / 麦克风时才显示
         recordingText = TextView(this).apply {
             textSize = 11f
@@ -4905,11 +4917,12 @@ class BrowserActivity : Activity() {
         if (::startSearchView.isInitialized) setViewWidth(startSearchView, if (wide) dp(520) else MATCH)
         if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
         if (wide) ensureStrip()
+        // 手机 / 平板对“译”按钮旁的耗时处理不同，换布局时重新排一次
+        syncTranslateSlot()
         if (webFullScreen) {
             topBar.visibility = View.GONE
             tabStrip.visibility = View.GONE
             bottomBar.visibility = View.GONE
-            if (::translateBar.isInitialized) translateBar.visibility = View.GONE
         }
     }
 
@@ -4926,7 +4939,6 @@ class BrowserActivity : Activity() {
                 topBar.visibility = View.GONE
                 tabStrip.visibility = View.GONE
                 bottomBar.visibility = View.GONE
-                if (::translateBar.isInitialized) translateBar.visibility = View.GONE
             }
             setSystemBarsHidden(true)
         } else {
@@ -4937,7 +4949,7 @@ class BrowserActivity : Activity() {
             setSystemBarsHidden(false)
             if (::topBar.isInitialized) {
                 applyLayoutMode()
-                if (::translateBar.isInitialized) updateTranslateBar()
+                updateTranslateBar()
             }
         }
     }
@@ -6336,82 +6348,69 @@ class BrowserActivity : Activity() {
             }
         }
 
-    // ───────────────────────── 翻译栏（地址栏下面一行：× 源语言 → 目标语言 ▾ [翻译]） ─────────────────────────
+    // ───────────────────────── 翻译（地址框里的“译”按钮） ─────────────────────────
 
-    private fun buildTranslateBar(): View {
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(2), dp(12), dp(8))
-            setBackgroundColor(Color.WHITE)
-            visibility = View.GONE
-        }
-        translateBar = bar
-        bar.addView(
-            iconButton(Icon.Kind.CLOSE, "关闭翻译栏") { closeTranslateBar() },
-            LinearLayout.LayoutParams(dp(40), dp(40))
-        )
-        translateLangText = TextView(this).apply {
-            textSize = 14f
-            setTextColor(INK)
-            gravity = Gravity.CENTER
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(12), 0, dp(12), 0)
-            background = rounded(FIELD, 20)
-            setOnClickListener { chooseTranslateTarget() }
-        }
-        bar.addView(translateLangText, LinearLayout.LayoutParams(0, dp(40), 1f).apply {
-            leftMargin = dp(4)
-            rightMargin = dp(10)
-        })
-        translateButton = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            minWidth = dp(88)
-            setPadding(dp(18), 0, dp(18), 0)
-            background = rounded(BLUE, 8)
-            setOnClickListener { onTranslateButton() }
-        }
-        bar.addView(translateButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)))
-        return bar
-    }
+    private fun translateButtonShown(): Boolean =
+        ::translateButton.isInitialized && translateButton.visibility == View.VISIBLE
 
-    /** 按当前标签的状态刷新翻译栏：没打开就隐藏；文字和按钮没变就不重设。 */
+    /** 按当前标签的状态刷新“译”按钮：没打开或正在输入网址时隐藏；样子没变就不重画。 */
     private fun updateTranslateBar() {
-        if (!::translateBar.isInitialized) return
-        if (webFullScreen) {
-            translateBar.visibility = View.GONE
-            return
-        }
+        if (!::translateButton.isInitialized) return
         val tab = current
-        if (tab == null || tab.url == null || tab.id !in translateBarTabs) {
-            if (translateBar.visibility != View.GONE) translateBar.visibility = View.GONE
-            return
+        val show = tab != null && tab.url != null && tab.id in translateBarTabs && !urlInput.hasFocus()
+        val visibility = if (show) View.VISIBLE else View.GONE
+        if (translateButton.visibility != visibility) {
+            translateButton.visibility = visibility
+            syncTranslateSlot()
         }
-        if (translateBar.visibility != View.VISIBLE) translateBar.visibility = View.VISIBLE
-        val sourceTag = translateSourceLang[tab.id] ?: ""
-        val target = translateTargetCode
-            ?: BrowserPrefs.translateTarget(this).also { translateTargetCode = it }
-        val langKey = "$sourceTag|$target"
-        if (langKey != translateLangKey) {
-            translateLangKey = langKey
-            translateLangText.text = languageName(sourceTag) + "  →  " + translateTargetLabel(target) + "  ▾"
-        }
-        val state = translateState[tab.id]
-        val label = when (state) {
-            1 -> "翻译中…"
+        if (tab == null || !show) return
+        val state = translateState[tab.id] ?: 0
+        if (state == translateIconState) return
+        translateIconState = state
+        // 0 未翻译：白底黑字；1 翻译中：蓝色省略号；2 已翻译：蓝底白字
+        translateButton.text = if (state == 1) "…" else "译"
+        translateButton.setTextColor(
+            when (state) {
+                1 -> BLUE
+                2 -> Color.WHITE
+                else -> INK
+            }
+        )
+        translateButton.background = InsetDrawable(rounded(if (state == 2) BLUE else Color.WHITE, 8), dp(3), dp(6), dp(3), dp(6))
+        translateButton.contentDescription = when (state) {
+            1 -> "翻译中"
             2 -> "显示原文"
             else -> "翻译"
         }
-        if (translateButton.text.toString() != label) translateButton.text = label
-        val enabled = state != 1
-        if (translateButton.isEnabled != enabled) {
-            translateButton.isEnabled = enabled
-            translateButton.alpha = if (enabled) 1f else 0.6f
+    }
+
+    /** “译”按钮出现 / 消失时，给它和耗时文字让位。 */
+    private fun syncTranslateSlot() {
+        if (!::translateButton.isInitialized) return
+        val params = pageTimeText.layoutParams as FrameLayout.LayoutParams
+        val end = dp(44) + if (translateButtonShown()) dp(36) else 0
+        if (params.marginEnd != end) {
+            params.marginEnd = end
+            pageTimeText.layoutParams = params
         }
+        updateUrlPadding(urlInput.hasFocus())
+        updatePageTime(current)
+    }
+
+    private fun showTranslateMenu() {
+        val tab = current ?: return
+        val popup = PopupMenu(this, translateButton, Gravity.END)
+        popup.menu.add(0, 0, 0, "源语言：" + languageName(translateSourceLang[tab.id] ?: "")).isEnabled = false
+        popup.menu.add(0, 1, 1, "翻译为：" + translateTargetLabel(BrowserPrefs.translateTarget(this)))
+        popup.menu.add(0, 2, 2, "关闭翻译")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> chooseTranslateTarget()
+                2 -> closeTranslateBar()
+            }
+            true
+        }
+        popup.show()
     }
 
     /**
@@ -6455,12 +6454,18 @@ class BrowserActivity : Activity() {
         translationPendingCommands.remove(tabId)
     }
 
-    /** 菜单“翻译”只显示翻译栏，不安装 / 启用扩展，也不向网页注入翻译脚本。 */
+    /** 菜单“翻译”只显示“译”按钮，不安装 / 启用扩展，也不向网页注入翻译脚本。 */
     private fun openTranslateBar() {
         val tab = current ?: return
         if (tab.url == null) return
         translateBarTabs.add(tab.id)
         updateTranslateBar()
+        // 长按不容易发现：第一次打开时提示一次
+        val hints = getSharedPreferences("ui_hints", MODE_PRIVATE)
+        if (!hints.getBoolean("translate_button", false)) {
+            hints.edit().putBoolean("translate_button", true).apply()
+            Toast.makeText(this, "点地址栏里的“译”翻译，长按选语言或关闭", Toast.LENGTH_LONG).show()
+        }
         translationPorts[tab.id]?.let {
             try { it.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
         }
@@ -6472,7 +6477,7 @@ class BrowserActivity : Activity() {
         translateBarTabs.remove(tab.id)
         val wasPending = translationPendingCommands.remove(tab.id) != null
         if (!wasPending && translateState[tab.id] != null) {
-            // 关闭翻译栏即结束本页翻译：恢复原文并断开 DOM 观察，避免关闭界面后仍在工作。
+            // 关闭翻译即结束本页翻译：恢复原文并断开 DOM 观察，避免关闭界面后仍在工作。
             try { translationPorts[tab.id]?.postMessage(JSONObject().put("type", "restore")) } catch (_: Exception) { }
         }
         translateState.remove(tab.id)
@@ -6516,7 +6521,7 @@ class BrowserActivity : Activity() {
         updateTranslateBar()
         ensureTranslationExtension(
             onReady = {
-                // 用户可能在扩展启用过程中关闭翻译栏；此时不保留一个无用的已启用扩展。
+                // 用户可能在扩展启用过程中关闭了翻译；此时不保留一个无用的已启用扩展。
                 if (tab.id !in translateBarTabs) {
                     translationPendingCommands.remove(tab.id)
                     translateState.remove(tab.id)
@@ -6543,7 +6548,6 @@ class BrowserActivity : Activity() {
                 val code = TRANSLATE_LANGS[which].first
                 if (code != BrowserPrefs.translateTarget(this)) {
                     BrowserPrefs.setTranslateTarget(this, code)
-                    translateTargetCode = code
                     // 已经翻译过（或正在翻译）：按新语言重新翻译一次，只由这次点选触发
                     if (translateState[tab.id] != null && tab === current) startTranslation(tab) else updateTranslateBar()
                 }
