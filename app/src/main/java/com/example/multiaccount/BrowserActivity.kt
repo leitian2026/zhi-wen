@@ -2010,10 +2010,13 @@ class BrowserActivity : Activity() {
         return tabs.firstOrNull { it.id == wantedId } ?: tabs.lastOrNull()
     }
 
-    /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。 */
-    private fun selectTab(tab: Tab) {
+    /** 让 tab 成为当前标签。上一个当前标签暂停；必要时（回收过的标签）重新创建会话并加载。
+     * [captureLeaving]：离开当前标签前补截缩略图；从标签列表里点选时传 false（展开列表时已经截过）。 */
+    private fun selectTab(tab: Tab, captureLeaving: Boolean = true) {
         PasswordVault.activeAccountId = tab.envId
         val prev = current
+        // 必须赶在画面换掉之前请求截图
+        if (captureLeaving && prev !== tab) captureThumb(prev)
         // 换标签时撤掉还没自动撤的白色遮盖，免得盖住别的标签
         if (prev !== tab) geckoView.coverUntilFirstPaint(Color.TRANSPARENT)
         if (prev != null && prev !== tab) {
@@ -3065,7 +3068,8 @@ class BrowserActivity : Activity() {
 
     /** 截当前标签的画面，缩小后存在内存里，截好后只更新这一张卡片的图。失败就算了。 */
     private fun captureThumb(tab: Tab?) {
-        if (tab == null || tab !== current || tab.url == null || !tab.painted) return
+        // 正在加载时不截，不和打开网页抢资源
+        if (tab == null || tab !== current || tab.url == null || !tab.painted || tab.loading) return
         val s = tab.session ?: return
         if (geckoView.session !== s || startPageShowing()) return
         try {
@@ -4589,7 +4593,7 @@ class BrowserActivity : Activity() {
         row.close.setOnClickListener { closeTabFromStrip(tab) }
         row.card.setOnClickListener {
             hideTabMenu()
-            if (tab !== current) selectTab(tab)
+            if (tab !== current) selectTab(tab, captureLeaving = false)
         }
         row.card.setOnLongClickListener {
             tab.pinned = !tab.pinned
