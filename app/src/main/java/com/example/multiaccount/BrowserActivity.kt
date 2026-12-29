@@ -3195,8 +3195,11 @@ class BrowserActivity : Activity() {
                 }
             }
             clipToOutline = true
-            val cached = tab.thumb
-            if (cached != null) setImageBitmap(cached) else loadThumb(tab)
+            // 停在起始页（url 为空）只显示账号色底块，不显示旧截图
+            if (url != null) {
+                val cached = tab.thumb
+                if (cached != null) setImageBitmap(cached) else loadThumb(tab)
+            }
         }
         card.tag = tab
         card.addView(thumb, LinearLayout.LayoutParams(dp(56), dp(76)).apply { rightMargin = dp(12) })
@@ -4568,12 +4571,13 @@ class BrowserActivity : Activity() {
             if (tab === this@BrowserActivity.current) setStroke(dp(2), color) else setStroke(dp(1), Ui.tint(color, 0.35f))
         }
         row.thumb.background = rounded(Ui.tint(color, 0.18f), 8)
-        val cached = tab.thumb
+        // 停在起始页（url 为空）不显示离开前网页的旧截图；后退回到网页后照常显示
+        val cached = if (url != null) tab.thumb else null
         if (cached != null) {
             row.thumb.setImageBitmap(cached)
         } else {
             row.thumb.setImageDrawable(null)
-            loadThumb(tab)
+            if (url != null) loadThumb(tab)
         }
         row.account.text = (env?.name ?: "") + tabStateSuffix(tab)
         row.account.setTextColor(color)
