@@ -1,5 +1,15 @@
 export function createTranslationRuntime(port) {
   const ignored = "script,style,noscript,textarea,input,select,option,pre,code,svg,canvas,template,iframe,[contenteditable='true'],[aria-hidden='true']";
+  // 参与组句的行内标签；KEEP 里的内容原样保留
+  const INLINE = new Set("A B STRONG EM I U S SPAN SMALL SUB SUP MARK ABBR CITE Q FONT LABEL TIME CODE KBD SAMP VAR BDI BDO DEL INS".split(" "));
+  const KEEP = "code,kbd,samp,var,.notranslate,[translate='no']";
+  const MAX_RUN_NODES = 60;
+  const MAX_RUN_CHARS = 1500;
+  const MAX_MARKS = 12;
+  const LINKS = /(?:https?:\/\/|www\.)[^\s<>"'，。、（）【】]*[^\s<>"'，。、（）【】.,;:!?)\]]|[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+  // 记录超过这个数就清一次已经从网页移除的节点
+  const SWEEP_STEP = 2000;
+  let sweepAt = SWEEP_STEP;
   const records = new Map();
   const queue = [];
   // 本页内相同文字只请求一次：jobs 是还没翻完的文字，cache 是翻过的（换接口或语言时清空）
@@ -53,10 +63,211 @@ export function createTranslationRuntime(port) {
   function isIgnored(element) {
     while (element) {
       if (element.closest(ignored)) return true;
+      // 网页标记的“不要翻译”；整页级别（html / body）的标记不理会，因为是用户主动要求翻译
+      const marked = element.closest(".notranslate,[translate='no']");
+      if (marked && marked !== document.body && marked !== document.documentElement) return true;
       const root = element.getRootNode();
       element = root.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? root.host : null;
     }
     return false;
+  }
+
+  function elementOf(node) {
+    const parent = node.parentNode;
+    // 直接挂在 Shadow DOM 根下的文字没有父元素，用宿主元素判断
+    return node.parentElement || (parent && parent.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? parent.host : null);
+  }
+
+  function blockOf(element) {
+    while (element.parentElement && INLINE.has(element.tagName)) element = element.parentElement;
+    return element;
+  }
+
+  // 找出和这个节点连在一起的一串行内文字；太长或结构复杂时返回 null，按单个节点翻
+  function runOf(node) {
+    const block = blockOf(elementOf(node));
+    let run = [];
+    let found = null;
+    let count = 0;
+    const close = () => {
+      if (run.includes(node)) found = run;
+      run = [];
+    };
+    const visit = parent => {
+      for (const child of parent.childNodes) {
+        if (found || count > MAX_RUN_NODES) return;
+        if (child.nodeType === Node.TEXT_NODE) {
+          count++;
+          run.push(child);
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          const tag = child.tagName.toUpperCase();
+          if (tag === "IMG" || tag === "SVG") continue;
+          if (INLINE.has(tag) && !child.shadowRoot) visit(child);
+          else close();
+        }
+      }
+    };
+    visit(block);
+    close();
+    return count > MAX_RUN_NODES ? null : found;
+  }
+
+  function hasWords(text) {
+    return /\p{L}{2}/u.test(text.replace(LINKS, " "));
+  }
+
+  // 已经是目标语言的文字不再请求（只判断中、日、韩，拉丁字母语言认不准）
+  function alreadyTarget(text, element) {
+    const letters = text.match(/\p{L}/gu);
+    if (!letters) return false;
+    const tagged = element.closest("[lang]");
+    const lang = (tagged ? tagged.getAttribute("lang") : "").toLowerCase();
+    const share = pattern => (text.match(pattern) || []).length / letters.length;
+    if (target === "ja") return share(/[\p{sc=Hiragana}\p{sc=Katakana}]/gu) > 0.2;
+    if (target === "ko") return share(/\p{sc=Hangul}/gu) > 0.5;
+    if (!target.startsWith("zh")) return false;
+    if (lang.startsWith("ja") || /[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(text)) return false;
+    const traditional = /hant|-tw|-hk|-mo/.test(lang);
+    const wantTraditional = target === "zh-TW";
+    if (lang.startsWith("zh") && traditional !== wantTraditional) return false;
+    if (!lang.startsWith("zh") && wantTraditional) return false;
+    return share(/\p{sc=Han}/gu) > 0.6;
+  }
+
+  // 网址和邮箱换成占位符；接口弄丢或弄重了占位符就返回 null
+  function protect(text) {
+    const saved = [];
+    const source = text.replace(LINKS, match => "{{" + (saved.push(match) - 1) + "}}");
+    const recover = translated => {
+      const seen = new Set();
+      let valid = true;
+      const result = translated.replace(/[{｛]{2}\s*(\d+)\s*[}｝]{2}/g, (all, index) => {
+        if (saved[index] === undefined || seen.has(index)) valid = false;
+        seen.add(index);
+        return saved[index];
+      });
+      return valid && seen.size === saved.length ? result : null;
+    };
+    return { source, recover };
+  }
+
+  function edges(raw) {
+    const leading = raw.match(/^\s*/)[0];
+    const trailing = raw.slice(leading.length).match(/\s*$/)[0];
+    return { leading, trailing, core: raw.slice(leading.length, raw.length - trailing.length) };
+  }
+
+  function makeUnit(nodes, source, render) {
+    return {
+      nodes, source, render,
+      originals: nodes.map(node => node.nodeValue),
+      owners: nodes.map(node => records.get(node))
+    };
+  }
+
+  function singleUnit(node) {
+    const { leading, trailing, core } = edges(node.nodeValue);
+    const guard = protect(core);
+    return makeUnit([node], guard.source, translated => {
+      const text = guard.recover(translated);
+      return [text === null ? node.nodeValue : leading + text + trailing];
+    });
+  }
+
+  // 整句送翻：行内标签里的文字用 [[n]]…[[/n]] 标出来，译文按标记分回原来的节点
+  function groupUnit(node) {
+    const run = runOf(node);
+    if (!run) return null;
+    const block = blockOf(elementOf(node));
+    const pieces = [];
+    let source = "";
+    let marks = 0;
+    let prose = false;
+    for (const child of run) {
+      const raw = child.nodeValue || "";
+      const { core } = edges(raw);
+      if (!core) {
+        source += raw ? " " : "";
+        continue;
+      }
+      const element = elementOf(child);
+      const keep = !!element.closest(KEEP) && element.closest(KEEP) !== document.body && element.closest(KEEP) !== document.documentElement;
+      if (!keep && isIgnored(element)) return null;
+      const record = records.get(child);
+      // 已经翻过或正在翻的节点不再并进整句
+      if (record && (record.pending || record.translated !== null)) return null;
+      const piece = { node: child, keep, mark: element === block && !keep ? -1 : marks++, guard: protect(core) };
+      if (!keep && !element.closest("a,button") && hasWords(core)) prose = true;
+      const body = piece.guard.source;
+      const lead = /^\s/.test(raw) ? " " : "";
+      const tail = /\s$/.test(raw) ? " " : "";
+      source += lead + (piece.mark < 0 ? body : "[[" + piece.mark + "]]" + body + "[[/" + piece.mark + "]]") + tail;
+      pieces.push(piece);
+    }
+    source = source.replace(/\s+/g, " ").trim();
+    // 一排链接（导航菜单）不算句子
+    if (!prose || pieces.length < 2 || marks > MAX_MARKS || source.length > MAX_RUN_CHARS) return null;
+    for (const piece of pieces) {
+      if (!records.has(piece.node)) records.set(piece.node, { original: piece.node.nodeValue, translated: null, reapplied: 0 });
+    }
+    return makeUnit(pieces.map(piece => piece.node), source, translated => split(translated, pieces));
+  }
+
+  // 标记必须一个不少、顺序不变（不移动网页节点），否则返回 null 改为逐段翻
+  function split(translated, pieces) {
+    const tokens = translated.split(/[\[【［]{2}\s*([\/／]?)\s*(\d+)\s*[\]】］]{2}/);
+    const marked = pieces.filter(piece => piece.mark >= 0);
+    if (tokens.length !== marked.length * 6 + 1) return null;
+    const values = new Map();
+    const append = (piece, text) => values.set(piece, (values.get(piece) || "") + text);
+    let carry = "";
+    let at = 0;
+    // 两个标记之间的文字给原来位于那里的纯文字节点；没有就并到相邻节点
+    const gap = (text, until) => {
+      const plain = [];
+      while (at < pieces.length && pieces[at] !== until) plain.push(pieces[at++]);
+      if (plain.length) {
+        append(plain[0], carry + text);
+        plain.slice(1).forEach(piece => append(piece, ""));
+        carry = "";
+      } else {
+        carry += text;
+      }
+    };
+    for (let k = 0; k < marked.length; k++) {
+      const i = k * 6;
+      const piece = marked[k];
+      if (tokens[i + 1] || !tokens[i + 4] || +tokens[i + 2] !== piece.mark || +tokens[i + 5] !== piece.mark) return null;
+      gap(tokens[i], piece);
+      append(piece, carry + tokens[i + 3]);
+      carry = "";
+      at++;
+    }
+    gap(tokens[marked.length * 6], null);
+    if (carry) append(pieces[pieces.length - 1], carry);
+    // 词与词之间的空格以译文为准；中日文和标点旁边的空格去掉
+    const cjk = "[\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}，。！？：；、（）]";
+    const startsCjk = new RegExp("^\\s*" + cjk, "u");
+    const endsCjk = new RegExp(cjk + "\\s*$", "u");
+    const result = [];
+    for (let i = 0; i < pieces.length; i++) {
+      const piece = pieces[i];
+      const raw = piece.node.nodeValue;
+      if (piece.keep) {
+        result.push(raw);
+        continue;
+      }
+      let text = piece.guard.recover(values.get(piece) || "");
+      if (text === null) return null;
+      if (startsCjk.test(text)) text = text.trimStart();
+      if (endsCjk.test(text)) text = text.trimEnd();
+      // 整句首尾原有的空白补回去
+      const { leading, trailing } = edges(raw);
+      if (i === 0 && text) text = leading + text.trimStart();
+      if (i === pieces.length - 1 && text) text = text.trimEnd() + trailing;
+      result.push(text);
+    }
+    return result;
   }
 
   function addTextNode(node) {
@@ -73,28 +284,59 @@ export function createTranslationRuntime(port) {
         return;
       }
     }
-    const parent = node.parentNode;
-    // 直接挂在 Shadow DOM 根下的文字没有父元素，用宿主元素判断
-    const element = node.parentElement || (parent && parent.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? parent.host : null);
+    const element = elementOf(node);
     if (!element || isIgnored(element)) return;
-    const leading = (raw.match(/^\s*/) || [""])[0];
-    const trailing = (raw.match(/\s*$/) || [""])[0];
-    const text = raw.slice(leading.length, raw.length - trailing.length);
-    if (text.length < 2 || !/\p{L}{2}/u.test(text)) {
+    const text = edges(raw).core;
+    if (text.length < 2 || !hasWords(text) || alreadyTarget(text, element)) {
       records.delete(node);
       return;
     }
-    const record = { original: raw, translated: null, leading, trailing, text, reapplied: 0 };
-    records.set(node, record);
-    // 翻过的文字直接填，不用等滚到、也不用请求
-    if (cache.has(text)) apply(node, record, cache.get(text));
-    else watch(element, node);
+    records.set(node, { original: raw, translated: null, reapplied: 0 });
+    if (records.size >= sweepAt) sweep();
+    // 翻过的内容直接填，不用等滚到、也不用请求
+    if (cache.size) {
+      const unit = groupUnit(node) || singleUnit(node);
+      if (cache.has(unit.source) && apply(unit, cache.get(unit.source))) return;
+    }
+    watch(blockOf(element), node);
   }
 
-  function apply(node, record, translation) {
-    if (node.nodeValue !== record.original) return;
-    record.translated = record.leading + translation + record.trailing;
-    if (record.translated !== record.original) node.nodeValue = record.translated;
+  function sweep() {
+    for (const node of records.keys()) if (!node.isConnected) records.delete(node);
+    for (const element of waiting.keys()) {
+      if (element.isConnected) continue;
+      visibility.unobserve(element);
+      waiting.delete(element);
+      unreported.delete(element);
+    }
+    sweepAt = records.size + SWEEP_STEP;
+  }
+
+  // 请求途中任何节点变了就整组放弃，返回 false
+  function apply(unit, translation) {
+    const stale = unit.nodes.some((node, i) =>
+      !node.isConnected || node.nodeValue !== unit.originals[i] || records.get(node) !== unit.owners[i]);
+    if (stale) return false;
+    const values = unit.render(translation);
+    if (!values) return false;
+    unit.nodes.forEach((node, i) => {
+      const record = unit.owners[i];
+      record.pending = false;
+      record.translated = values[i];
+      if (values[i] !== record.original) node.nodeValue = values[i];
+    });
+    return true;
+  }
+
+  // 整组没填成：还是原文的节点重新处理；标记对不上的改为逐个翻
+  function retry(unit, solo) {
+    unit.nodes.forEach((node, i) => {
+      const record = records.get(node);
+      if (!record || record !== unit.owners[i]) return;
+      record.pending = false;
+      if (solo) record.solo = true;
+      if (node.isConnected && node.nodeValue === record.original && hasWords(record.original)) enqueue(node);
+    });
   }
 
   function watch(element, node) {
@@ -131,19 +373,22 @@ export function createTranslationRuntime(port) {
 
   function enqueue(node) {
     const record = records.get(node);
-    if (!record || record.translated !== null || !node.isConnected || node.nodeValue !== record.original) return;
-    if (cache.has(record.text)) {
-      apply(node, record, cache.get(record.text));
+    if (!record || record.pending || record.translated !== null || !node.isConnected ||
+      node.nodeValue !== record.original || !elementOf(node)) return;
+    const unit = (!record.solo && groupUnit(node)) || singleUnit(node);
+    if (cache.has(unit.source)) {
+      if (!apply(unit, cache.get(unit.source))) retry(unit, true);
       return;
     }
-    let job = jobs.get(record.text);
+    unit.owners.forEach(owner => { owner.pending = true; });
+    let job = jobs.get(unit.source);
     if (!job) {
-      const parts = splitText(record.text, 1800);
-      job = { text: record.text, translations: new Array(parts.length), remaining: parts.length, nodes: new Set() };
-      jobs.set(record.text, job);
+      const parts = splitText(unit.source, 1800);
+      job = { text: unit.source, translations: new Array(parts.length), remaining: parts.length, units: [] };
+      jobs.set(unit.source, job);
       parts.forEach((part, index) => queue.push({ job, index, text: part }));
     }
-    job.nodes.add(node);
+    job.units.push(unit);
   }
 
   function remember(text, translation) {
@@ -275,6 +520,7 @@ export function createTranslationRuntime(port) {
       }
     }
     records.clear();
+    sweepAt = SWEEP_STEP;
   }
 
   function startTranslation(message) {
@@ -341,10 +587,8 @@ export function createTranslationRuntime(port) {
       const full = job.translations.join("");
       jobs.delete(job.text);
       remember(job.text, full);
-      for (const node of job.nodes) {
-        const record = records.get(node);
-        // 请求途中文字变了的节点跳过，新文字已经按变化事件另行排队
-        if (record && record.text === job.text && node.isConnected) apply(node, record, full);
+      for (const unit of job.units) {
+        if (!apply(unit, full)) retry(unit, unit.render(full) === null);
       }
     }
     pump();
