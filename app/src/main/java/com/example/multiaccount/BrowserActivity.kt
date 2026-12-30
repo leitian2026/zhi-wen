@@ -2899,6 +2899,7 @@ class BrowserActivity : Activity() {
         if (pending.isEmpty()) return
         var reloadCurrent = false
         var tabsChanged = false
+        var siteDataCleared = false
         val completed = ArrayList<String>()
         val storage = Gecko.runtime(this).storageController
         for (request in pending) {
@@ -2928,6 +2929,7 @@ class BrowserActivity : Activity() {
                     tabsChanged = true
                 }
                 storage.clearDataForSessionContext(id)
+                siteDataCleared = true
                 SiteMediaPermissionStore.removeAccount(this, id)
                 if (request.clearHistory) history.removeEnvs(listOf(id))
                 if (request.clearRecentlyClosed) closedTabStore.removeEnvs(listOf(id))
@@ -2938,6 +2940,17 @@ class BrowserActivity : Activity() {
             }
         }
         envStore.completePendingWipes(completed)
+        // 按账号清除只匹配不带网站分区的缓存，网页缓存会留下；内核没有按账号清分区缓存的接口，只能整个清掉。
+        // 要在重新加载当前页之前发出。失败不重试。
+        if (siteDataCleared) {
+            storage.clearData(org.mozilla.geckoview.StorageController.ClearFlags.ALL_CACHES).accept(
+                { _ -> },
+                { error ->
+                    android.util.Log.w("BrowserActivity", "清除缓存失败", error)
+                    Toast.makeText(this, "缓存清除失败", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
         val names = completed.mapNotNull { envs[it]?.name }.joinToString("、")
         if (names.isNotEmpty()) Toast.makeText(this, "已清除“$names”的网站数据", Toast.LENGTH_SHORT).show()
         // 启动阶段界面还没建好：不在这里加载，交给后面正常的启动流程
