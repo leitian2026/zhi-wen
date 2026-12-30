@@ -6428,7 +6428,7 @@ class BrowserActivity : Activity() {
         translationPendingCommands.remove(tabId)
     }
 
-    /** 菜单“翻译”只显示“译”按钮，不安装 / 启用扩展，也不向网页注入翻译脚本。 */
+    /** 菜单“翻译”：显示“译”按钮并立即翻译当前网页；正在翻译或已翻译时不重复发起。 */
     private fun openTranslateBar() {
         val tab = current ?: return
         if (tab.url == null) return
@@ -6438,11 +6438,9 @@ class BrowserActivity : Activity() {
         val hints = getSharedPreferences("ui_hints", MODE_PRIVATE)
         if (!hints.getBoolean("translate_button", false)) {
             hints.edit().putBoolean("translate_button", true).apply()
-            Toast.makeText(this, "点地址栏里的“译”翻译，长按选语言或关闭", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "点地址栏里的“译”切换原文 / 译文，长按选语言或关闭", Toast.LENGTH_LONG).show()
         }
-        translationPorts[tab.id]?.let {
-            try { it.postMessage(JSONObject().put("type", "query")) } catch (_: Exception) { }
-        }
+        if (translateState[tab.id] == null) startTranslation(tab)
     }
 
     private fun closeTranslateBar() {

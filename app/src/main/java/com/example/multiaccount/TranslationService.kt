@@ -25,7 +25,10 @@ object TranslationService {
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36 EdgA/124.0.0.0"
 
-    private val cache = LruCache<String, String>(600)
+    // 按字符数限制（键 + 译文），只在内存里
+    private val cache = object : LruCache<String, String>(2_000_000) {
+        override fun sizeOf(key: String, value: String): Int = key.length + value.length
+    }
     // 多标签同时翻译时最多允许两个接口请求并行，避免挤占当前网页的网络资源。
     private val requestSlots = Semaphore(2, true)
     private val activeCalls = ConcurrentHashMap<Thread, Call>()
