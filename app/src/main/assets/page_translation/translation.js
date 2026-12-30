@@ -32,6 +32,12 @@ export function createTranslationRuntime(port) {
   let target = "zh-CN";
   let observer = null;
   let nextRequestId = 1;
+  // 浏览器给每轮翻译的编号，回报时带上，旧一轮的消息会被丢掉
+  let gen = 0;
+  // 有请求失败后暂停发新请求，等用户点重试
+  let halted = false;
+  // 本轮扫描里已经查过缓存没命中的节点，避免同一段反复匹配
+  const missed = new Set();
   let idleSent = false;
   // 待检查的文本节点：分批处理，批与批之间让网页响应操作
   const SCAN_SLICE = 200;
@@ -291,12 +297,14 @@ export function createTranslationRuntime(port) {
       records.delete(node);
       return;
     }
-    records.set(node, { original: raw, translated: null, reapplied: 0 });
-    if (records.size >= sweepAt) sweep();
-    // 翻过的内容直接填，不用等滚到、也不用请求
-    if (cache.size) {
+    records.delete(node);
+    // 翻过的内容直接填，不用等滚到、也不用请求；记录只在这里和快进入屏幕时才建
+    if (cache.size && !missed.has(node)) {
+      records.set(node, { original: raw, translated: null, reapplied: 0 });
       const unit = groupUnit(node) || singleUnit(node);
       if (cache.has(unit.source) && apply(unit, cache.get(unit.source))) return;
+      for (const other of unit.nodes) missed.add(other);
+      records.delete(node);
     }
     watch(blockOf(element), node);
   }
@@ -309,7 +317,7 @@ export function createTranslationRuntime(port) {
       waiting.delete(element);
       unreported.delete(element);
     }
-    sweepAt = records.size + SWEEP_STEP;
+    sweepAt = records.size + waiting.size + SWEEP_STEP;
   }
 
   // 请求途中任何节点变了就整组放弃，返回 false
@@ -354,6 +362,7 @@ export function createTranslationRuntime(port) {
       visibility.observe(element);
     }
     nodes.add(node);
+    if (records.size + waiting.size >= sweepAt) sweep();
   }
 
   function onVisibility(entries) {
@@ -372,9 +381,18 @@ export function createTranslationRuntime(port) {
   }
 
   function enqueue(node) {
-    const record = records.get(node);
-    if (!record || record.pending || record.translated !== null || !node.isConnected ||
-      node.nodeValue !== record.original || !elementOf(node)) return;
+    if (!node.isConnected) return;
+    const element = elementOf(node);
+    if (!element) return;
+    let record = records.get(node);
+    if (!record) {
+      const raw = node.nodeValue || "";
+      const text = edges(raw).core;
+      if (text.length < 2 || !hasWords(text) || isIgnored(element) || alreadyTarget(text, element)) return;
+      record = { original: raw, translated: null, reapplied: 0 };
+      records.set(node, record);
+    }
+    if (record.pending || record.translated !== null || node.nodeValue !== record.original) return;
     const unit = (!record.solo && groupUnit(node)) || singleUnit(node);
     if (cache.has(unit.source)) {
       if (!apply(unit, cache.get(unit.source))) retry(unit, true);
@@ -444,6 +462,7 @@ export function createTranslationRuntime(port) {
   function scanSlice() {
     scanHandle = 0;
     if (!active) return;
+    missed.clear();
     const end = Math.min(scan.length, scanIndex + SCAN_SLICE);
     while (active && scanIndex < end) addTextNode(scan[scanIndex++]);
     if (scanIndex < scan.length) {
@@ -462,14 +481,27 @@ export function createTranslationRuntime(port) {
   }
 
   // 当前范围内的翻完了通知浏览器一次（按钮据此从“翻译中…”变成“显示原文”）
+  function post(data) {
+    try { port.postMessage({ ...data, gen }); } catch (_) {}
+  }
+
+  // 失败的部分放回队首，已经翻好的保留
+  function halt(items, message) {
+    queue.unshift(...items);
+    if (halted) return;
+    halted = true;
+    idleSent = false;
+    post({ type: "partial", message });
+  }
+
   function notifyIdle() {
     if (idleSent) return;
     idleSent = true;
-    try { port.postMessage({ type: "idle" }); } catch (_) {}
+    try { post({ type: "idle" }); } catch (_) {}
   }
 
   function pump() {
-    while (active && queue.length && inFlight.size < MAX_IN_FLIGHT) {
+    while (active && !halted && queue.length && inFlight.size < MAX_IN_FLIGHT) {
       const items = [];
       let chars = 0;
       while (queue.length && items.length < 16) {
@@ -483,13 +515,13 @@ export function createTranslationRuntime(port) {
       inFlight.set(id, items);
       idleSent = false;
       try {
-        port.postMessage({ type: "batch", id, engine, target, texts: items.map(item => item.text) });
+        port.postMessage({ type: "batch", gen, id, engine, target, texts: items.map(item => item.text) });
       } catch (_) {
         fail("翻译通道已断开");
       }
     }
     // 还有节点没扫完、或还没回报是否可见时不能报“完成”
-    if (active && !queue.length && !inFlight.size && !unreported.size && scanIndex >= scan.length) notifyIdle();
+    if (active && !halted && !queue.length && !inFlight.size && !unreported.size && scanIndex >= scan.length) notifyIdle();
   }
 
   function stop() {
@@ -503,12 +535,14 @@ export function createTranslationRuntime(port) {
     jobs.clear();
     queue.length = 0;
     inFlight.clear();
+    missed.clear();
+    halted = false;
     clearScan();
   }
 
   function fail(message) {
     stop();
-    try { port.postMessage({ type: "failed", message }); } catch (_) {}
+    post({ type: "failed", message });
   }
 
   function restore() {
@@ -533,11 +567,13 @@ export function createTranslationRuntime(port) {
       cacheChars = 0;
     }
     active = true;
+    gen = message.gen | 0;
     // 上下各多留一段：快滚到时就开始翻
     visibility = new IntersectionObserver(onVisibility, { rootMargin: "50% 0px 100% 0px" });
     // 先建观察器，扫描时遇到的 Shadow DOM 要挂到它上面
     observer = new MutationObserver(mutations => {
       if (!active) return;
+      missed.clear();
       for (const mutation of mutations) {
         if (mutation.type === "childList") {
           for (const added of mutation.addedNodes) collectTree(added);
@@ -560,8 +596,19 @@ export function createTranslationRuntime(port) {
       startTranslation(message);
       return;
     }
-    if (message.type === "restore") {
+    if (message.type === "restore" || message.type === "close") {
       restore();
+      if (message.type === "close") {
+        cache.clear();
+        cacheChars = 0;
+      }
+      return;
+    }
+    if (message.type === "retry") {
+      if (!active) return;
+      halted = false;
+      idleSent = false;
+      pump();
       return;
     }
     if (message.type === "query") {
@@ -572,14 +619,14 @@ export function createTranslationRuntime(port) {
     const items = inFlight.get(message.id);
     inFlight.delete(message.id);
     if (message.error || !Array.isArray(message.translations) || message.translations.length !== items.length) {
-      fail(message.error || "翻译结果不完整");
+      halt(items, message.error || "翻译结果不完整");
       return;
     }
     for (let i = 0; i < items.length; i++) {
       const { job, index } = items[i];
       const translated = String(message.translations[i] || "");
       if (!translated) {
-        fail("翻译接口返回空结果");
+        halt(items.slice(i), "翻译接口返回空结果");
         return;
       }
       job.translations[index] = translated;

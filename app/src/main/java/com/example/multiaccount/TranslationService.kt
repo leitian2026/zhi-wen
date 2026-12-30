@@ -36,8 +36,15 @@ object TranslationService {
         AppNet.client.newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
+            // 单个请求总时长上限，慢网络下不会一直挂着
+            .callTimeout(20, TimeUnit.SECONDS)
             .followSslRedirects(true)
             .build()
+    }
+
+    /** 释放内存里的译文缓存。 */
+    fun clearCache() {
+        synchronized(cache) { cache.evictAll() }
     }
 
     /** 关闭某个标签正在执行的翻译 HTTP 请求；请求取消后工作线程会走正常异常清理路径。 */

@@ -20,6 +20,12 @@
     let loading = false;
     const pending = [];
     let diagPromise = null;
+    // 浏览器断开连接（扩展停用等）：恢复原文，和按钮状态保持一致
+    own.onDisconnect.addListener(() => {
+      if (own !== port) return;
+      pending.length = 0;
+      if (runtime) runtime.handleMessage({ type: "restore" });
+    });
     own.onMessage.addListener(message => {
       if (own !== port || !message || typeof message !== "object") return;
       if (message.type === "diagNetworkTiming" || message.type === "diagMedia") {
@@ -29,7 +35,7 @@
         diagPromise.then(diag => diag.handleMessage(message)).catch(() => {});
         return;
       }
-      if (message.type === "restore" || message.type === "query") {
+      if (["restore", "close", "retry", "query"].includes(message.type)) {
         if (runtime) runtime.handleMessage(message);
         else if (message.type === "restore") {
           for (let i = pending.length - 1; i >= 0; i--) {

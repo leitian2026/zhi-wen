@@ -382,6 +382,9 @@ class BrowserActivity : Activity() {
     private val translateBarTabs = HashSet<String>()
     private val translateState = HashMap<String, Int>()
     private val translateSourceLang = HashMap<String, String>()
+    // 每轮翻译的编号（按标签）；网页回报的编号对不上就丢弃。只在主线程读写
+    private val translateGen = HashMap<String, Int>()
+    private var nextTranslateGen = 0
     /** 地址框里星标左边的“译”按钮；translateIconState 是它当前画的样子（-1 = 还没画过）。 */
     private lateinit var translateButton: TextView
     private var translateIconState = -1
@@ -1657,7 +1660,10 @@ class BrowserActivity : Activity() {
         super.onTrimMemory(level)
         if (diagOn) diagEvent("内存回调 onTrimMemory level=$level，存活会话 ${tabs.count { it.session != null }}/标签 ${tabs.size}")
         // 列表图标的内存缓存：只是切到别的应用时留着，系统报内存紧张或进程进了后台列表才清
-        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) iconCache.evictAll()
+        if (level != TRIM_MEMORY_UI_HIDDEN && level >= TRIM_MEMORY_RUNNING_LOW) {
+            iconCache.evictAll()
+            TranslationService.clearCache()
+        }
         // 进入后台即可释放纯显示用途的缩略图；保留会话与快照，避免回来重建当前网页。
         if (level == TRIM_MEMORY_UI_HIDDEN || level == TRIM_MEMORY_BACKGROUND) {
             for (tab in tabs) releaseTabThumb(tab)
@@ -6160,6 +6166,7 @@ class BrowserActivity : Activity() {
                                 }
                             }
                             "batch" -> {
+                                if (translateGen[tab.id] != data.optInt("gen")) return
                                 val textsJson = data.optJSONArray("texts") ?: return
                                 if (textsJson.length() == 0 || textsJson.length() > 20) return
                                 val texts = ArrayList<String>(textsJson.length())
@@ -6197,7 +6204,7 @@ class BrowserActivity : Activity() {
                                         }
                                     }
                                     runOnUiThread {
-                                        if (!isDestroyed && translationPorts[tab.id] === port) {
+                                        if (!isDestroyed && !job.cancelled && translationPorts[tab.id] === port) {
                                             try { port.postMessage(reply) } catch (_: Exception) { }
                                         }
                                     }
@@ -6210,7 +6217,10 @@ class BrowserActivity : Activity() {
                             "failed" -> {
                                 val reason = data.optString("message", "翻译失败")
                                 runOnUiThread {
-                                    if (isDestroyed) return@runOnUiThread
+                                    if (isDestroyed || translationPorts[tab.id] !== port ||
+                                        translateGen[tab.id] != data.optInt("gen")) return@runOnUiThread
+                                    cancelTranslationRequests(tab.id)
+                                    translateGen.remove(tab.id)
                                     translateState.remove(tab.id)
                                     if (tab === current) {
                                         updateTranslateBar()
@@ -6218,9 +6228,22 @@ class BrowserActivity : Activity() {
                                     }
                                 }
                             }
+                            "partial" -> {
+                                val reason = data.optString("message", "翻译失败")
+                                runOnUiThread {
+                                    if (isDestroyed || translationPorts[tab.id] !== port ||
+                                        translateGen[tab.id] != data.optInt("gen")) return@runOnUiThread
+                                    translateState[tab.id] = 3
+                                    if (tab === current) {
+                                        updateTranslateBar()
+                                        Toast.makeText(this@BrowserActivity, "部分内容没翻成：$reason。点“!”重试", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
                             "idle" -> runOnUiThread {
                                 // 队列翻完了：按钮从“翻译中…”变成“显示原文”
-                                if (!isDestroyed && translationPorts[tab.id] === port && translateState[tab.id] == 1) {
+                                if (!isDestroyed && translationPorts[tab.id] === port && translateState[tab.id] == 1 &&
+                                    translateGen[tab.id] == data.optInt("gen")) {
                                     translateState[tab.id] = 2
                                     if (tab === current) updateTranslateBar()
                                 }
@@ -6235,7 +6258,13 @@ class BrowserActivity : Activity() {
                     }
 
                     override fun onDisconnect(port: WebExtension.Port) {
-                        if (translationPorts[tab.id] === port) translationPorts.remove(tab.id)
+                        // 主动断开的都先从表里移除了；还在表里说明是扩展或网页那边断的，按钮要复位
+                        if (translationPorts[tab.id] !== port) return
+                        translationPorts.remove(tab.id)
+                        cancelTranslationRequests(tab.id)
+                        translateGen.remove(tab.id)
+                        translateState.remove(tab.id)
+                        if (!isDestroyed && tab === current) updateTranslateBar()
                     }
                 })
                 translationPendingCommands.remove(tab.id)?.let { pending ->
@@ -6342,18 +6371,24 @@ class BrowserActivity : Activity() {
         if (state == translateIconState) return
         translateIconState = state
         // 0 未翻译：白底黑字；1 翻译中：蓝色省略号；2 已翻译：蓝底白字
-        translateButton.text = if (state == 1) "…" else "译"
+        translateButton.text = when (state) {
+            1 -> "…"
+            3 -> "!"
+            else -> "译"
+        }
         translateButton.setTextColor(
             when (state) {
                 1 -> BLUE
                 2 -> Color.WHITE
+                3 -> Color.rgb(217, 48, 37)
                 else -> INK
             }
         )
         translateButton.background = InsetDrawable(rounded(if (state == 2) BLUE else Color.WHITE, 8), dp(3), dp(6), dp(3), dp(6))
         translateButton.contentDescription = when (state) {
-            1 -> "翻译中"
+            1 -> "停止翻译"
             2 -> "显示原文"
+            3 -> "重试失败部分"
             else -> "翻译"
         }
     }
@@ -6376,11 +6411,13 @@ class BrowserActivity : Activity() {
         val popup = PopupMenu(this, translateButton, Gravity.END)
         popup.menu.add(0, 0, 0, "源语言：" + languageName(translateSourceLang[tab.id] ?: "")).isEnabled = false
         popup.menu.add(0, 1, 1, "翻译为：" + translateTargetLabel(BrowserPrefs.translateTarget(this)))
-        popup.menu.add(0, 2, 2, "关闭翻译")
+        if (translateState[tab.id] != null) popup.menu.add(0, 3, 2, "显示原文")
+        popup.menu.add(0, 2, 3, "关闭翻译")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> chooseTranslateTarget()
                 2 -> closeTranslateBar()
+                3 -> if (tab === current) stopTranslation(tab)
             }
             true
         }
@@ -6424,6 +6461,7 @@ class BrowserActivity : Activity() {
         cancelTranslationRequests(tabId)
         translateBarTabs.remove(tabId)
         translateState.remove(tabId)
+        translateGen.remove(tabId)
         translateSourceLang.remove(tabId)
         translationPendingCommands.remove(tabId)
     }
@@ -6447,13 +6485,13 @@ class BrowserActivity : Activity() {
         val tab = current ?: return
         cancelTranslationRequests(tab.id)
         translateBarTabs.remove(tab.id)
-        val wasPending = translationPendingCommands.remove(tab.id) != null
-        if (!wasPending && translateState[tab.id] != null) {
-            // 关闭翻译即结束本页翻译：恢复原文并断开 DOM 观察，避免关闭界面后仍在工作。
-            try { translationPorts[tab.id]?.postMessage(JSONObject().put("type", "restore")) } catch (_: Exception) { }
-        }
+        translationPendingCommands.remove(tab.id)
+        // 恢复原文、断开网页观察并清掉页面里的缓存
+        try { translationPorts[tab.id]?.postMessage(JSONObject().put("type", "close")) } catch (_: Exception) { }
+        translateGen.remove(tab.id)
         translateState.remove(tab.id)
         translateSourceLang.remove(tab.id)
+        if (translateBarTabs.isEmpty()) TranslationService.clearCache()
         updateTranslateBar()
         maybeDisableTranslationExtension()
     }
@@ -6461,18 +6499,40 @@ class BrowserActivity : Activity() {
     private fun onTranslateButton() {
         val tab = current ?: return
         when (translateState[tab.id]) {
-            1 -> Unit
-            2 -> if (sendTranslationCommand("restore")) {
-                cancelTranslationRequests(tab.id)
-                translateState.remove(tab.id)
-                updateTranslateBar()
-            }
+            1, 2 -> stopTranslation(tab)
+            3 -> retryTranslation(tab)
             else -> startTranslation(tab)
         }
     }
 
+    /** 停止并恢复原文：取消请求、丢掉待发命令，脚本没连上也要把按钮复位。 */
+    private fun stopTranslation(tab: Tab) {
+        cancelTranslationRequests(tab.id)
+        translationPendingCommands.remove(tab.id)
+        translateGen.remove(tab.id)
+        translateState.remove(tab.id)
+        try { translationPorts[tab.id]?.postMessage(JSONObject().put("type", "restore")) } catch (_: Exception) { }
+        updateTranslateBar()
+    }
+
+    private fun retryTranslation(tab: Tab) {
+        val port = translationPorts[tab.id] ?: return startTranslation(tab)
+        try {
+            port.postMessage(JSONObject().put("type", "retry"))
+            translateState[tab.id] = 1
+            updateTranslateBar()
+        } catch (_: Exception) {
+            translationFailed(tab, "翻译通道已断开")
+        }
+    }
+
     private fun startTranslation(tab: Tab) {
+        // 上一轮（比如换目标语言前）的请求不再需要
+        cancelTranslationRequests(tab.id)
+        val gen = ++nextTranslateGen
+        translateGen[tab.id] = gen
         val command = JSONObject()
+            .put("gen", gen)
             .put("type", "translate")
             .put("engine", BrowserPrefs.translateEngine(this))
             .put("target", BrowserPrefs.translateTarget(this))
@@ -6563,27 +6623,6 @@ class BrowserActivity : Activity() {
         if (tab === current) {
             updateTranslateBar()
             Toast.makeText(this, "无法翻译这个页面：$reason", Toast.LENGTH_LONG).show()
-        }
-    }
-
-    /** 给当前标签的翻译脚本发命令（translate / restore / query）。脚本没连上（页面不支持）返回 false。 */
-    private fun sendTranslationCommand(type: String, engine: String? = null): Boolean {
-        val tab = current ?: return false
-        val port = translationPorts[tab.id]
-        if (port == null) {
-            Toast.makeText(this, "这个页面暂时无法翻译", Toast.LENGTH_SHORT).show()
-            return false
-        }
-        return try {
-            val message = JSONObject()
-                .put("type", type)
-                .put("target", BrowserPrefs.translateTarget(this))
-            if (engine != null) message.put("engine", engine)
-            port.postMessage(message)
-            true
-        } catch (e: Exception) {
-            Toast.makeText(this, "无法启动网页翻译", Toast.LENGTH_SHORT).show()
-            false
         }
     }
 
