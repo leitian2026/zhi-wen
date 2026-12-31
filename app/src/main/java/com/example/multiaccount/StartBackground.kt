@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 起始页背景图：关闭 / 必应每日图片 / 相册图片。
- * 必应图片只在两种情况下联网：当天第一次显示起始页、用户在设置里点选或点“换一张”。失败不重试。
+ * 联网只在：当天第一次显示起始页、用户打开壁纸中心。当天取到的列表和图片缓存下来，同一天不重复下载。
+ * 在壁纸中心选的图只用到当天，第二天起始页自动换成新图。失败不缓存、不自动重试。
  * 单独的偏好文件，不进备份（图片文件本身也不备份）。
  */
 object StartBackground {
@@ -38,7 +39,10 @@ object StartBackground {
     private const val KEY_MODE = "mode"
     private const val KEY_VERSION = "version"
     private const val KEY_DAY = "day"
-    private const val KEY_INDEX = "index"
+    /** 现在铺着的是必应的哪一张（urlbase），壁纸中心的“当前壁纸”标记用。 */
+    private const val KEY_CURRENT = "current"
+    /** 开关关掉之前的模式，再打开时还原。 */
+    private const val KEY_LAST = "last"
 
     /** 必应接口最多能往前取这么多张。 */
     private const val BING_COUNT = 8
@@ -51,9 +55,24 @@ object StartBackground {
 
     fun mode(context: Context): Int = prefs(context).getInt(KEY_MODE, OFF)
 
-    fun setMode(context: Context, mode: Int) {
-        prefs(context).edit().putInt(KEY_MODE, mode).apply()
+    /** 起始页背景开关。打开时还原上次的模式，默认必应；必应图还没下载过就允许再联网取一次。 */
+    fun setEnabled(context: Context, on: Boolean) {
+        val p = prefs(context)
+        val old = mode(context)
+        if (on == (old != OFF)) return
+        if (!on) {
+            p.edit().putInt(KEY_LAST, old).putInt(KEY_MODE, OFF).apply()
+            return
+        }
+        var next = p.getInt(KEY_LAST, BING)
+        if (next == ALBUM && !file(context, ALBUM).isFile) next = BING
+        val editor = p.edit().putInt(KEY_MODE, next)
+        if (next == BING && !file(context, BING).isFile) editor.remove(KEY_DAY)
+        editor.apply()
     }
+
+    fun currentBing(context: Context): String? =
+        if (mode(context) == BING) prefs(context).getString(KEY_CURRENT, null) else null
 
     /** 模式或图片变了，这个值就变，界面据此决定要不要重新解码。 */
     fun key(context: Context): String = "${mode(context)}:${prefs(context).getInt(KEY_VERSION, 0)}"
@@ -71,22 +90,79 @@ object StartBackground {
         return true
     }
 
-    /** 只在后台线程调用。next = false 取当天的图，true 换成更早的下一张（8 张轮换）。失败抛异常，旧图保留。 */
+    /** 必应的一张图。 */
+    class Wallpaper(val date: String, val place: String, val owner: String, val base: String)
+
+    private fun cacheDir(context: Context) = File(File(context.filesDir, "start_bg"), "cache")
+
+    private fun listFile(context: Context) = File(cacheDir(context), "list.json")
+
+    /** 只在后台线程调用：当天的 8 张图。当天取过就读缓存；取到新一天的列表时清掉旧缓存。 */
     @Synchronized
-    fun fetchBing(context: Context, next: Boolean) {
-        val index = if (next) (prefs(context).getInt(KEY_INDEX, 0) + 1) % BING_COUNT else 0
-        val json = download("$BING_HOST/HPImageArchive.aspx?format=js&idx=$index&n=1&mkt=zh-CN", MAX_JSON)
-        val base = JSONObject(String(json, Charsets.UTF_8))
-            .getJSONArray("images").getJSONObject(0).getString("urlbase")
-        if (!base.startsWith("/")) throw IOException("返回内容无效")
+    fun wallpapers(context: Context): List<Wallpaper> {
+        val cache = listFile(context)
+        val today = today()
+        runCatching {
+            val saved = JSONObject(cache.readText())
+            if (saved.getString("day") == today) return parse(saved)
+        }
+        val bytes = download("$BING_HOST/HPImageArchive.aspx?format=js&idx=0&n=$BING_COUNT&mkt=zh-CN", MAX_JSON)
+        val json = JSONObject(String(bytes, Charsets.UTF_8)).put("day", today)
+        val list = parse(json)
+        cacheDir(context).listFiles()?.forEach { it.delete() }
+        replace(cache) { it.writeText(json.toString()) }
+        return list
+    }
+
+    private fun parse(json: JSONObject): List<Wallpaper> {
+        val images = json.getJSONArray("images")
+        val list = ArrayList<Wallpaper>(images.length())
+        for (i in 0 until images.length()) {
+            val item = images.getJSONObject(i)
+            val base = item.getString("urlbase")
+            if (!base.startsWith("/")) continue
+            // copyright 的格式是“地点说明 (© 作者/图库)”
+            val text = item.optString("copyright")
+            val cut = text.indexOf('©')
+            val place = if (cut < 0) text else text.substring(0, cut).trimEnd(' ', '(', '（')
+            val owner = if (cut < 0) "" else text.substring(cut).trimEnd(' ', ')', '）')
+            list.add(Wallpaper(item.optString("enddate"), place.trim(), owner, base))
+        }
+        if (list.isEmpty()) throw IOException("返回内容无效")
+        return list
+    }
+
+    /** 只在后台线程调用：这张图在应用内的缓存，没有才下载。 */
+    fun image(context: Context, item: Wallpaper): File {
         val metrics = context.resources.displayMetrics
         val size = if (metrics.widthPixels > metrics.heightPixels) "1920x1080" else "1080x1920"
-        val bytes = download("$BING_HOST${base}_$size.jpg", MAX_IMAGE)
+        val target = File(cacheDir(context), item.base.replace(Regex("[^A-Za-z0-9]"), "_") + "_$size.jpg")
+        if (target.isFile) return target
+        val bytes = download("$BING_HOST${item.base}_$size.jpg", MAX_IMAGE)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("返回的不是图片")
-        replace(file(context, BING)) { it.writeBytes(bytes) }
-        saved(context, BING) { putInt(KEY_INDEX, index).putString(KEY_DAY, today()) }
+        replace(target) { it.writeBytes(bytes) }
+        return target
+    }
+
+    /** 只在后台线程调用：当天第一次显示起始页时换成最新一张。下载期间用户改过背景就不覆盖。失败抛异常，旧图保留。 */
+    fun fetchDaily(context: Context) {
+        val before = key(context)
+        val item = wallpapers(context)[0]
+        val source = image(context, item)
+        synchronized(this) {
+            if (key(context) == before && mode(context) == BING) select(context, item, source)
+        }
+    }
+
+    /** 只在后台线程调用：把缓存里的这张设为起始页背景，今天内不再自动换。 */
+    @Synchronized
+    fun select(context: Context, item: Wallpaper, source: File) {
+        replace(file(context, BING)) { source.copyTo(it, overwrite = true) }
+        saved(context, BING) {
+            putInt(KEY_MODE, BING).putString(KEY_DAY, today()).putString(KEY_CURRENT, item.base)
+        }
     }
 
     /** 只在后台线程调用：把相册图片缩小后存一份到应用内，之后不再读原图。 */
@@ -101,7 +177,7 @@ object StartBackground {
         } finally {
             bitmap.recycle()
         }
-        saved(context, ALBUM) { this }
+        saved(context, ALBUM) { putInt(KEY_MODE, ALBUM) }
     }
 
     private fun saved(
@@ -116,7 +192,8 @@ object StartBackground {
     /** 先写临时文件再改名，读的一方不会看到写了一半的图。 */
     private fun replace(target: File, write: (File) -> Unit) {
         target.parentFile?.mkdirs()
-        val temp = File(target.path + ".tmp")
+        // 临时文件名每次不同，两个线程同时写同一张图也不会互相踩
+        val temp = File(target.path + "." + System.nanoTime() + ".tmp")
         try {
             write(temp)
             if (!temp.renameTo(target)) throw IOException("保存失败")

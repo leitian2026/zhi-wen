@@ -13,7 +13,7 @@ import kotlin.math.sin
 /** 用 Canvas 画的线条图标（按 24×24 网格缩放），不依赖字体和图片资源。只在视图重绘时才画。 */
 class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawable() {
 
-    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD, PHONE, IMAGE, ARCHIVE, APK, DOC, UPLOAD }
+    enum class Kind { BACK, FORWARD, HOME, REFRESH, MORE, SEARCH, ADD, CLOSE, STAR, HISTORY, DOWNLOAD, FILE, FOLDER, STAR_FILLED, SORT, FOLDER_ADD, CHECK, GEAR, DESKTOP, TRANSLATE, CHAT, UNDO, KEY, PUZZLE, DIAGNOSTIC, SHIELD, PHONE, IMAGE, ARCHIVE, APK, DOC, UPLOAD, SLIDERS }
 
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -45,6 +45,14 @@ class Icon(private val kind: Kind, color: Int, private val sizePx: Int) : Drawab
         canvas.scale(s, s)
         path.reset()
         when (kind) {
+            Kind.SLIDERS -> {
+                canvas.drawLine(4f, 8f, 13f, 8f, stroke)
+                canvas.drawCircle(16f, 8f, 2.6f, stroke)
+                canvas.drawLine(18.6f, 8f, 20f, 8f, stroke)
+                canvas.drawLine(4f, 16f, 5.4f, 16f, stroke)
+                canvas.drawCircle(8f, 16f, 2.6f, stroke)
+                canvas.drawLine(11f, 16f, 20f, 16f, stroke)
+            }
             Kind.BACK -> {
                 path.moveTo(15f, 5f); path.lineTo(8f, 12f); path.lineTo(15f, 19f)
                 canvas.drawPath(path, stroke)

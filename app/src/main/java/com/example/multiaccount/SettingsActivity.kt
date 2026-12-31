@@ -40,7 +40,6 @@ class SettingsActivity : Activity() {
     private lateinit var trackingBox: LinearLayout
     private lateinit var dohServerValue: TextView
     private lateinit var autoplayBox: LinearLayout
-    private lateinit var backgroundValue: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,15 +122,6 @@ class SettingsActivity : Activity() {
             autoHideBottom
         ))
         refreshValues()
-
-        content.addView(sectionTitle("起始页背景", "铺到标签、地址栏和底栏后面，打开网页后恢复"))
-        backgroundValue = valueText("")
-        addSettingGroup(content, listOf(
-            settingRow("背景图", "必应图片每天联网取一次", backgroundValue) { chooseStartBackground() },
-            settingRow("换一张", "换成必应较早几天的图片", valueText("")) { fetchStartBackground(true) },
-            settingRow("从相册选图", "固定使用这一张，不联网", valueText("")) { chooseStartImage() }
-        ))
-        refreshStartBackground()
 
         content.addView(sectionTitle("视频和声音", "改完后刷新网页"))
         autoplayBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -911,80 +901,6 @@ class SettingsActivity : Activity() {
             }.setNegativeButton("取消", null).show()
     }
 
-    private fun refreshStartBackground() {
-        backgroundValue.text = when (StartBackground.mode(this)) {
-            StartBackground.BING -> "必应每日"
-            StartBackground.ALBUM -> "相册图片"
-            else -> "关闭"
-        }
-    }
-
-    private fun chooseStartBackground() {
-        val names = arrayOf("关闭", "必应每日图片", "相册图片")
-        AlertDialog.Builder(this).setTitle("起始页背景图")
-            .setSingleChoiceItems(names, StartBackground.mode(this)) { dialog, which ->
-                dialog.dismiss()
-                when (which) {
-                    StartBackground.BING -> {
-                        // 先切到必应：下载失败时起始页用以前存的图，没有就保持纯色
-                        StartBackground.setMode(this, StartBackground.BING)
-                        refreshStartBackground()
-                        fetchStartBackground(false)
-                    }
-                    StartBackground.ALBUM -> {
-                        if (StartBackground.file(this, StartBackground.ALBUM).isFile) {
-                            StartBackground.setMode(this, StartBackground.ALBUM)
-                            refreshStartBackground()
-                        } else {
-                            chooseStartImage()
-                        }
-                    }
-                    else -> {
-                        StartBackground.setMode(this, StartBackground.OFF)
-                        refreshStartBackground()
-                    }
-                }
-            }.setNegativeButton("取消", null).show()
-    }
-
-    /** 用户点了才联网；next = true 是“换一张”。 */
-    private fun fetchStartBackground(next: Boolean) {
-        val app = applicationContext
-        runStartBackgroundTask("正在下载图片…", StartBackground.BING) { StartBackground.fetchBing(app, next) }
-    }
-
-    private fun chooseStartImage() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "image/*"
-        }
-        try {
-            startActivityForResult(intent, REQ_START_IMAGE)
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, "找不到文件选择器", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    /** 在一次性后台线程里下载 / 保存背景图，成功后切到对应模式。 */
-    private fun runStartBackgroundTask(message: String, mode: Int, work: () -> Unit) {
-        val progress = AlertDialog.Builder(this).setMessage(message).setCancelable(false).create()
-        progress.show()
-        Thread {
-            val result = runCatching(work)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                progress.dismiss()
-                result.fold(
-                    {
-                        StartBackground.setMode(this, mode)
-                        refreshStartBackground()
-                    },
-                    { e -> Toast.makeText(this, "没有成功：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show() }
-                )
-            }
-        }.start()
-    }
-
     private fun chooseEdgeBookmarks() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -1003,14 +919,6 @@ class SettingsActivity : Activity() {
         // 备份页里可能恢复了账号和设置，回来后按最新数据重新填一次。
         if (requestCode == REQ_BACKUP) {
             buildContent()
-            return
-        }
-        if (requestCode == REQ_START_IMAGE) {
-            val image = data?.data
-            if (resultCode == RESULT_OK && image != null) {
-                val app = applicationContext
-                runStartBackgroundTask("正在保存图片…", StartBackground.ALBUM) { StartBackground.saveAlbum(app, image) }
-            }
             return
         }
         if (requestCode != REQ_EDGE_BOOKMARKS || resultCode != RESULT_OK) return
@@ -1110,7 +1018,6 @@ class SettingsActivity : Activity() {
     private companion object {
         const val REQ_EDGE_BOOKMARKS = 4713
         const val REQ_BACKUP = 4714
-        const val REQ_START_IMAGE = 4715
         const val GECKO_METADATA =
             "https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview-omni/maven-metadata.xml"
         const val MOBILE_VERSIONS = "https://product-details.mozilla.org/1.0/mobile_versions.json"

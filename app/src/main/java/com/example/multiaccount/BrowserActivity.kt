@@ -1605,6 +1605,7 @@ class BrowserActivity : Activity() {
 
     override fun onStop() {
         hideTabMenu()
+        backgroundPopup?.dismiss()
         scrollPerfDiag.release()
         isStarted = false
         // 回前台时画面重建前，SurfaceView 挖空处会透出别的应用：先盖纯色，内核画出首帧后自动撤掉
@@ -1718,6 +1719,13 @@ class BrowserActivity : Activity() {
         }
         if (requestCode == REQ_DIAG_EXPORT) {
             writeDiagnosticFile(resultCode, data)
+            return
+        }
+        if (requestCode == REQ_WALLPAPER) {
+            // 壁纸中心里点了地点：在当前标签里搜索
+            val query = data?.getStringExtra(WallpaperActivity.EXTRA_QUERY)
+            val tab = current
+            if (resultCode == RESULT_OK && query != null && tab != null) load(tab, BrowserPrefs.searchUrl(this, query))
             return
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -1848,6 +1856,7 @@ class BrowserActivity : Activity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         hideTabMenu()
+        backgroundPopup?.dismiss()
         applyLayoutMode()
         if (::downloadsPage.isInitialized && downloadsPage.isShowing) downloadsPage.relayout()
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) listPage.post { layoutListPanel() }
@@ -4974,7 +4983,9 @@ class BrowserActivity : Activity() {
      */
     private fun syncStartBackground() {
         var wanted: android.graphics.Bitmap? = null
-        if (startPageShowing()) {
+        val showing = startPageShowing()
+        syncBackgroundButton(showing)
+        if (showing) {
             val mode = StartBackground.mode(this)
             if (mode == StartBackground.OFF) {
                 startBgBitmap = null
@@ -4991,12 +5002,79 @@ class BrowserActivity : Activity() {
         current?.let { styleStripTab(it) }
     }
 
+    /** 起始页右上角的背景按钮和它点开的小卡片。 */
+    private var backgroundButton: View? = null
+    private var backgroundPopup: PopupWindow? = null
+
+    /** 按钮第一次显示起始页时才创建，之后只跟着起始页显示 / 隐藏。 */
+    private fun syncBackgroundButton(show: Boolean) {
+        if (!show) {
+            backgroundButton?.visibility = View.GONE
+            backgroundPopup?.dismiss()
+            return
+        }
+        val button = backgroundButton ?: ImageView(this).apply {
+            setImageDrawable(Icon(Icon.Kind.SLIDERS, INK, dp(22)))
+            scaleType = ImageView.ScaleType.CENTER
+            contentDescription = "背景设置"
+            background = rounded(Color.argb(200, 255, 255, 255), 20)
+            setOnClickListener { showBackgroundPopup(it) }
+            pageFrame.addView(this, pageFrame.indexOfChild(startPage) + 1,
+                FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(10)
+                    marginEnd = dp(10)
+                })
+            backgroundButton = this
+        }
+        button.visibility = View.VISIBLE
+    }
+
+    /** 只有背景相关的两项：开关和“编辑背景”。 */
+    private fun showBackgroundPopup(anchor: View) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(14))
+            background = rounded(Color.WHITE, 16)
+        }
+        @Suppress("UseSwitchCompatOrMaterialCode")
+        val toggle = android.widget.Switch(this).apply {
+            text = "背景"
+            textSize = 16f
+            setTextColor(INK)
+            isChecked = StartBackground.mode(context) != StartBackground.OFF
+            setOnCheckedChangeListener { _, checked ->
+                StartBackground.setEnabled(this@BrowserActivity, checked)
+                syncStartBackground()
+            }
+        }
+        box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        box.addView(TextView(this).apply {
+            text = "编辑背景"
+            textSize = 15f
+            setTextColor(INK)
+            gravity = Gravity.CENTER
+            background = rounded(START_PAGE_COLOR, 10).apply { setStroke(dp(1), DIVIDER) }
+            setOnClickListener {
+                backgroundPopup?.dismiss()
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(this@BrowserActivity, WallpaperActivity::class.java), REQ_WALLPAPER)
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(6) })
+        val width = minOf(dp(260), resources.displayMetrics.widthPixels - dp(20))
+        val popup = PopupWindow(box, width, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        popup.setBackgroundDrawable(rounded(Color.WHITE, 16))
+        popup.elevation = dp(8).toFloat()
+        popup.setOnDismissListener { backgroundPopup = null }
+        backgroundPopup = popup
+        popup.showAsDropDown(anchor, anchor.width - width, dp(6))
+    }
+
     /** 当天第一次显示起始页：取一次必应图片，失败什么都不做，继续用旧图。 */
     private fun fetchDailyBackground() {
         val app = applicationContext
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            val ok = runCatching { StartBackground.fetchBing(app, false) }.isSuccess
+            val ok = runCatching { StartBackground.fetchDaily(app) }.isSuccess
             if (ok) runOnUiThread { if (!isDestroyed) syncStartBackground() }
         }.start()
     }
@@ -10272,6 +10350,7 @@ class BrowserActivity : Activity() {
         /** 本进程是否收到过内核的网页事件。 */
         private var engineResponded = false
         private const val REQ_DIAG_EXPORT = 4712
+        private const val REQ_WALLPAPER = 4717
         private const val REQ_NOTIFY = 4791
         private const val METERED_WARN_BYTES = 100L * 1024 * 1024
         private const val REQ_PAGE_SHOT = 4790
