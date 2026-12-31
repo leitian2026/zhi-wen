@@ -1552,6 +1552,8 @@ class BrowserActivity : Activity() {
             videoDiag.sync(this, diag, extensionController)
         }
         updateDiagnosticStatus()
+        // 设置页里可能换了背景图；跨天回到起始页也在这里取当天的图
+        syncStartBackground()
         if (::browserLayout.isInitialized) {
             browserLayout.mode = BrowserPrefs.autoHideBars(this)
             browserLayout.show()
@@ -1657,6 +1659,11 @@ class BrowserActivity : Activity() {
      * 避免为了省内存擅自中断用户正在播放的媒体。
      */
     override fun onTrimMemory(level: Int) {
+        // 起始页没在显示时放掉背景图，下次显示起始页再解码
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && startBgApplied == null) {
+            startBgBitmap = null
+            startBgKey = ""
+        }
         super.onTrimMemory(level)
         if (diagOn) diagEvent("内存回调 onTrimMemory level=$level，存活会话 ${tabs.count { it.session != null }}/标签 ${tabs.size}")
         // 列表图标的内存缓存：只是切到别的应用时留着，系统报内存紧张或进程进了后台列表才清
@@ -3406,6 +3413,7 @@ class BrowserActivity : Activity() {
             updateRepoUploadButton(null)
             updateTrackingShield()
             if (::startPage.isInitialized) startPage.visibility = View.GONE
+            syncStartBackground()
             emptyPage.visibility = View.VISIBLE
             setBackEnabled(false)
             setForwardEnabled(false)
@@ -3566,6 +3574,7 @@ class BrowserActivity : Activity() {
             startPage.alpha = 1f
             startPage.visibility = if (blank) View.VISIBLE else View.GONE
         }
+        syncStartBackground()
         // GeckoView 始终保持可见（起始页是不透明的，会盖住它）：SurfaceView 反复显示 / 隐藏会露出一帧黑色
         if (!urlInput.hasFocus()) {
             // 地址栏展示时隐藏 HTTP(S) 协议头，给网址和右侧页面耗时留出空间；Tab.url 始终保留完整地址。
@@ -4768,7 +4777,7 @@ class BrowserActivity : Activity() {
 
         // 快捷方式多、屏幕矮（横屏）时可以滚动；手机上搜索框位置固定，平板整块居中
         return StartPageScroll(this, page, search) { tablet }.apply {
-            setBackgroundColor(Color.rgb(245, 247, 250))
+            setBackgroundColor(START_PAGE_COLOR)
             isFillViewport = true
             visibility = View.GONE
             addView(page, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -4932,14 +4941,8 @@ class BrowserActivity : Activity() {
         extensionActionBar.requestLayout()
         tabStrip.visibility = vis
         for (v in tabletOnly) v.visibility = vis
-        // 状态栏 / 导航栏 / 窗口底色跟着标签条走（手机仍是白色）。
-        // 状态栏颜色在新版 Android 上由系统决定，这里只能设窗口本身的底色。
-        val edge = if (wide) STRIP else Color.WHITE
-        rootFrame.setBackgroundColor(edge)
-        window.setBackgroundDrawable(ColorDrawable(edge))
-        window.statusBarColor = edge
-        window.navigationBarColor = edge
-        topBar.setBackgroundColor(if (wide) TOOLBAR else Color.WHITE)
+        // 各栏和窗口底色；起始页有背景图时保持透明
+        applyBarBackgrounds()
         bottomBar.visibility = if (wide || urlInput.hasFocus()) View.GONE else View.VISIBLE
         if (::startSearchView.isInitialized) setViewWidth(startSearchView, if (wide) dp(520) else MATCH)
         if (::shortcutGrid.isInitialized) setViewWidth(shortcutGrid, if (wide) dp(520) else MATCH)
@@ -4952,6 +4955,94 @@ class BrowserActivity : Activity() {
             topBar.visibility = View.GONE
             tabStrip.visibility = View.GONE
             bottomBar.visibility = View.GONE
+        }
+    }
+
+    // ───────────────────────── 起始页背景图 ─────────────────────────
+
+    /** 解码好的背景图和它对应的 [StartBackground.key]。 */
+    private var startBgBitmap: android.graphics.Bitmap? = null
+    private var startBgKey = ""
+    private var startBgDecoding = false
+
+    /** 界面现在铺着的图；null = 原来的纯色。 */
+    private var startBgApplied: android.graphics.Bitmap? = null
+
+    /**
+     * 起始页显示 / 隐藏、回到前台时调用。网页上只做一次判断就返回；
+     * 起始页上图和状态没变时不重设任何背景。
+     */
+    private fun syncStartBackground() {
+        var wanted: android.graphics.Bitmap? = null
+        if (startPageShowing()) {
+            val mode = StartBackground.mode(this)
+            if (mode == StartBackground.OFF) {
+                startBgBitmap = null
+                startBgKey = ""
+            } else {
+                if (mode == StartBackground.BING && StartBackground.claimDailyFetch(this)) fetchDailyBackground()
+                decodeStartBackground(mode)
+                wanted = startBgBitmap
+            }
+        }
+        if (wanted === startBgApplied) return
+        startBgApplied = wanted
+        applyBarBackgrounds()
+        current?.let { styleStripTab(it) }
+    }
+
+    /** 当天第一次显示起始页：取一次必应图片，失败什么都不做，继续用旧图。 */
+    private fun fetchDailyBackground() {
+        val app = applicationContext
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val ok = runCatching { StartBackground.fetchBing(app, false) }.isSuccess
+            if (ok) runOnUiThread { if (!isDestroyed) syncStartBackground() }
+        }.start()
+    }
+
+    private fun decodeStartBackground(mode: Int) {
+        val key = StartBackground.key(this)
+        if (key == startBgKey || startBgDecoding) return
+        startBgDecoding = true
+        val file = StartBackground.file(this, mode)
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            val bitmap = runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
+            runOnUiThread {
+                startBgDecoding = false
+                if (isDestroyed) return@runOnUiThread
+                startBgKey = key
+                startBgBitmap = bitmap
+                syncStartBackground()
+            }
+        }.start()
+    }
+
+    /** 标签条、地址栏、底栏、窗口底和起始页的背景：有背景图时各栏透明，否则恢复原来的颜色。 */
+    @Suppress("DEPRECATION")
+    private fun applyBarBackgrounds() {
+        val bitmap = startBgApplied
+        val edge = if (tablet) STRIP else Color.WHITE
+        if (bitmap != null) {
+            val decor = window.decorView
+            rootFrame.background = null
+            window.setBackgroundDrawable(WindowImageDrawable(bitmap, decor, decor))
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            tabStrip.setBackgroundColor(Color.TRANSPARENT)
+            topBar.setBackgroundColor(Color.TRANSPARENT)
+            bottomBar.setBackgroundColor(Color.TRANSPARENT)
+            startPage.background = WindowImageDrawable(bitmap, startPage, decor)
+        } else {
+            rootFrame.setBackgroundColor(edge)
+            window.setBackgroundDrawable(ColorDrawable(edge))
+            window.statusBarColor = edge
+            window.navigationBarColor = edge
+            tabStrip.setBackgroundColor(STRIP)
+            topBar.setBackgroundColor(if (tablet) TOOLBAR else Color.WHITE)
+            bottomBar.setBackgroundColor(Color.WHITE)
+            if (::startPage.isInitialized) startPage.setBackgroundColor(START_PAGE_COLOR)
         }
     }
 
@@ -5136,7 +5227,7 @@ class BrowserActivity : Activity() {
         c.root.background = if (active) {
             val r = dp(10).toFloat()
             GradientDrawable().apply {
-                setColor(TOOLBAR)
+                setColor(if (startBgApplied != null) STRIP_TAB_ON_IMAGE else TOOLBAR)
                 setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
             }
         } else null
@@ -10233,6 +10324,8 @@ class BrowserActivity : Activity() {
         private const val THUMB_W = 240
         private val STRIP = Color.rgb(222, 224, 228)
         private val TOOLBAR = Color.rgb(245, 246, 248)
+        private val START_PAGE_COLOR = Color.rgb(245, 247, 250)
+        private val STRIP_TAB_ON_IMAGE = Color.argb(180, 255, 255, 255)
         private val SHORTCUT_COLORS = intArrayOf(
             Color.rgb(204, 120, 92), Color.rgb(35, 105, 190), Color.rgb(46, 139, 87),
             Color.rgb(142, 84, 180), Color.rgb(214, 90, 90), Color.rgb(48, 140, 160),

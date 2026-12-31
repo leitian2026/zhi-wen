@@ -541,3 +541,10 @@
 - 请求失败时脚本暂停发新请求并保留已翻内容；单个请求总时长上限 20 秒。
 - 连接意外断开时复位按钮并恢复原文。
 - 节点记录在快进入屏幕时才建；关闭翻译清页面缓存；内存紧张或没有标签开着翻译时清原生缓存。
+
+## 起始页背景图（0.28.0）
+
+- `StartBackground.kt`：关闭（默认）/ 必应每日 / 相册图片，偏好 `start_bg`，图片在 `filesDir/start_bg/`，都不进备份。
+- 联网只有两种触发：当天第一次显示起始页（`claimDailyFetch`，成败都算试过）、设置里点选必应或“换一张”（必应最近 8 张轮换）。接口是必应的 `HPImageArchive.aspx`，非正式开放接口。走 `AppNet.client`，失败保留旧图，不重试。
+- 显示：`syncStartBackground`（起始页显示 / 隐藏、`onStart`）；各栏和窗口底色统一在 `applyBarBackgrounds`，改栏颜色要改这里。窗口底和起始页各画一份 `WindowImageDrawable`（按窗口坐标对齐），因为 GeckoView 的 SurfaceView 会在网页区域挖洞。
+- 没有定时器和常驻后台工作。没法编译验证，要实机测。
