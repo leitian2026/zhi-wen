@@ -4946,6 +4946,8 @@ class BrowserActivity : Activity() {
         if (wide) ensureStrip()
         // 手机 / 平板对“译”按钮旁的耗时处理不同，换布局时重新排一次
         syncTranslateSlot()
+        // 退出网页全屏靠这里恢复顶栏；仍在全屏时下面会再隐藏
+        topBar.visibility = View.VISIBLE
         if (webFullScreen) {
             topBar.visibility = View.GONE
             tabStrip.visibility = View.GONE
