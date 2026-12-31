@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 /**
  * 起始页背景图：关闭 / 必应每日图片 / 相册图片。
  * 联网只在：当天第一次显示起始页、用户打开壁纸中心。当天取到的列表和图片缓存下来，同一天不重复下载。
- * 在壁纸中心选的图只用到当天，第二天起始页自动换成新图。失败不缓存、不自动重试。
+ * 在壁纸中心选的图只用到当天，第二天起始页自动换成新图；打开“固定背景图”后一直用当前这张。失败不缓存、不自动重试。
  * 单独的偏好文件，不进备份（图片文件本身也不备份）。
  */
 object StartBackground {
@@ -43,6 +43,12 @@ object StartBackground {
     private const val KEY_CURRENT = "current"
     /** 开关关掉之前的模式，再打开时还原。 */
     private const val KEY_LAST = "last"
+    private const val KEY_PINNED = "pinned"
+    /** 蒙层浓度的档位，一档 2%。 */
+    private const val KEY_SCRIM = "scrim"
+    const val SCRIM_STEP = 2
+    const val SCRIM_MAX = 90
+    private const val SCRIM_DEFAULT = 54
 
     /** 必应接口最多能往前取这么多张。 */
     private const val BING_COUNT = 8
@@ -71,6 +77,21 @@ object StartBackground {
         editor.apply()
     }
 
+    fun scrimPercent(context: Context): Int = prefs(context).getInt(KEY_SCRIM, SCRIM_DEFAULT / SCRIM_STEP) * SCRIM_STEP
+
+    fun setScrimPercent(context: Context, percent: Int) {
+        prefs(context).edit().putInt(KEY_SCRIM, percent.coerceIn(0, SCRIM_MAX) / SCRIM_STEP).apply()
+    }
+
+    fun pinned(context: Context): Boolean = prefs(context).getBoolean(KEY_PINNED, false)
+
+    fun setPinned(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PINNED, on).apply()
+    }
+
+    /** 固定开着且已经有必应图：不再自动换。还没有图时照常取第一张。 */
+    private fun keepBing(context: Context) = pinned(context) && file(context, BING).isFile
+
     fun currentBing(context: Context): String? =
         if (mode(context) == BING) prefs(context).getString(KEY_CURRENT, null) else null
 
@@ -84,6 +105,7 @@ object StartBackground {
 
     /** 今天还没自动取过就返回 true，并记下今天已经试过（不管成败，当天不再自动联网）。 */
     fun claimDailyFetch(context: Context): Boolean {
+        if (keepBing(context)) return false
         val today = today()
         if (prefs(context).getString(KEY_DAY, null) == today) return false
         prefs(context).edit().putString(KEY_DAY, today).apply()
@@ -152,7 +174,7 @@ object StartBackground {
         val item = wallpapers(context)[0]
         val source = image(context, item)
         synchronized(this) {
-            if (key(context) == before && mode(context) == BING) select(context, item, source)
+            if (key(context) == before && mode(context) == BING && !keepBing(context)) select(context, item, source)
         }
     }
 
@@ -253,8 +275,11 @@ object StartBackground {
 class WindowImageDrawable(
     private val bitmap: Bitmap,
     private val host: View,
-    private val window: View
+    private val window: View,
+    scrimPercent: Int
 ) : Drawable() {
+    /** 白色遮罩，百分比越大图越淡。 */
+    private val scrim = Color.argb(scrimPercent * 255 / 100, 255, 255, 255)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val location = IntArray(2)
 
@@ -274,7 +299,7 @@ class WindowImageDrawable(
         canvas.scale(scale, scale)
         canvas.drawBitmap(bitmap, 0f, 0f, paint)
         canvas.restore()
-        canvas.drawColor(SCRIM)
+        canvas.drawColor(scrim)
         canvas.restore()
     }
 
@@ -284,9 +309,4 @@ class WindowImageDrawable(
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
-
-    private companion object {
-        /** 白色遮罩，数值越大图越淡。 */
-        val SCRIM = Color.argb(140, 255, 255, 255)
-    }
 }

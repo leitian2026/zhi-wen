@@ -545,9 +545,11 @@
 ## 起始页背景图（0.29.0，以此为准）
 
 - `StartBackground.kt`：关闭（默认）/ 必应每日 / 相册图片，偏好 `start_bg`，图片在 `filesDir/start_bg/`，当天的列表和图片缓存在 `filesDir/start_bg/cache/`（取到新一天的列表时清空），都不进备份。
-- 入口只在起始页右上角的按钮（`syncBackgroundButton`），卡片里只有背景开关和“编辑背景”（`WallpaperActivity`，壁纸中心）。设置页没有背景项。
+- 入口只在起始页右上角的按钮（`syncBackgroundButton`），卡片里只有背景开关、固定背景图开关、蒙层浓度加减和“编辑背景”（`WallpaperActivity`，壁纸中心）。设置页没有背景项。
 - 联网只有两种触发：当天第一次显示起始页（`claimDailyFetch`，成败都算试过）、用户打开壁纸中心 / 在里面点重试。接口是必应的 `HPImageArchive.aspx`，非正式开放接口。走 `AppNet.client`，失败不缓存，不自动重试。
 - 壁纸中心里选的必应图只用到当天，第二天自动换最新一张；相册图片一直固定。
+- 固定背景图（0.30.0，`pinned`）：开着且已有必应图时不自动联网换图；壁纸中心另选一张就固定新的那张。
+- 蒙层浓度（0.30.0）：0–90%，每档 2%，默认 54%。起始页文字在浓度低于 30% 时白字深阴影，否则黑字白光晕；背景关闭时黑字无阴影。新增起始页文字用 `paintStartText`。没法编译验证，要实机看。
 - 壁纸中心只解码当前和左右各一张。
 - 显示：`syncStartBackground`（起始页显示 / 隐藏、`onStart`）；各栏和窗口底色统一在 `applyBarBackgrounds`，改栏颜色要改这里。窗口底和起始页各画一份 `WindowImageDrawable`（按窗口坐标对齐），因为 GeckoView 的 SurfaceView 会在网页区域挖洞。
 - 没有定时器和常驻后台工作。

@@ -203,6 +203,9 @@ class BrowserActivity : Activity() {
     private lateinit var startPage: View
     private lateinit var startPageContent: LinearLayout
     private lateinit var startTitle: TextView
+    private lateinit var startSubtitle: TextView
+    /** 起始页文字现在的样式，见 START_TEXT_*。 */
+    private var startTextStyle = START_TEXT_PLAIN
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
     private val tabCountTexts = ArrayList<TextView>()
@@ -4755,13 +4758,15 @@ class BrowserActivity : Activity() {
         page.addView(startTitle, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        page.addView(TextView(this).apply {
+        startSubtitle = TextView(this).apply {
             text = "独立账号 · 登录状态单独保存"
             textSize = 13f
-            setTextColor(MUTED)
             gravity = Gravity.CENTER
             setPadding(0, dp(6), 0, 0)
-        })
+        }
+        paintStartText(startSubtitle)
+        paintStartShadow(startTitle)
+        page.addView(startSubtitle)
 
         // 看起来是搜索框，点一下把焦点交给顶部地址栏，避免页面里出现第二个输入框
         val search = TextView(this).apply {
@@ -4996,10 +5001,46 @@ class BrowserActivity : Activity() {
                 wanted = startBgBitmap
             }
         }
-        if (wanted === startBgApplied) return
+        val changed = wanted !== startBgApplied
         startBgApplied = wanted
+        // 只在起始页上换文字样式，进出网页不来回改
+        if (showing) syncStartTextStyle()
+        if (!changed) return
         applyBarBackgrounds()
         current?.let { styleStripTab(it) }
+    }
+
+    /** 有背景图时按蒙层浓度选白字或黑字；样式没变就什么都不做。 */
+    private fun syncStartTextStyle() {
+        val style = when {
+            startBgApplied == null -> START_TEXT_PLAIN
+            StartBackground.scrimPercent(this) < WHITE_TEXT_BELOW -> START_TEXT_WHITE
+            else -> START_TEXT_BLACK
+        }
+        if (style == startTextStyle || !::startSubtitle.isInitialized) return
+        startTextStyle = style
+        paintStartShadow(startTitle)
+        paintStartText(startSubtitle)
+        if (!::shortcutGrid.isInitialized) return
+        // 每格固定是“图标、名称”两个子控件
+        for (i in 0 until shortcutGrid.childCount) {
+            val item = shortcutGrid.getChildAt(i) as? ViewGroup ?: continue
+            (item.getChildAt(1) as? TextView)?.let { paintStartText(it) }
+        }
+    }
+
+    private fun paintStartText(view: TextView) {
+        view.setTextColor(if (startTextStyle == START_TEXT_WHITE) Color.WHITE else Color.BLACK)
+        paintStartShadow(view)
+    }
+
+    /** 账号名保留账号颜色，只加阴影。 */
+    private fun paintStartShadow(view: TextView) {
+        when (startTextStyle) {
+            START_TEXT_WHITE -> view.setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.argb(180, 0, 0, 0))
+            START_TEXT_BLACK -> view.setShadowLayer(dp(2).toFloat(), 0f, 0f, Color.argb(210, 255, 255, 255))
+            else -> view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+        }
     }
 
     /** 起始页右上角的背景按钮和它点开的小卡片。 */
@@ -5029,13 +5070,71 @@ class BrowserActivity : Activity() {
         button.visibility = View.VISIBLE
     }
 
-    /** 只有背景相关的两项：开关和“编辑背景”。 */
+    /** 只有背景相关的项：背景开关、固定背景图、蒙层浓度和“编辑背景”。 */
     private fun showBackgroundPopup(anchor: View) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(8), dp(18), dp(14))
             background = rounded(Color.WHITE, 16)
         }
+        val pin = android.widget.Switch(this).apply {
+            text = "固定背景图"
+            textSize = 16f
+            setTextColor(INK)
+            isChecked = StartBackground.pinned(context)
+            setOnCheckedChangeListener { _, checked ->
+                StartBackground.setPinned(this@BrowserActivity, checked)
+                // 关掉固定后，当天还没取过图就在这里取一次
+                if (!checked) syncStartBackground()
+            }
+        }
+        val scrimValue = TextView(this).apply {
+            textSize = 15f
+            setTextColor(INK)
+            gravity = Gravity.CENTER
+        }
+        fun stepButton(label: String, description: String) = TextView(this).apply {
+            text = label
+            textSize = 20f
+            setTextColor(INK)
+            gravity = Gravity.CENTER
+            contentDescription = description
+            background = rounded(START_PAGE_COLOR, 10).apply { setStroke(dp(1), DIVIDER) }
+        }
+        val less = stepButton("−", "减小蒙层浓度")
+        val more = stepButton("+", "增加蒙层浓度")
+        val scrimRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(context).apply {
+                text = "蒙层"
+                textSize = 16f
+                setTextColor(INK)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(less, LinearLayout.LayoutParams(dp(44), dp(38)))
+            addView(scrimValue, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(more, LinearLayout.LayoutParams(dp(44), dp(38)))
+        }
+        // 背景关着时下面两项置灰；弹窗高度不变
+        fun refreshRows() {
+            val on = StartBackground.mode(this) != StartBackground.OFF
+            val percent = StartBackground.scrimPercent(this)
+            scrimValue.text = "$percent%"
+            pin.isEnabled = on
+            less.isEnabled = on && percent > 0
+            more.isEnabled = on && percent < StartBackground.SCRIM_MAX
+            less.alpha = if (less.isEnabled) 1f else 0.35f
+            more.alpha = if (more.isEnabled) 1f else 0.35f
+        }
+        fun stepScrim(delta: Int) {
+            StartBackground.setScrimPercent(this, StartBackground.scrimPercent(this) + delta)
+            refreshRows()
+            // 图不变，只重画蒙层和文字样式
+            if (startBgApplied != null) applyBarBackgrounds()
+            syncStartTextStyle()
+        }
+        less.setOnClickListener { stepScrim(-StartBackground.SCRIM_STEP) }
+        more.setOnClickListener { stepScrim(StartBackground.SCRIM_STEP) }
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = android.widget.Switch(this).apply {
             text = "背景"
@@ -5045,9 +5144,13 @@ class BrowserActivity : Activity() {
             setOnCheckedChangeListener { _, checked ->
                 StartBackground.setEnabled(this@BrowserActivity, checked)
                 syncStartBackground()
+                refreshRows()
             }
         }
         box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        box.addView(pin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        box.addView(scrimRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        refreshRows()
         box.addView(TextView(this).apply {
             text = "编辑背景"
             textSize = 15f
@@ -5105,13 +5208,14 @@ class BrowserActivity : Activity() {
         if (bitmap != null) {
             val decor = window.decorView
             rootFrame.background = null
-            window.setBackgroundDrawable(WindowImageDrawable(bitmap, decor, decor))
+            val scrim = StartBackground.scrimPercent(this)
+            window.setBackgroundDrawable(WindowImageDrawable(bitmap, decor, decor, scrim))
             window.statusBarColor = Color.TRANSPARENT
             window.navigationBarColor = Color.TRANSPARENT
             tabStrip.setBackgroundColor(Color.TRANSPARENT)
             topBar.setBackgroundColor(Color.TRANSPARENT)
             bottomBar.setBackgroundColor(Color.TRANSPARENT)
-            startPage.background = WindowImageDrawable(bitmap, startPage, decor)
+            startPage.background = WindowImageDrawable(bitmap, startPage, decor, scrim)
         } else {
             rootFrame.setBackgroundColor(edge)
             window.setBackgroundDrawable(ColorDrawable(edge))
@@ -5412,12 +5516,13 @@ class BrowserActivity : Activity() {
     }
 
     private fun tileLabel(): TextView = TextView(this).apply {
-        textSize = 12f
+        textSize = 13f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER
-        setTextColor(MUTED)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         setPadding(0, dp(7), 0, 0)
+        paintStartText(this)
     }
 
     private fun shortcutTile(sc: Shortcut): View {
@@ -10278,6 +10383,11 @@ class BrowserActivity : Activity() {
         private val BLUE = Color.rgb(35, 105, 190)
         private val INK = Color.rgb(35, 45, 58)
         private val MUTED = Color.rgb(125, 135, 148)
+        private const val START_TEXT_PLAIN = 0
+        private const val START_TEXT_BLACK = 1
+        private const val START_TEXT_WHITE = 2
+        /** 蒙层浓度低于这个百分比时起始页用白字。 */
+        private const val WHITE_TEXT_BELOW = 30
         private val ICON = Color.rgb(55, 65, 80)
         private val FIELD = Color.rgb(238, 241, 245)
         private val STAR_ON = Color.rgb(240, 170, 30)
