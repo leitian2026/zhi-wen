@@ -209,6 +209,12 @@ class BrowserActivity : Activity() {
     private lateinit var emptyPage: View
     private lateinit var bottomBar: LinearLayout
     private val tabCountTexts = ArrayList<TextView>()
+    /** 直接压在起始页壁纸上的图标按钮（工具栏、底栏、标签条的“＋”）。 */
+    private val barIcons = ArrayList<ImageView>()
+    /** 上面这些图标现在的着色；null = 原来的深色。 */
+    private var barIconColor: Int? = null
+    /** 标签条现在是不是按“铺着壁纸”画的。 */
+    private var stripOnImage = false
     private val tabMenuItems = ArrayList<Tab>()
     private var tabMenuPopup: PopupWindow? = null
     private var tabMenuAnchor: View? = null
@@ -4094,6 +4100,8 @@ class BrowserActivity : Activity() {
         // 平板：后退 前进（手机上隐藏，手机用底栏）
         tabletBack = iconButton(Icon.Kind.BACK, "后退") { goBack() }
         tabletForward = iconButton(Icon.Kind.FORWARD, "前进") { goForward() }
+        barIcons.add(tabletBack)
+        barIcons.add(tabletForward)
         setNavEnabled(tabletBack, false)
         setNavEnabled(tabletForward, false)
         for (b in listOf(tabletBack, tabletForward)) {
@@ -4215,6 +4223,7 @@ class BrowserActivity : Activity() {
         bar.addView(repoUploadButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         // 平板：主页在地址栏和账号按钮之间（手机上隐藏）
         tabletHome = iconButton(Icon.Kind.HOME, "主页") { goHome() }
+        barIcons.add(tabletHome)
         bar.addView(tabletHome, LinearLayout.LayoutParams(dp(36), dp(36)))
         tabletHome.visibility = View.GONE
         tabletOnly.add(tabletHome)
@@ -4222,6 +4231,7 @@ class BrowserActivity : Activity() {
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
         refreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
+        barIcons.add(refreshButton)
         bar.addView(refreshButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         refreshButton.visibility = View.GONE
         tabletOnly.add(refreshButton)
@@ -4275,6 +4285,7 @@ class BrowserActivity : Activity() {
         val count = tabCountButton()
         val menu = iconButton(Icon.Kind.MORE, "菜单") {}
         menu.setOnClickListener { showBrowserMenu(it) }
+        barIcons.add(menu)
         for (v in listOf(count, menu)) {
             // 平板工具栏的按钮格子统一 36dp，之间不加边距
             bar.addView(v, LinearLayout.LayoutParams(dp(36), dp(36)))
@@ -4378,7 +4389,8 @@ class BrowserActivity : Activity() {
         val moreButton = iconButton(Icon.Kind.MORE, "菜单") {}
         moreButton.setOnClickListener { showBrowserMenu(it) }
         actions.addView(moreButton, cell())
-        actions.addView(iconButton(Icon.Kind.HOME, "起始页") { goHome() }, cell())
+        val phoneHome = iconButton(Icon.Kind.HOME, "起始页") { goHome() }
+        actions.addView(phoneHome, cell())
         phoneRefreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
         actions.addView(phoneRefreshButton, cell())
         actions.addView(tabCountButton(), cell())
@@ -4387,6 +4399,9 @@ class BrowserActivity : Activity() {
         actions.addView(phoneChipCell, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MATCH))
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
+        for (v in listOf(backButton, forwardButton, moreButton, phoneHome, phoneRefreshButton, phoneAddTabButton)) {
+            barIcons.add(v as ImageView)
+        }
         bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(42)))
         return bottomBar
     }
@@ -4845,6 +4860,7 @@ class BrowserActivity : Activity() {
         }
         // “＋”跟在最后一个标签后面，和标签一起滚动
         addTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(addTabButton) }
+        barIcons.add(addTabButton as ImageView)
         tabsRow.addView(
             addTabButton,
             LinearLayout.LayoutParams(dp(40), dp(STRIP_H - 4)).apply { leftMargin = dp(2) }
@@ -5007,7 +5023,6 @@ class BrowserActivity : Activity() {
         if (showing) syncStartTextStyle()
         if (!changed) return
         applyBarBackgrounds()
-        current?.let { styleStripTab(it) }
     }
 
     /** 有背景图时按蒙层浓度选白字或黑字；样式没变就什么都不做。 */
@@ -5226,7 +5241,57 @@ class BrowserActivity : Activity() {
             bottomBar.setBackgroundColor(Color.WHITE)
             if (::startPage.isInitialized) startPage.setBackgroundColor(START_PAGE_COLOR)
         }
+        syncBarContrast()
     }
+
+    /**
+     * 压在壁纸上的图标、状态栏图标和标签条底色。只在壁纸出现 / 消失、蒙层跨过黑白分界时改，
+     * 其他时候比较一下就返回。
+     */
+    private fun syncBarContrast() {
+        val onImage = startBgApplied != null
+        val color: Int? = when {
+            !onImage -> null
+            StartBackground.scrimPercent(this) < WHITE_TEXT_BELOW -> Color.WHITE
+            else -> Color.BLACK
+        }
+        if (color != barIconColor) {
+            barIconColor = color
+            // 着色记在 ImageView 上：之后换图标（刷新 / 停止）沿用；置空即恢复原色
+            for (v in barIcons) if (color == null) v.clearColorFilter() else v.setColorFilter(color)
+            for (t in tabCountTexts) t.setTextColor(color ?: ICON)
+            setStatusBarDarkIcons(color != Color.WHITE)
+        }
+        if (onImage != stripOnImage) {
+            stripOnImage = onImage
+            for (t in tabs) styleStripTab(t)
+            for (v in listOf(stripLeftCount, stripRightCount)) v.background = stripCountBackground()
+        }
+    }
+
+    /** 只改状态栏图标深浅，导航栏不动。 */
+    @Suppress("DEPRECATION")
+    private fun setStatusBarDarkIcons(dark: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            window.insetsController?.setSystemBarsAppearance(if (dark) mask else 0, mask)
+        } else {
+            val decor = window.decorView
+            decor.systemUiVisibility = if (dark) {
+                decor.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            } else {
+                decor.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            }
+        }
+    }
+
+    /** 标签条两端计数的底：铺着壁纸时加一块半透明白底。 */
+    private fun stripCountBackground(): Drawable =
+        if (!stripOnImage) rowRipple()
+        else RippleDrawable(
+            ColorStateList.valueOf(Color.argb(30, 0, 0, 0)),
+            rounded(STRIP_TAB_OFF_IMAGE, 8), rounded(Color.WHITE, 8)
+        )
 
     /** GeckoView 的网页全屏回调；工具栏隐藏 / 恢复沿用当前手机或平板布局。 */
     private fun setWebFullScreen(session: GeckoSession, fullScreen: Boolean) {
@@ -5401,15 +5466,20 @@ class BrowserActivity : Activity() {
         updateStripLabel(tab)
     }
 
-    /** 当前标签：和工具栏同色、上面两个圆角，像连在一起；其他标签：透明。 */
+    /** 当前标签：和工具栏同色、上面两个圆角，像连在一起；其他标签：透明。铺着壁纸时两种都垫白底，当前的更实。 */
     private fun styleStripTab(tab: Tab) {
         updateTabMenuRow(tab)
         val c = tabViews[tab.id] ?: return
         val active = tab === current
-        c.root.background = if (active) {
+        val onImage = startBgApplied != null
+        c.root.background = if (active || onImage) {
             val r = dp(10).toFloat()
             GradientDrawable().apply {
-                setColor(if (startBgApplied != null) STRIP_TAB_ON_IMAGE else TOOLBAR)
+                setColor(when {
+                    !onImage -> TOOLBAR
+                    active -> STRIP_TAB_ON_IMAGE
+                    else -> STRIP_TAB_OFF_IMAGE
+                })
                 setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
             }
         } else null
@@ -10514,7 +10584,8 @@ class BrowserActivity : Activity() {
         private val STRIP = Color.rgb(222, 224, 228)
         private val TOOLBAR = Color.rgb(245, 246, 248)
         private val START_PAGE_COLOR = Color.rgb(245, 247, 250)
-        private val STRIP_TAB_ON_IMAGE = Color.argb(180, 255, 255, 255)
+        private val STRIP_TAB_ON_IMAGE = Color.argb(242, 255, 255, 255)
+        private val STRIP_TAB_OFF_IMAGE = Color.argb(178, 255, 255, 255)
         private val SHORTCUT_COLORS = intArrayOf(
             Color.rgb(204, 120, 92), Color.rgb(35, 105, 190), Color.rgb(46, 139, 87),
             Color.rgb(142, 84, 180), Color.rgb(214, 90, 90), Color.rgb(48, 140, 160),
