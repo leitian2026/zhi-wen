@@ -4076,7 +4076,7 @@ class BrowserActivity : Activity() {
         setNavEnabled(tabletBack, false)
         setNavEnabled(tabletForward, false)
         for (b in listOf(tabletBack, tabletForward)) {
-            bar.addView(b, LinearLayout.LayoutParams(dp(36), dp(40)))
+            bar.addView(b, LinearLayout.LayoutParams(dp(36), dp(36)))
             b.visibility = View.GONE
             tabletOnly.add(b)
         }
@@ -4159,11 +4159,11 @@ class BrowserActivity : Activity() {
             background = ripple(22)
             setOnClickListener { showCurrentTrackingPopup(this) }
         }
-        urlBox.addView(trackingShieldButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.START or Gravity.CENTER_VERTICAL))
+        urlBox.addView(trackingShieldButton, FrameLayout.LayoutParams(dp(40), dp(36), Gravity.START or Gravity.CENTER_VERTICAL))
         urlBox.addView(pageTimeText, FrameLayout.LayoutParams(pageTimeWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
             marginEnd = dp(44)
         })
-        urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.END or Gravity.CENTER_VERTICAL))
+        urlBox.addView(starButton, FrameLayout.LayoutParams(dp(40), dp(36), Gravity.END or Gravity.CENTER_VERTICAL))
         // “译”按钮：菜单里点了“翻译”才显示。点按翻译 / 显示原文，长按选语言或关闭
         translateButton = TextView(this).apply {
             textSize = 13f
@@ -4174,7 +4174,7 @@ class BrowserActivity : Activity() {
             setOnClickListener { onTranslateButton() }
             setOnLongClickListener { showTranslateMenu(); true }
         }
-        urlBox.addView(translateButton, FrameLayout.LayoutParams(dp(36), dp(40), Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        urlBox.addView(translateButton, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.END or Gravity.CENTER_VERTICAL).apply {
             marginEnd = dp(40)
         })
         // 网页正在用摄像头 / 麦克风时才显示
@@ -4188,20 +4188,20 @@ class BrowserActivity : Activity() {
             leftMargin = dp(6)
             gravity = Gravity.CENTER_VERTICAL
         })
-        bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(40), 1f).apply { leftMargin = dp(8) })
+        bar.addView(urlBox, LinearLayout.LayoutParams(0, dp(36), 1f).apply { leftMargin = dp(8) })
         repoUploadButton = iconButton(Icon.Kind.UPLOAD, "上传到此仓库") { openRepoUploader() }
         repoUploadButton.visibility = View.GONE
-        bar.addView(repoUploadButton, LinearLayout.LayoutParams(dp(36), dp(40)))
+        bar.addView(repoUploadButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         // 平板：主页在地址栏和账号按钮之间（手机上隐藏）
         tabletHome = iconButton(Icon.Kind.HOME, "主页") { goHome() }
-        bar.addView(tabletHome, LinearLayout.LayoutParams(dp(36), dp(40)))
+        bar.addView(tabletHome, LinearLayout.LayoutParams(dp(36), dp(36)))
         tabletHome.visibility = View.GONE
         tabletOnly.add(tabletHome)
         bar.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)))
 
         // 刷新按钮与扩展图标共用同一行；扩展徽标由 WebExtension 的 badgeText 实时提供。
         refreshButton = iconButton(Icon.Kind.REFRESH, "刷新") { current?.let { stopOrReload(it) } }
-        bar.addView(refreshButton, LinearLayout.LayoutParams(dp(36), dp(40)))
+        bar.addView(refreshButton, LinearLayout.LayoutParams(dp(36), dp(36)))
         refreshButton.visibility = View.GONE
         tabletOnly.add(refreshButton)
 
@@ -4223,10 +4223,10 @@ class BrowserActivity : Activity() {
                 setStroke(dp(1), Color.WHITE)
             }
         }, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply {
-            topMargin = dp(7)
+            topMargin = dp(5)
             rightMargin = dp(7)
         })
-        bar.addView(diagnosticStatus, LinearLayout.LayoutParams(dp(34), dp(40)).apply {
+        bar.addView(diagnosticStatus, LinearLayout.LayoutParams(dp(34), dp(36)).apply {
             leftMargin = dp(1)
         })
 
@@ -4245,10 +4245,10 @@ class BrowserActivity : Activity() {
             clipToPadding = false
         }
         extensionActionBar.addView(extensionActionRow, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
         ))
         bar.addView(extensionActionBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
         ).apply { leftMargin = dp(2) })
 
         val count = tabCountButton()
@@ -4256,7 +4256,7 @@ class BrowserActivity : Activity() {
         menu.setOnClickListener { showBrowserMenu(it) }
         for (v in listOf(count, menu)) {
             // 平板工具栏的按钮格子统一 36dp，之间不加边距
-            bar.addView(v, LinearLayout.LayoutParams(dp(36), dp(40)))
+            bar.addView(v, LinearLayout.LayoutParams(dp(36), dp(36)))
             v.visibility = View.GONE
             tabletOnly.add(v)
         }
@@ -4366,7 +4366,7 @@ class BrowserActivity : Activity() {
         actions.addView(phoneChipCell, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, MATCH))
         phoneAddTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(phoneAddTabButton) }
         actions.addView(phoneAddTabButton, cell())
-        bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(52)))
+        bottomBar.addView(actions, LinearLayout.LayoutParams(MATCH, dp(42)))
         return bottomBar
     }
 
@@ -4824,13 +4824,13 @@ class BrowserActivity : Activity() {
         addTabButton = iconButton(Icon.Kind.ADD, "新建标签") { newTab(addTabButton) }
         tabsRow.addView(
             addTabButton,
-            LinearLayout.LayoutParams(dp(40), dp(STRIP_H - 6)).apply { leftMargin = dp(2) }
+            LinearLayout.LayoutParams(dp(40), dp(STRIP_H - 4)).apply { leftMargin = dp(2) }
         )
         stripLeftCount = stripCountView(-1)
         stripRightCount = stripCountView(1)
-        tabStrip.addView(stripLeftCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 6)))
+        tabStrip.addView(stripLeftCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 4)))
         tabStrip.addView(tabsScroll, LinearLayout.LayoutParams(0, MATCH, 1f))
-        tabStrip.addView(stripRightCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 6)))
+        tabStrip.addView(stripRightCount, LinearLayout.LayoutParams(dp(STRIP_COUNT_W), dp(STRIP_H - 4)))
         // 只在滑动、标签增删（内容宽度变化）和可见宽度变化时重新算
         tabsScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateStripCounts() }
         tabsScroll.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
@@ -5091,7 +5091,7 @@ class BrowserActivity : Activity() {
             true
         }
         // 插在最后的“＋”前面
-        tabsRow.addView(root, tabsRow.childCount - 1, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 6)).apply {
+        tabsRow.addView(root, tabsRow.childCount - 1, LinearLayout.LayoutParams(dp(TAB_W), dp(STRIP_H - 4)).apply {
             leftMargin = dp(2)
         })
         tabViews[tab.id] = StripTab(root, label, close)
@@ -6954,7 +6954,7 @@ class BrowserActivity : Activity() {
                 it.clipToPadding = false
                 it.background = ripple(20)
             }
-            extensionActionRow.addView(button, extensionButtonIndex(key), LinearLayout.LayoutParams(dp(36), dp(40)))
+            extensionActionRow.addView(button, extensionButtonIndex(key), LinearLayout.LayoutParams(dp(36), dp(36)))
             extensionActionViews[key] = button
         }
         updateExtensionActionButton(button, extension, action)
@@ -10219,7 +10219,7 @@ class BrowserActivity : Activity() {
         /** 地址栏联想最多显示几条。 */
         private const val SUGGEST_MAX = 6
         private const val RELOAD_REPEAT_MS = 1500L
-        private const val STRIP_H = 36
+        private const val STRIP_H = 34
         private const val REPO_UPLOADER_URL = "https://leitian2026.github.io/-ok/repo-uploader.html"
         /** 仓库的首页和所有子页面。 */
         private val OWN_REPO_PAGE = Regex(
