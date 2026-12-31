@@ -4050,7 +4050,7 @@ class BrowserActivity : Activity() {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(12), dp(4), dp(12), dp(4))
             setBackgroundColor(Color.WHITE)
         }
         topBar = bar
@@ -10219,7 +10219,7 @@ class BrowserActivity : Activity() {
         /** 地址栏联想最多显示几条。 */
         private const val SUGGEST_MAX = 6
         private const val RELOAD_REPEAT_MS = 1500L
-        private const val STRIP_H = 40
+        private const val STRIP_H = 36
         private const val REPO_UPLOADER_URL = "https://leitian2026.github.io/-ok/repo-uploader.html"
         /** 仓库的首页和所有子页面。 */
         private val OWN_REPO_PAGE = Regex(
