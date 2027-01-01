@@ -44,11 +44,14 @@ object StartBackground {
     /** 开关关掉之前的模式，再打开时还原。 */
     private const val KEY_LAST = "last"
     private const val KEY_PINNED = "pinned"
-    /** 蒙层浓度的档位，一档 2%。 */
-    private const val KEY_SCRIM = "scrim"
-    const val SCRIM_STEP = 2
-    const val SCRIM_MAX = 90
-    private const val SCRIM_DEFAULT = 54
+    /** 背景模糊的档位，0 = 清晰原图。 */
+    private const val KEY_BLUR = "blur"
+    const val BLUR_MAX = 10
+    private const val BLUR_DEFAULT = 5
+    /** 模糊在长边缩到这么大的小图上做，画的时候再放大。 */
+    private const val BLUR_SIDE = 480
+    /** 图片平均亮度低于这个值（0–255）时起始页用白字。 */
+    private const val DARK_BELOW = 150
 
     /** 必应接口最多能往前取这么多张。 */
     private const val BING_COUNT = 8
@@ -77,10 +80,91 @@ object StartBackground {
         editor.apply()
     }
 
-    fun scrimPercent(context: Context): Int = prefs(context).getInt(KEY_SCRIM, SCRIM_DEFAULT / SCRIM_STEP) * SCRIM_STEP
+    fun blurLevel(context: Context): Int = prefs(context).getInt(KEY_BLUR, BLUR_DEFAULT).coerceIn(0, BLUR_MAX)
 
-    fun setScrimPercent(context: Context, percent: Int) {
-        prefs(context).edit().putInt(KEY_SCRIM, percent.coerceIn(0, SCRIM_MAX) / SCRIM_STEP).apply()
+    fun setBlurLevel(context: Context, level: Int) {
+        prefs(context).edit().putInt(KEY_BLUR, level.coerceIn(0, BLUR_MAX)).apply()
+    }
+
+    /** 只在后台线程调用：按档位生成模糊图，0 档原样返回。不改动 [source]。 */
+    fun blurred(source: Bitmap, level: Int): Bitmap {
+        if (level <= 0) return source
+        val small = shrink(source, BLUR_SIDE)
+        val width = small.width
+        val height = small.height
+        val pixels = IntArray(width * height)
+        small.getPixels(pixels, 0, width, 0, 0, width, height)
+        if (small !== source) small.recycle()
+        val temp = IntArray(pixels.size)
+        val radius = level * 2
+        // 横竖各做三遍均值模糊，效果接近高斯模糊
+        repeat(3) {
+            boxBlur(pixels, temp, height, width, width, 1, radius)
+            boxBlur(temp, pixels, width, height, 1, width, radius)
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    }
+
+    /** 只在后台线程调用：图片整体偏暗返回 true。 */
+    fun isDark(source: Bitmap): Boolean {
+        val small = shrink(source, 32)
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        if (small !== source) small.recycle()
+        var sum = 0L
+        for (p in pixels) sum += (Color.red(p) * 299 + Color.green(p) * 587 + Color.blue(p) * 114) / 1000
+        return sum / pixels.size < DARK_BELOW
+    }
+
+    /** 长边缩到 [side]。每次最多缩一半，避免一步缩太多出现锯齿。 */
+    private fun shrink(source: Bitmap, side: Int): Bitmap {
+        var current = source
+        while (maxOf(current.width, current.height) > side) {
+            val longest = maxOf(current.width, current.height)
+            val target = maxOf(side, longest / 2)
+            val next = Bitmap.createScaledBitmap(
+                current,
+                maxOf(1, current.width * target / longest),
+                maxOf(1, current.height * target / longest),
+                true
+            )
+            if (current !== source) current.recycle()
+            current = next
+        }
+        return current
+    }
+
+    /** 一个方向的均值模糊：[lines] 行，每行 [length] 个像素，用滑动累加，耗时和半径无关。 */
+    private fun boxBlur(
+        from: IntArray,
+        to: IntArray,
+        lines: Int,
+        length: Int,
+        lineStep: Int,
+        step: Int,
+        radius: Int
+    ) {
+        val window = radius * 2 + 1
+        for (line in 0 until lines) {
+            val base = line * lineStep
+            var r = 0
+            var g = 0
+            var b = 0
+            for (i in -radius..radius) {
+                val p = from[base + i.coerceIn(0, length - 1) * step]
+                r += Color.red(p)
+                g += Color.green(p)
+                b += Color.blue(p)
+            }
+            for (i in 0 until length) {
+                to[base + i * step] = Color.rgb(r / window, g / window, b / window)
+                val add = from[base + minOf(i + radius + 1, length - 1) * step]
+                val drop = from[base + maxOf(i - radius, 0) * step]
+                r += Color.red(add) - Color.red(drop)
+                g += Color.green(add) - Color.green(drop)
+                b += Color.blue(add) - Color.blue(drop)
+            }
+        }
     }
 
     fun pinned(context: Context): Boolean = prefs(context).getBoolean(KEY_PINNED, false)
@@ -270,17 +354,14 @@ object StartBackground {
 
 /**
  * 把同一张图按整个窗口居中裁剪，只画出 [host] 自己占的那一块，所以窗口底和起始页两层能对齐。
- * 图上盖一层半透明白，保证深色文字和图标看得清。只在系统重画这两个视图时执行。
+ * 只在系统重画这两个视图时执行；模糊图事先生成好，这里只画。
  */
 class WindowImageDrawable(
     private val bitmap: Bitmap,
     private val host: View,
-    private val window: View,
-    scrimPercent: Int
+    private val window: View
 ) : Drawable() {
-    /** 白色遮罩，百分比越大图越淡。 */
-    private val scrim = Color.argb(scrimPercent * 255 / 100, 255, 255, 255)
-    private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val location = IntArray(2)
 
     override fun draw(canvas: Canvas) {
@@ -299,7 +380,6 @@ class WindowImageDrawable(
         canvas.scale(scale, scale)
         canvas.drawBitmap(bitmap, 0f, 0f, paint)
         canvas.restore()
-        canvas.drawColor(scrim)
         canvas.restore()
     }
 

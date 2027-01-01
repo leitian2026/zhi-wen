@@ -1672,6 +1672,7 @@ class BrowserActivity : Activity() {
         // 起始页没在显示时放掉背景图，下次显示起始页再解码
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && startBgApplied == null) {
             startBgBitmap = null
+            startBgShown = null
             startBgKey = ""
         }
         super.onTrimMemory(level)
@@ -4994,6 +4995,10 @@ class BrowserActivity : Activity() {
     private var startBgBitmap: android.graphics.Bitmap? = null
     private var startBgKey = ""
     private var startBgDecoding = false
+    /** 实际铺的图（按 [startBgBlur] 档位模糊过；0 档就是原图）和这张图是否偏暗。 */
+    private var startBgShown: android.graphics.Bitmap? = null
+    private var startBgBlur = 0
+    private var startBgDark = false
 
     /** 界面现在铺着的图；null = 原来的纯色。 */
     private var startBgApplied: android.graphics.Bitmap? = null
@@ -5010,11 +5015,12 @@ class BrowserActivity : Activity() {
             val mode = StartBackground.mode(this)
             if (mode == StartBackground.OFF) {
                 startBgBitmap = null
+                startBgShown = null
                 startBgKey = ""
             } else {
                 if (mode == StartBackground.BING && StartBackground.claimDailyFetch(this)) fetchDailyBackground()
                 decodeStartBackground(mode)
-                wanted = startBgBitmap
+                wanted = startBgShown
             }
         }
         val changed = wanted !== startBgApplied
@@ -5025,11 +5031,11 @@ class BrowserActivity : Activity() {
         applyBarBackgrounds()
     }
 
-    /** 有背景图时按蒙层浓度选白字或黑字；样式没变就什么都不做。 */
+    /** 有背景图时按图片明暗选白字或黑字；样式没变就什么都不做。 */
     private fun syncStartTextStyle() {
         val style = when {
             startBgApplied == null -> START_TEXT_PLAIN
-            StartBackground.scrimPercent(this) < WHITE_TEXT_BELOW -> START_TEXT_WHITE
+            startBgDark -> START_TEXT_WHITE
             else -> START_TEXT_BLACK
         }
         if (style == startTextStyle || !::startSubtitle.isInitialized) return
@@ -5085,7 +5091,7 @@ class BrowserActivity : Activity() {
         button.visibility = View.VISIBLE
     }
 
-    /** 只有背景相关的项：背景开关、固定背景图、蒙层浓度和“编辑背景”。 */
+    /** 只有背景相关的项：背景开关、固定背景图、模糊程度和“编辑背景”。 */
     private fun showBackgroundPopup(anchor: View) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -5103,7 +5109,7 @@ class BrowserActivity : Activity() {
                 if (!checked) syncStartBackground()
             }
         }
-        val scrimValue = TextView(this).apply {
+        val blurValue = TextView(this).apply {
             textSize = 15f
             setTextColor(INK)
             gravity = Gravity.CENTER
@@ -5116,40 +5122,39 @@ class BrowserActivity : Activity() {
             contentDescription = description
             background = rounded(START_PAGE_COLOR, 10).apply { setStroke(dp(1), DIVIDER) }
         }
-        val less = stepButton("−", "减小蒙层浓度")
-        val more = stepButton("+", "增加蒙层浓度")
-        val scrimRow = LinearLayout(this).apply {
+        val less = stepButton("−", "减小模糊程度")
+        val more = stepButton("+", "增加模糊程度")
+        val blurRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(TextView(context).apply {
-                text = "蒙层"
+                text = "模糊"
                 textSize = 16f
                 setTextColor(INK)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(less, LinearLayout.LayoutParams(dp(44), dp(38)))
-            addView(scrimValue, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(blurValue, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(more, LinearLayout.LayoutParams(dp(44), dp(38)))
         }
         // 背景关着时下面两项置灰；弹窗高度不变
         fun refreshRows() {
             val on = StartBackground.mode(this) != StartBackground.OFF
-            val percent = StartBackground.scrimPercent(this)
-            scrimValue.text = "$percent%"
+            val level = StartBackground.blurLevel(this)
+            blurValue.text = "${level * 100 / StartBackground.BLUR_MAX}%"
             pin.isEnabled = on
-            less.isEnabled = on && percent > 0
-            more.isEnabled = on && percent < StartBackground.SCRIM_MAX
+            less.isEnabled = on && level > 0
+            more.isEnabled = on && level < StartBackground.BLUR_MAX
             less.alpha = if (less.isEnabled) 1f else 0.35f
             more.alpha = if (more.isEnabled) 1f else 0.35f
         }
-        fun stepScrim(delta: Int) {
-            StartBackground.setScrimPercent(this, StartBackground.scrimPercent(this) + delta)
+        fun stepBlur(delta: Int) {
+            StartBackground.setBlurLevel(this, StartBackground.blurLevel(this) + delta)
             refreshRows()
-            // 图不变，只重画蒙层和文字样式
-            if (startBgApplied != null) applyBarBackgrounds()
-            syncStartTextStyle()
+            // 在后台生成新档位的模糊图，好了再换上
+            syncStartBackground()
         }
-        less.setOnClickListener { stepScrim(-StartBackground.SCRIM_STEP) }
-        more.setOnClickListener { stepScrim(StartBackground.SCRIM_STEP) }
+        less.setOnClickListener { stepBlur(-1) }
+        more.setOnClickListener { stepBlur(1) }
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = android.widget.Switch(this).apply {
             text = "背景"
@@ -5164,7 +5169,7 @@ class BrowserActivity : Activity() {
         }
         box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         box.addView(pin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
-        box.addView(scrimRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        box.addView(blurRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         refreshRows()
         box.addView(TextView(this).apply {
             text = "编辑背景"
@@ -5197,19 +5202,32 @@ class BrowserActivity : Activity() {
         }.start()
     }
 
+    /**
+     * 图或模糊档位变了才在后台处理一次；只改档位时用内存里的原图，不重新读文件。
+     * 处理期间又改了档位，完成后由 [syncStartBackground] 再进来补做最新的一档。
+     */
     private fun decodeStartBackground(mode: Int) {
         val key = StartBackground.key(this)
-        if (key == startBgKey || startBgDecoding) return
+        val level = StartBackground.blurLevel(this)
+        val sameImage = key == startBgKey
+        // 同一张图读不出来时不反复读
+        if (startBgDecoding || (sameImage && (startBgBitmap == null || startBgBlur == level))) return
         startBgDecoding = true
         val file = StartBackground.file(this, mode)
+        val loaded = if (sameImage) startBgBitmap else null
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
-            val bitmap = runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
+            val bitmap = loaded ?: runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
+            val shown = bitmap?.let { runCatching { StartBackground.blurred(it, level) }.getOrDefault(it) }
+            val dark = shown != null && runCatching { StartBackground.isDark(shown) }.getOrDefault(false)
             runOnUiThread {
                 startBgDecoding = false
                 if (isDestroyed) return@runOnUiThread
                 startBgKey = key
                 startBgBitmap = bitmap
+                startBgShown = shown
+                startBgBlur = level
+                startBgDark = dark
                 syncStartBackground()
             }
         }.start()
@@ -5223,14 +5241,13 @@ class BrowserActivity : Activity() {
         if (bitmap != null) {
             val decor = window.decorView
             rootFrame.background = null
-            val scrim = StartBackground.scrimPercent(this)
-            window.setBackgroundDrawable(WindowImageDrawable(bitmap, decor, decor, scrim))
+            window.setBackgroundDrawable(WindowImageDrawable(bitmap, decor, decor))
             window.statusBarColor = Color.TRANSPARENT
             window.navigationBarColor = Color.TRANSPARENT
             tabStrip.setBackgroundColor(Color.TRANSPARENT)
             topBar.setBackgroundColor(Color.TRANSPARENT)
             bottomBar.setBackgroundColor(Color.TRANSPARENT)
-            startPage.background = WindowImageDrawable(bitmap, startPage, decor, scrim)
+            startPage.background = WindowImageDrawable(bitmap, startPage, decor)
         } else {
             rootFrame.setBackgroundColor(edge)
             window.setBackgroundDrawable(ColorDrawable(edge))
@@ -5245,14 +5262,14 @@ class BrowserActivity : Activity() {
     }
 
     /**
-     * 压在壁纸上的图标、状态栏图标和标签条底色。只在壁纸出现 / 消失、蒙层跨过黑白分界时改，
+     * 压在壁纸上的图标、状态栏图标和标签条底色。只在壁纸出现 / 消失、换成明暗不同的图时改，
      * 其他时候比较一下就返回。
      */
     private fun syncBarContrast() {
         val onImage = startBgApplied != null
         val color: Int? = when {
             !onImage -> null
-            StartBackground.scrimPercent(this) < WHITE_TEXT_BELOW -> Color.WHITE
+            startBgDark -> Color.WHITE
             else -> Color.BLACK
         }
         if (color != barIconColor) {
@@ -10456,8 +10473,6 @@ class BrowserActivity : Activity() {
         private const val START_TEXT_PLAIN = 0
         private const val START_TEXT_BLACK = 1
         private const val START_TEXT_WHITE = 2
-        /** 蒙层浓度低于这个百分比时起始页用白字。 */
-        private const val WHITE_TEXT_BELOW = 30
         private val ICON = Color.rgb(55, 65, 80)
         private val FIELD = Color.rgb(238, 241, 245)
         private val STAR_ON = Color.rgb(240, 170, 30)
