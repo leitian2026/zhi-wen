@@ -10,7 +10,6 @@ object AddressSuggest {
     const val BOOKMARK = 1
     const val HISTORY = 2
 
-    private const val PER_HOST = 2
     private const val PATH_CHARS = "/?=&#%"
 
     class Item(val url: String, val title: String, val source: Int, val visits: Int, val time: Long) {
@@ -20,16 +19,8 @@ object AddressSuggest {
         val host: String = bare.substring(0, hostEnd).lowercase()
         /** 去重用：http / https、www、末尾斜杠视为同一个网页。 */
         val key: String = host + bare.substring(hostEnd).trimEnd('/')
-        val isHome: Boolean get() = key == host
         val isWeb: Boolean get() = url.startsWith("http://", true) || url.startsWith("https://", true)
 
-        /** 网站首页网址，沿用这条记录的协议和域名写法。 */
-        fun homeUrl(): String {
-            val from = url.indexOf("://") + 3
-            var end = url.length
-            for (c in "/?#") url.indexOf(c, from).let { if (it in 0 until end) end = it }
-            return url.substring(0, end)
-        }
     }
 
     private fun stripUrl(url: String): String {
@@ -97,52 +88,45 @@ object AddressSuggest {
         c
     }
 
-    /** 空输入（起始页）：最常访问的历史。 */
-    fun frequent(all: List<Item>, limit: Int): List<Item> {
-        val sorted = all.filter { it.visits > 0 }.sortedWith { a, b ->
-            val c = b.visits.compareTo(a.visits)
-            if (c != 0) c else b.time.compareTo(a.time)
-        }
-        val used = HashMap<String, Int>()
-        val out = ArrayList<Item>(limit)
-        for (item in sorted) {
-            val n = used[item.host] ?: 0
-            if (n >= PER_HOST) continue
-            used[item.host] = n + 1
-            out.add(item)
-            if (out.size == limit) break
-        }
-        return out
+    private val byVisit = Comparator<Item> { a, b ->
+        var c = b.visits.compareTo(a.visits)
+        if (c == 0) c = b.time.compareTo(a.time)
+        if (c == 0) c = a.source.compareTo(b.source)
+        c
     }
 
+    /** 每个域名的代表页：访问次数最多，次数一样取最近打开；都没访问过时取快捷方式 / 书签。 */
+    fun representatives(all: List<Item>): Map<String, Item> {
+        val map = HashMap<String, Item>(all.size * 2)
+        for (item in all) {
+            val old = map[item.host]
+            if (old == null || byVisit.compare(item, old) < 0) map[item.host] = item
+        }
+        return map
+    }
+
+    /** 空输入（起始页）：最常访问的网站，每个域名一条。 */
+    fun frequent(representatives: Map<String, Item>, limit: Int): List<Item> =
+        representatives.values.filter { it.visits > 0 }.sortedWith(byVisit).take(limit)
+
     /**
-     * 按相关度排序，每个域名最多 2 条；按域名匹配上时第一条给网站首页。
-     * [matched] 是已经匹配上的项，[all] 用来找现成的首页记录。
+     * 按相关度排序。平时每个域名只出一行，显示它的代表页；
+     * 输入里带 / 时是在找具体页面，列出匹配上的各个网页。
      */
-    fun rank(matched: List<Item>, all: List<Item>, needle: String, limit: Int): List<Item> {
+    fun rank(matched: List<Item>, representatives: Map<String, Item>, needle: String, limit: Int): List<Item> {
         val path = pathAllowed(needle)
         val sorted = matched.map { it to tier(it, needle, path) }
             .sortedWith { a, b ->
                 val c = a.second.compareTo(b.second)
                 if (c != 0) c else byUse.compare(a.first, b.first)
             }
-        val used = HashMap<String, Int>()
-        val shown = HashSet<String>()
+        if ('/' in needle) return sorted.take(limit).map { it.first }
+        val hosts = HashSet<String>()
         val out = ArrayList<Item>(limit)
-        fun add(item: Item) {
-            if (out.size >= limit) return
-            val n = used[item.host] ?: 0
-            if (n >= PER_HOST || !shown.add(item.key)) return
-            used[item.host] = n + 1
-            out.add(item)
-        }
-        for ((item, tier) in sorted) {
-            if (out.size >= limit) break
-            if (tier <= 2 && item.isWeb && !item.isHome && item.host !in used && '/' !in needle) {
-                add(all.firstOrNull { it.key == item.host }
-                    ?: Item(item.homeUrl(), item.host, item.source, 0, 0L))
-            }
-            add(item)
+        for ((item, _) in sorted) {
+            if (!hosts.add(item.host)) continue
+            out.add(representatives[item.host] ?: item)
+            if (out.size == limit) break
         }
         return out
     }
