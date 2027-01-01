@@ -55,6 +55,8 @@
 - 应用图标：自适应图标，全矢量（`res/drawable/ic_launcher_background.xml`、`ic_launcher_foreground.xml`、`ic_launcher_monochrome.xml`，入口 `res/mipmap-anydpi-v26/ic_launcher.xml`），蓝底白色地球线圈 + 三个账号色圆点；monochrome 供 Android 13+ 主题图标。Manifest 的 `icon` / `roundIcon` 指向 `@mipmap/ic_launcher`。
 - `Icons.kt`：用 Canvas 画的线条图标（后退、前进、起始页、刷新、更多（竖三点）、搜索、加号、关闭、星标、历史（时钟）、下载、文件、文件夹、排序、新建文件夹、对勾），不依赖字体和图片资源。
 
+- `AddressSuggest.kt`（0.32.0）：地址栏联想的匹配 / 排序和“输入是网址还是搜索词”的判断（`asUrl`）。起始页搜索框只是把焦点交给地址栏，两处是同一套。匹配前去掉协议头和 `www.`；顺序：域名开头 > 域名分段开头 > 域名包含 > 标题 > 路径参数（输入不足 3 个字符且不带网址符号时不匹配路径），同级按快捷方式、书签、历史，再按访问次数和时间；每个域名最多 2 条。界面在 `BrowserActivity`（`updateSuggestions`）：首行“打开 / 搜索”、域名自动补全、箭头填入、长按删历史、切换到同账号已打开标签、起始页空输入列常用网站。快捷方式增删改后要调 `invalidateSuggestionCache()`。访问次数是 `history.db` 第 2 版的 `visits` 列，只记本机、不参与同步。全部由按键 / 聚焦触发，没有后台工作。
+
 ## 约束
 
 - 0.23.6 启动性能配置：`app/src/main/baseline-prof.txt`（应用自身和 GeckoView 的 Java 代码）加依赖 `androidx.profileinstaller:1.4.1`。这是“不引入 androidx”的唯一例外（只用于装配置文件，代码里不直接调用）。库在每次安装 / 更新后首次启动时做一次性写入；系统在空闲充电时才据此预编译。只影响 Java / Kotlin 代码，不影响原生内核。

@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
  */
 class History(context: Context) {
 
-    class Entry(val envId: String, val url: String, var title: String, var time: Long)
+    class Entry(val envId: String, val url: String, var title: String, var time: Long, var visits: Int = 1)
 
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -89,7 +89,7 @@ class History(context: Context) {
         for (i in 0 until arr.length()) {
             if (result.size >= MAX) break
             val o = arr.getJSONObject(i)
-            val e = Entry(o.getString("env"), o.getString("url"), o.optString("title", ""), o.optLong("time", 0L))
+            val e = Entry(o.getString("env"), o.getString("url"), o.optString("title", ""), o.optLong("time", 0L), o.optInt("visits", 1))
             if (seen.add(keyOf(e.envId, e.url))) result.add(e)
         }
         result
@@ -166,6 +166,8 @@ class History(context: Context) {
         if (current != null) {
             if (entry.title.isNotBlank()) current.title = entry.title
             current.time = entry.time
+            // 连续刷新同一页不重复计数
+            if (list.firstOrNull() !== current) current.visits++
             if (list.firstOrNull() !== current) {
                 list.remove(current)
                 list.add(0, current)
@@ -233,6 +235,8 @@ class History(context: Context) {
             reindex()
             for ((key, e) in index) {
                 val before = old.remove(key)
+                // 访问次数只记在本机，同步合并不能把它清掉
+                if (before != null && before.visits > e.visits) e.visits = before.visits
                 if (before == null || before.title != e.title || before.time != e.time) markChanged(e)
             }
             for (e in old.values) forget(e)
@@ -264,10 +268,10 @@ class History(context: Context) {
         val legacySnapshot: String?
         synchronized(this) {
             if (changed.isEmpty() && removed.isEmpty()) return
-            changedSnapshot = changed.values.map { Entry(it.envId, it.url, it.title, it.time) }
-            removedSnapshot = removed.values.map { Entry(it.envId, it.url, it.title, it.time) }
+            changedSnapshot = changed.values.map { Entry(it.envId, it.url, it.title, it.time, it.visits) }
+            removedSnapshot = removed.values.map { Entry(it.envId, it.url, it.title, it.time, it.visits) }
             legacySnapshot = if (legacyMode) toJson(list.map {
-                Entry(it.envId, it.url, it.title, it.time)
+                Entry(it.envId, it.url, it.title, it.time, it.visits)
             }) else null
         }
 
@@ -310,15 +314,17 @@ class History(context: Context) {
         }
     }
 
-    private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, 1) {
+    private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE $TABLE(env TEXT NOT NULL,url TEXT NOT NULL,title TEXT NOT NULL," +
-                    "time INTEGER NOT NULL,PRIMARY KEY(env,url))"
+                    "time INTEGER NOT NULL,visits INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(env,url))"
             )
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) db.execSQL("ALTER TABLE $TABLE ADD COLUMN visits INTEGER NOT NULL DEFAULT 1")
+        }
     }
 
     companion object {
@@ -353,6 +359,7 @@ class History(context: Context) {
             values.put("url", e.url)
             values.put("title", e.title)
             values.put("time", e.time)
+            values.put("visits", e.visits)
             db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
         }
 
@@ -360,10 +367,10 @@ class History(context: Context) {
             val result = ArrayList<Entry>()
             try {
                 database(context).readableDatabase.query(
-                    TABLE, arrayOf("env", "url", "title", "time"), null, null, null, null,
+                    TABLE, arrayOf("env", "url", "title", "time", "visits"), null, null, null, null,
                     "time DESC, rowid DESC", MAX.toString()
                 ).use {
-                    while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)))
+                    while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4)))
                 }
             } catch (e: Exception) {
                 result.clear()
@@ -379,6 +386,7 @@ class History(context: Context) {
                 o.put("url", e.url)
                 o.put("title", e.title)
                 o.put("time", e.time)
+                o.put("visits", e.visits)
                 arr.put(o)
             }
             return arr.toString()
@@ -391,10 +399,10 @@ class History(context: Context) {
             app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)?.let { return it }
             val result = ArrayList<Entry>()
             database(app).readableDatabase.query(
-                TABLE, arrayOf("env", "url", "title", "time"), null, null, null, null,
+                TABLE, arrayOf("env", "url", "title", "time", "visits"), null, null, null, null,
                 "time DESC, rowid DESC"
             ).use {
-                while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3)))
+                while (it.moveToNext()) result.add(Entry(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4)))
             }
             return toJson(result)
         }

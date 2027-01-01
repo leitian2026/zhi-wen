@@ -40,6 +40,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.text.Editable
 import android.text.InputType
+import android.text.Selection
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextUtils
@@ -54,6 +55,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.ViewOutlineProvider
+import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.BaseAdapter
@@ -239,6 +241,7 @@ class BrowserActivity : Activity() {
     private lateinit var findInput: EditText
     private lateinit var findCount: TextView
     private lateinit var suggestBox: LinearLayout
+    private lateinit var suggestScroll: ScrollView
     private val suggestRows = ArrayList<SuggestRow>()
     private lateinit var listPage: FrameLayout
     private lateinit var listScrim: View
@@ -464,7 +467,16 @@ class BrowserActivity : Activity() {
     )
     private class StripTab(val root: View, val label: TextView, val close: ImageView)
     private class TileViews(val badge: TextView, val label: TextView)
-    private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView)
+    private class SuggestRow(val root: LinearLayout, val title: TextView, val url: TextView, val fill: TextView) {
+        var data: Suggestion? = null
+        var drawn: String? = null
+    }
+
+    /** 联想框里的一行。[item] 为空是“搜索 / 打开”行；[tabId] 不为空表示点了切换到已打开的标签。 */
+    private class Suggestion(
+        val title: String, val sub: String, val url: String,
+        val item: AddressSuggest.Item?, val tabId: String?
+    )
     /** 书签 / 历史页里的一行；kind 见 ROW_*，ref 是对应的 Bookmark / BookmarkFolder / History.Entry（分组标题没有）。 */
     private class ListRow(val kind: Int, val title: String, val url: String = "", val ref: Any? = null, val count: Int = 0) {
         val host: String by lazy(LazyThreadSafetyMode.NONE) { Uri.parse(url).host ?: url }
@@ -1868,6 +1880,8 @@ class BrowserActivity : Activity() {
         hideTabMenu()
         backgroundPopup?.dismiss()
         applyLayoutMode()
+        // 联想框正开着时，等新布局排完再对齐一次
+        if (::suggestScroll.isInitialized && suggestScroll.visibility == View.VISIBLE) urlInput.post { alignSuggestions() }
         if (::downloadsPage.isInitialized && downloadsPage.isShowing) downloadsPage.relayout()
         if (::listPage.isInitialized && listPage.visibility == View.VISIBLE) listPage.post { layoutListPanel() }
     }
@@ -4112,7 +4126,9 @@ class BrowserActivity : Activity() {
         }
 
         urlInput = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            // 关掉键盘的单词联想：它的“正在组词”状态会和地址补全打架
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_GO
             hint = "搜索或输入网址"
             setTextColor(INK)
@@ -4131,8 +4147,14 @@ class BrowserActivity : Activity() {
             // 手机：输入网址时收起底栏，让出空间；失去焦点后恢复。平板没有底栏。
             setOnFocusChangeListener { _, hasFocus ->
                 bottomBar.visibility = if (hasFocus || tablet) View.GONE else View.VISIBLE
-                if (hasFocus) showUrlActionsPopup() else hideUrlActionsPopup()
-                if (!hasFocus) hideSuggestions()
+                typedText = ""
+                inlineText = null
+                urlEdited = false
+                // 起始页没有可复制的网址，不弹“复制 / 编辑”，位置留给常用网站
+                if (hasFocus && current?.url != null) showUrlActionsPopup() else hideUrlActionsPopup()
+                if (hasFocus) {
+                    if (current?.url == null) updateSuggestions()
+                } else hideSuggestions()
                 updateUrlPadding(hasFocus)
                 updatePageTime(current)
                 updateTranslateBar()
@@ -4147,7 +4169,17 @@ class BrowserActivity : Activity() {
                         hideSuggestions()
                         return
                     }
-                    updateSuggestions()
+                    if (applyingInline || s == null) return
+                    // 开始打字就收起“复制 / 编辑”浮条，免得挡住第一条结果
+                    hideUrlActionsPopup()
+                    urlEdited = true
+                    val text = s.toString()
+                    // 只在用户往后追加字符时补全；删除时不补，否则删不掉
+                    val grew = text.length > typedText.length && text.startsWith(typedText, true)
+                    typedText = text
+                    inlineText = null
+                    updateSuggestions(grew && BaseInputConnection.getComposingSpanStart(s) < 0 &&
+                        urlInput.selectionStart == text.length)
                 }
             })
         }
@@ -5805,6 +5837,7 @@ class BrowserActivity : Activity() {
                 // 插在“添加”前面，只新增这一块
                 shortcutGrid.addView(shortcutTile(sc), shortcutGrid.childCount - 1, tileParams())
                 shortcutStore.save(shortcuts)
+                invalidateSuggestionCache()
             }
         }
         return item
@@ -5827,12 +5860,14 @@ class BrowserActivity : Activity() {
                         val h = item.tag as TileViews
                         bindTile(h.badge, h.label, sc)
                         shortcutStore.save(shortcuts)
+                        invalidateSuggestionCache()
                     }
                 } else {
                     shortcuts.remove(sc)
                     dropIconFile(sc.url)
                     shortcutGrid.removeView(item)
                     shortcutStore.save(shortcuts)
+                    invalidateSuggestionCache()
                 }
             }.show()
     }
@@ -6146,7 +6181,8 @@ class BrowserActivity : Activity() {
         if (text.isEmpty()) return
         // 地址栏隐藏协议头；用户未改动当前地址时沿用原协议，避免把 HTTP 页面误改为 HTTPS。
         val currentDisplayUrl = displayUrl(tab.url ?: "")
-        val target = if (text == currentDisplayUrl) tab.url!! else normalize(text)
+        val completed = inlineUrl.takeIf { urlInput.text.toString() == inlineText }
+        val target = if (text == currentDisplayUrl) tab.url!! else completed ?: normalize(text)
         hideSuggestions()
         load(tab, target)
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
@@ -6155,9 +6191,7 @@ class BrowserActivity : Activity() {
     }
 
     private fun normalize(input: String): String {
-        if (input.contains("://") || input.startsWith("about:")) return input
-        if (!input.contains(' ') && input.contains('.')) return "https://$input"
-        return BrowserPrefs.searchUrl(this, input)
+        return AddressSuggest.asUrl(input) ?: BrowserPrefs.searchUrl(this, input)
     }
 
     // ───────────────────────── 长按菜单（链接 / 图片） ─────────────────────────
@@ -9283,20 +9317,19 @@ class BrowserActivity : Activity() {
     }
 
     private fun buildSuggestBox(): View {
-        suggestBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
-            elevation = dp(6).toFloat()
-            visibility = View.GONE
-        }
-        // 固定 SUGGEST_MAX 行，之后只改文字和显示 / 隐藏，不新建视图
-        for (i in 0 until SUGGEST_MAX) {
+        suggestBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // 固定行数（最多 SUGGEST_MAX 条结果 + “打开”“搜索”两行），之后只改文字和显示 / 隐藏
+        for (i in 0 until SUGGEST_MAX + 2) {
             val root = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 background = rowRipple()
                 visibility = View.GONE
-                setOnClickListener { v -> (v.tag as? String)?.let { pickSuggestion(it) } }
+                minimumHeight = dp(44)
+            }
+            val text = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(8), dp(8), dp(8))
             }
             val title = TextView(this).apply {
                 textSize = 14f
@@ -9310,88 +9343,289 @@ class BrowserActivity : Activity() {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            root.addView(title)
-            root.addView(url)
+            val fill = TextView(this).apply {
+                this.text = "↖"
+                textSize = 18f
+                setTextColor(MUTED)
+                gravity = Gravity.CENTER
+                contentDescription = "填入地址栏"
+                background = ripple(22)
+            }
+            text.addView(title)
+            text.addView(url)
+            root.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            root.addView(fill, LinearLayout.LayoutParams(dp(48), dp(44)))
+            val row = SuggestRow(root, title, url, fill)
+            root.setOnClickListener { row.data?.let { pickSuggestion(it) } }
+            root.setOnLongClickListener { row.data?.let { askRemoveSuggestion(it) } ?: false }
+            fill.setOnClickListener { row.data?.let { fillSuggestion(it) } }
             suggestBox.addView(root, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
-            suggestRows.add(SuggestRow(root, title, url))
+            suggestRows.add(row)
         }
-        return suggestBox
+        // 键盘弹出后页面区域会变矮，放不下的行可以上下滑
+        suggestScroll = ScrollView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            elevation = dp(6).toFloat()
+            visibility = View.GONE
+            addView(suggestBox, ViewGroup.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        return suggestScroll
     }
-
-    private data class SuggestionEntry(val title: String, val url: String, val envId: String?)
 
     private var suggestionCacheQuery = ""
     private var suggestionCacheEnvId: String? = null
     private var suggestionCacheVersion = 0
     private var suggestionCacheBuiltVersion = -1
-    private var suggestionCacheMatches: List<SuggestionEntry> = emptyList()
+    private var suggestionCacheMatches: List<AddressSuggest.Item> = emptyList()
+    /** 候选列表（快捷方式 + 书签 + 本账号历史，已去重）；数据变化后下次打字时重建。 */
+    private var suggestionItems: List<AddressSuggest.Item> = emptyList()
+    private var suggestionItemsEnvId: String? = null
+    private var suggestionItemsVersion = -1
+    /** 已打开标签的网址解析结果，跟着候选列表一起清。 */
+    private val suggestionTabItems = HashMap<String, AddressSuggest.Item>()
+
+    /** 用户实际打的内容（不含自动补全的部分）。 */
+    private var typedText = ""
+    private var urlEdited = false
+    private var applyingInline = false
+    private var inlineText: String? = null
+    private var inlineUrl: String? = null
 
     private fun invalidateSuggestionCache() {
         suggestionCacheVersion++
         suggestionCacheBuiltVersion = -1
         suggestionCacheQuery = ""
         suggestionCacheMatches = emptyList()
+        suggestionItems = emptyList()
+        suggestionItemsVersion = -1
+        suggestionTabItems.clear()
     }
 
-    /** 连续追加字符时只筛上次命中项；删除字符或数据变化时才重新遍历书签和历史。 */
-    private fun updateSuggestions() {
+    private fun suggestionCandidates(envId: String): List<AddressSuggest.Item> {
+        if (suggestionItemsVersion == suggestionCacheVersion && suggestionItemsEnvId == envId) return suggestionItems
+        if (!shortcutsLoaded) {
+            shortcuts.clear()
+            shortcuts.addAll(shortcutStore.load())
+            shortcutsLoaded = true
+        }
+        val raw = ArrayList<AddressSuggest.Item>()
+        for (s in shortcuts) raw.add(AddressSuggest.Item(s.url, s.name, AddressSuggest.SHORTCUT, 0, 0L))
+        for (b in bookmarks) raw.add(AddressSuggest.Item(b.url, b.title, AddressSuggest.BOOKMARK, 0, 0L))
+        if (history.isLoaded) {
+            for (e in history.all()) if (e.envId == envId) {
+                raw.add(AddressSuggest.Item(e.url, e.title, AddressSuggest.HISTORY, e.visits, e.time))
+            }
+        }
+        suggestionItems = AddressSuggest.merge(raw)
+        suggestionItemsEnvId = envId
+        suggestionItemsVersion = suggestionCacheVersion
+        return suggestionItems
+    }
+
+    /** 连续追加字符时只筛上次命中项；删除字符、匹配范围变大或数据变化时才重新遍历。 */
+    private fun updateSuggestions(allowInline: Boolean = false) {
         ensureDeferredChrome()
         val tab = current
-        val q = urlInput.text.toString().trim()
-        if (tab == null || q.isEmpty() || !urlInput.hasFocus()) {
+        if (tab == null || !urlInput.hasFocus()) {
             hideSuggestions()
             return
         }
-        val canNarrow = suggestionCacheBuiltVersion == suggestionCacheVersion &&
-            suggestionCacheEnvId == tab.envId &&
-            q.startsWith(suggestionCacheQuery) &&
-            q.length >= suggestionCacheQuery.length
-        val candidates = if (canNarrow) suggestionCacheMatches else buildList {
-            for (b in bookmarks) add(SuggestionEntry(b.title, b.url, null))
-            if (history.isLoaded) {
-                for (e in history.all()) if (e.envId == tab.envId) {
-                    add(SuggestionEntry(e.title, e.url, e.envId))
-                }
-            }
+        val full = urlInput.text.toString()
+        // 补全部分还选中着时，仍按用户打的内容匹配
+        val completing = inlineText == full && urlInput.selectionEnd == full.length &&
+            urlInput.selectionStart == typedText.length
+        val q = (if (completing) typedText else full).trim()
+        // 刚点进地址栏、内容还是当前网址：不弹
+        if (!urlEdited && q.isNotEmpty()) {
+            hideSuggestions()
+            return
         }
-        val matches = if (canNarrow && q == suggestionCacheQuery) candidates else
-            candidates.filter { it.url.contains(q, true) || it.title.contains(q, true) }
-        suggestionCacheQuery = q
-        suggestionCacheEnvId = tab.envId
-        suggestionCacheBuiltVersion = suggestionCacheVersion
-        suggestionCacheMatches = matches
+        if (q.isEmpty()) {
+            // 只有起始页在空输入时列常用网站
+            if (tab.url != null) {
+                hideSuggestions()
+                return
+            }
+            val list = AddressSuggest.frequent(suggestionCandidates(tab.envId), SUGGEST_MAX)
+            showSuggestions(list.map { suggestionOf(it, null) }, "")
+            return
+        }
+        val needle = AddressSuggest.needle(q)
+        var matches: List<AddressSuggest.Item> = emptyList()
+        var ranked: List<AddressSuggest.Item> = emptyList()
+        val openTabs = HashMap<String, String>()
+        if (needle.isNotEmpty()) {
+            val all = suggestionCandidates(tab.envId)
+            val path = AddressSuggest.pathAllowed(needle)
+            val canNarrow = suggestionCacheBuiltVersion == suggestionCacheVersion &&
+                suggestionCacheEnvId == tab.envId &&
+                suggestionCacheQuery.isNotEmpty() &&
+                needle.startsWith(suggestionCacheQuery) &&
+                path == AddressSuggest.pathAllowed(suggestionCacheQuery)
+            matches = (if (canNarrow) suggestionCacheMatches else all)
+                .filter { AddressSuggest.tier(it, needle, path) >= 0 }
+            suggestionCacheQuery = needle
+            suggestionCacheEnvId = tab.envId
+            suggestionCacheBuiltVersion = suggestionCacheVersion
+            suggestionCacheMatches = matches
 
-        val visible = matches.asSequence().distinctBy { it.url }.take(SUGGEST_MAX).toList()
-        for (i in 0 until SUGGEST_MAX) {
+            // 同一账号里已经打开的其他标签
+            val extra = ArrayList<AddressSuggest.Item>()
+            for (t in tabs) {
+                val u = t.url ?: continue
+                if (t === tab || t.envId != tab.envId) continue
+                val item = suggestionTabItems[u]
+                    ?: AddressSuggest.Item(u, t.title ?: "", AddressSuggest.HISTORY, 0, 0L)
+                        .also { suggestionTabItems[u] = it }
+                if (openTabs.put(item.key, t.id) == null && AddressSuggest.tier(item, needle, path) >= 0 &&
+                    matches.none { it.key == item.key }
+                ) extra.add(item)
+            }
+            ranked = AddressSuggest.rank(if (extra.isEmpty()) matches else matches + extra, all, needle, SUGGEST_MAX)
+        }
+
+        if (allowInline) applyInline(needle, ranked)
+        val rows = ArrayList<Suggestion>(ranked.size + 2)
+        val completed = inlineUrl.takeIf { urlInput.text.toString() == inlineText }
+        if (completed != null) {
+            rows.add(Suggestion("打开：" + displayUrl(completed), "", completed, null, null))
+            rows.add(Suggestion("搜索：$q", "", BrowserPrefs.searchUrl(this, q), null, null))
+        } else {
+            val url = AddressSuggest.asUrl(q)
+            if (url != null) rows.add(Suggestion("打开：$q", "", url, null, null))
+            else rows.add(Suggestion("搜索：$q", "", BrowserPrefs.searchUrl(this, q), null, null))
+        }
+        for (item in ranked) rows.add(suggestionOf(item, openTabs[item.key]))
+        showSuggestions(rows, needle)
+    }
+
+    private fun suggestionOf(item: AddressSuggest.Item, tabId: String?): Suggestion {
+        val sub = displayUrl(item.url)
+        return Suggestion(
+            item.title.ifBlank { hostOf(item.url) },
+            if (tabId != null) "切换到标签 · $sub" else sub,
+            item.url, item, tabId
+        )
+    }
+
+    /** 域名开头匹配时把剩下的部分补进地址栏并选中：继续打字就覆盖，按“前往”直接打开。 */
+    private fun applyInline(needle: String, ranked: List<AddressSuggest.Item>) {
+        if (needle.isEmpty() || needle.any { it.isWhitespace() || it == '/' }) return
+        val hit = ranked.firstOrNull { it.isWeb && it.host.length > needle.length && it.host.startsWith(needle) } ?: return
+        val editable = urlInput.text
+        val typed = editable.length
+        if (!editable.toString().endsWith(needle, true)) return
+        applyingInline = true
+        editable.append(hit.host.substring(needle.length))
+        Selection.setSelection(editable, typed, editable.length)
+        applyingInline = false
+        inlineText = editable.toString()
+        inlineUrl = hit.homeUrl()
+    }
+
+    private fun showSuggestions(list: List<Suggestion>, needle: String) {
+        for (i in suggestRows.indices) {
             val row = suggestRows[i]
-            val entry = visible.getOrNull(i)
+            val entry = list.getOrNull(i)
+            row.data = entry
             if (entry == null) {
                 if (row.root.visibility != View.GONE) row.root.visibility = View.GONE
                 continue
             }
-            val title = entry.title.ifBlank { hostOf(entry.url) }
-            if (row.title.text.toString() != title) row.title.text = title
-            if (row.url.text.toString() != entry.url) row.url.text = entry.url
-            if (row.root.tag != entry.url) row.root.tag = entry.url
+            val drawn = needle + "\u0000" + entry.title + "\u0000" + entry.sub
+            if (row.drawn != drawn) {
+                row.drawn = drawn
+                row.title.text = if (entry.item == null) entry.title else highlight(entry.title, needle)
+                row.url.text = highlight(entry.sub, needle)
+                row.url.visibility = if (entry.sub.isEmpty()) View.GONE else View.VISIBLE
+                row.fill.visibility = if (entry.item == null) View.GONE else View.VISIBLE
+            }
             if (row.root.visibility != View.VISIBLE) row.root.visibility = View.VISIBLE
         }
-        val visibility = if (visible.isNotEmpty()) View.VISIBLE else View.GONE
-        if (suggestBox.visibility != visibility) suggestBox.visibility = visibility
+        if (list.isEmpty()) {
+            hideSuggestions()
+            return
+        }
+        hideUrlActionsPopup()
+        alignSuggestions()
+        suggestScroll.scrollTo(0, 0)
+        if (suggestScroll.visibility != View.VISIBLE) suggestScroll.visibility = View.VISIBLE
+    }
+
+    private fun highlight(text: String, needle: String): CharSequence {
+        if (needle.isEmpty()) return text
+        val at = text.indexOf(needle, 0, true)
+        if (at < 0) return text
+        return SpannableString(text).apply {
+            setSpan(ForegroundColorSpan(BLUE), at, at + needle.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    /** 平板：联想框和地址框左右对齐；手机：铺满宽度。 */
+    private fun alignSuggestions() {
+        val lp = suggestScroll.layoutParams as FrameLayout.LayoutParams
+        var width = MATCH
+        var left = 0
+        if (tablet && urlInput.width > 0) {
+            val input = IntArray(2)
+            val frame = IntArray(2)
+            urlInput.getLocationInWindow(input)
+            pageFrame.getLocationInWindow(frame)
+            width = urlInput.width
+            left = (input[0] - frame[0]).coerceAtLeast(0)
+        }
+        if (lp.width != width || lp.leftMargin != left) {
+            lp.width = width
+            lp.leftMargin = left
+            suggestScroll.layoutParams = lp
+        }
     }
 
     private fun hideSuggestions() {
-        if (::suggestBox.isInitialized && suggestBox.visibility != View.GONE) {
-            suggestBox.visibility = View.GONE
+        if (::suggestScroll.isInitialized && suggestScroll.visibility != View.GONE) {
+            suggestScroll.visibility = View.GONE
         }
     }
 
-    private fun pickSuggestion(url: String) {
+    private fun pickSuggestion(entry: Suggestion) {
         val tab = current ?: return
         hideSuggestions()
-        load(tab, url)
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(urlInput.windowToken, 0)
+        val open = entry.tabId?.let { id -> tabs.firstOrNull { it.id == id } }
         releaseUrlFocus()
+        if (open != null) {
+            updateLocation(tab, false) // 原标签的地址栏恢复成它自己的网址
+            selectTab(open)
+        } else load(tab, entry.url)
+    }
+
+    /** 右侧箭头：只把网址填进地址栏，方便接着改。 */
+    private fun fillSuggestion(entry: Suggestion) {
+        val text = if (entry.url.startsWith("http://", true)) entry.url else displayUrl(entry.url)
+        typedText = text
+        inlineText = null
+        urlEdited = true
+        urlInput.setText(text)
+        urlInput.setSelection(urlInput.text.length)
+    }
+
+    /** 长按：删掉这个账号里对应网页的历史。没有历史记录的行（只是书签 / 快捷方式）不处理。 */
+    private fun askRemoveSuggestion(entry: Suggestion): Boolean {
+        val tab = current ?: return false
+        val item = entry.item ?: return false
+        if (!history.isLoaded) return false
+        val found = history.all().filter { it.envId == tab.envId && AddressSuggest.Item(it.url, "", AddressSuggest.HISTORY, 0, 0L).key == item.key }
+        if (found.isEmpty()) return false
+        AlertDialog.Builder(this)
+            .setTitle("删除这条历史？")
+            .setMessage(displayUrl(item.url))
+            .setPositiveButton("删除") { _, _ ->
+                for (e in found) history.remove(e)
+                invalidateSuggestionCache()
+                updateSuggestions()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+        return true
     }
 
     /**
