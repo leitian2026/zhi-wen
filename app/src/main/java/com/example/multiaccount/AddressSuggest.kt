@@ -12,6 +12,12 @@ object AddressSuggest {
 
     private const val PATH_CHARS = "/?=&#%"
 
+    /** 汉字转拼音，由界面层接上系统实现。 */
+    var romanize: (Char) -> String? = { null }
+
+    /** 标题的拼音：全拼、首字母，以及全拼里可以开始匹配的位置。 */
+    class Spelled(val full: String, val initials: String, val starts: IntArray)
+
     class Item(val url: String, val title: String, val source: Int, val visits: Int, val time: Long) {
         /** 去掉协议头、用户名和 www. 的网址；匹配只看它，不看协议头。 */
         val bare: String = stripUrl(url)
@@ -20,6 +26,9 @@ object AddressSuggest {
         /** 去重用：http / https、www、末尾斜杠视为同一个网页。 */
         val key: String = host + bare.substring(hostEnd).trimEnd('/')
         val isWeb: Boolean get() = url.startsWith("http://", true) || url.startsWith("https://", true)
+
+        /** 第一次用拼音匹配到这一项时才算；标题里没有汉字时为 null。 */
+        val spelled: Spelled? by lazy(LazyThreadSafetyMode.NONE) { spell(title) }
 
     }
 
@@ -47,8 +56,52 @@ object AddressSuggest {
     /** 输入很短时不匹配路径和参数（里面数字和符号太多），除非输入里带网址符号。 */
     fun pathAllowed(needle: String): Boolean = needle.length >= 3 || needle.any { it in PATH_CHARS }
 
-    /** 越小越相关；-1 = 不匹配。 */
-    fun tier(item: Item, needle: String, path: Boolean): Int {
+    private fun spell(title: String): Spelled? {
+        val full = StringBuilder()
+        val initials = StringBuilder()
+        val starts = ArrayList<Int>()
+        var han = false
+        var inWord = false
+        for (c in title) {
+            val py = romanize(c)
+            if (py != null) {
+                han = true
+                inWord = false
+                starts.add(full.length)
+                full.append(py)
+                initials.append(py[0])
+            } else if (c.isLetterOrDigit()) {
+                if (!inWord) starts.add(full.length)
+                inWord = true
+                full.append(c.lowercaseChar())
+                initials.append(c.lowercaseChar())
+            } else inWord = false
+        }
+        return if (han) Spelled(full.toString(), initials.toString(), starts.toIntArray()) else null
+    }
+
+    /** 至少两个英文字母才按拼音匹配，单个字母命中太多。 */
+    private fun pinyinAllowed(word: String) = word.length >= 2 && word.all { it in 'a'..'z' }
+
+    private fun pinyinMatch(item: Item, word: String): Boolean {
+        if (!pinyinAllowed(word)) return false
+        val s = item.spelled ?: return false
+        return word in s.initials || s.starts.any { s.full.startsWith(word, it) }
+    }
+
+    /** 空格分开的多个词要同时匹配。 */
+    fun words(needle: String): List<String> = needle.split(' ', '\u3000').filter { it.isNotEmpty() }
+
+    /** 这次的词能不能只在上次的结果里继续筛（只会更严格时才行）。 */
+    fun canNarrow(previous: List<String>, now: List<String>): Boolean =
+        previous.isNotEmpty() && now.size >= previous.size && previous.indices.all {
+            now[it].startsWith(previous[it]) &&
+                pathAllowed(now[it]) == pathAllowed(previous[it]) &&
+                pinyinAllowed(now[it]) == pinyinAllowed(previous[it])
+        }
+
+    private fun wordTier(item: Item, needle: String): Int {
+        val path = pathAllowed(needle)
         if (item.host.startsWith(needle)) return 0
         if (path && item.bare.startsWith(needle, true)) return 0
         var i = item.host.indexOf(needle)
@@ -59,9 +112,20 @@ object AddressSuggest {
             }
             return 2
         }
-        if (item.title.contains(needle, true)) return 3
+        if (item.title.contains(needle, true) || pinyinMatch(item, needle)) return 3
         if (path && item.bare.contains(needle, true)) return 4
         return -1
+    }
+
+    /** 越小越相关；-1 = 不匹配。多个词时取最差的那个。 */
+    fun tier(item: Item, words: List<String>): Int {
+        var worst = -1
+        for (word in words) {
+            val t = wordTier(item, word)
+            if (t < 0) return -1
+            if (t > worst) worst = t
+        }
+        return worst
     }
 
     /** 同一网页只留一条：标题和来源取优先级高的（快捷方式 > 书签 > 历史），网址优先 https。 */
@@ -105,22 +169,40 @@ object AddressSuggest {
         return map
     }
 
+    /** 用户固定过页面的网站，代表页换成固定的那一页；排序仍按这个网站原来的访问次数。 */
+    fun applyPins(
+        representatives: Map<String, Item>, all: List<Item>, pins: Map<String, SuggestPins.Pin>
+    ): Map<String, Item> {
+        if (pins.isEmpty()) return representatives
+        val out = HashMap(representatives)
+        for ((host, pin) in pins) {
+            val best = representatives[host] ?: continue
+            val key = Item(pin.url, "", HISTORY, 0, 0L).key
+            val page = all.firstOrNull { it.key == key }
+            out[host] = Item(
+                page?.url ?: pin.url, page?.title?.ifBlank { pin.title } ?: pin.title,
+                page?.source ?: best.source, best.visits, best.time
+            )
+        }
+        return out
+    }
+
     /** 空输入（起始页）：最常访问的网站，每个域名一条。 */
     fun frequent(representatives: Map<String, Item>, limit: Int): List<Item> =
         representatives.values.filter { it.visits > 0 }.sortedWith(byVisit).take(limit)
 
     /**
      * 按相关度排序。平时每个域名只出一行，显示它的代表页；
-     * 输入里带 / 时是在找具体页面，列出匹配上的各个网页。
+     * 输入里带 / 或有多个词时是在找具体页面，列出匹配上的各个网页。
      */
-    fun rank(matched: List<Item>, representatives: Map<String, Item>, needle: String, limit: Int): List<Item> {
-        val path = pathAllowed(needle)
-        val sorted = matched.map { it to tier(it, needle, path) }
+    fun rank(matched: List<Item>, representatives: Map<String, Item>, words: List<String>, limit: Int): List<Item> {
+        val sorted = matched.map { it to tier(it, words) }
             .sortedWith { a, b ->
                 val c = a.second.compareTo(b.second)
                 if (c != 0) c else byUse.compare(a.first, b.first)
             }
-        if ('/' in needle) return sorted.take(limit).map { it.first }
+        // 带 / 或多个词是在找具体页面
+        if (words.size > 1 || words.any { '/' in it }) return sorted.take(limit).map { it.first }
         val hosts = HashSet<String>()
         val out = ArrayList<Item>(limit)
         for ((item, _) in sorted) {

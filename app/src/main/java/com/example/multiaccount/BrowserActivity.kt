@@ -2927,6 +2927,7 @@ class BrowserActivity : Activity() {
                     SiteMediaPermissionStore.removeAccount(this, id)
                     PasswordVault.removeAccount(this, id)
                     history.removeEnvs(listOf(id))
+                    suggestPins.removeEnv(id)
                     closedTabStore.removeEnvs(listOf(id))
                     DownloadCenter.removeEnv(applicationContext, id)
                     completed.add(id)
@@ -9390,7 +9391,7 @@ class BrowserActivity : Activity() {
         root.addView(fill, LinearLayout.LayoutParams(dp(48), dp(44)))
         val row = SuggestRow(root, title, url, fill)
         root.setOnClickListener { row.data?.let { pickSuggestion(it) } }
-        root.setOnLongClickListener { row.data?.let { askRemoveSuggestion(it) } ?: false }
+        root.setOnLongClickListener { row.data?.let { showSuggestionMenu(it) } ?: false }
         fill.setOnClickListener { row.data?.let { fillSuggestion(it) } }
         suggestBox.addView(root, LinearLayout.LayoutParams(MATCH, ViewGroup.LayoutParams.WRAP_CONTENT))
         suggestRows.add(row)
@@ -9405,7 +9406,6 @@ class BrowserActivity : Activity() {
         if (::suggestScrim.isInitialized) suggestScrim.visibility = if (scrim) View.VISIBLE else View.GONE
     }
 
-    private var suggestionCacheQuery = ""
     private var suggestionCacheEnvId: String? = null
     private var suggestionCacheVersion = 0
     private var suggestionCacheBuiltVersion = -1
@@ -9415,6 +9415,9 @@ class BrowserActivity : Activity() {
     private var suggestionItemsEnvId: String? = null
     private var suggestionItemsVersion = -1
     private var suggestionSites: Map<String, AddressSuggest.Item> = emptyMap()
+    private var suggestionPins: Map<String, SuggestPins.Pin> = emptyMap()
+    private val suggestPins by lazy { SuggestPins(this) }
+    private var suggestionCacheWords: List<String> = emptyList()
     /** 已打开标签的网址解析结果，跟着候选列表一起清。 */
     private val suggestionTabItems = HashMap<String, AddressSuggest.Item>()
 
@@ -9428,7 +9431,7 @@ class BrowserActivity : Activity() {
     private fun invalidateSuggestionCache() {
         suggestionCacheVersion++
         suggestionCacheBuiltVersion = -1
-        suggestionCacheQuery = ""
+        suggestionCacheWords = emptyList()
         suggestionCacheMatches = emptyList()
         suggestionItems = emptyList()
         suggestionItemsVersion = -1
@@ -9452,7 +9455,11 @@ class BrowserActivity : Activity() {
             }
         }
         suggestionItems = AddressSuggest.merge(raw)
-        suggestionSites = AddressSuggest.representatives(suggestionItems)
+        AddressSuggest.romanize = Pinyin::of
+        suggestionPins = suggestPins.forEnv(envId)
+        suggestionSites = AddressSuggest.applyPins(
+            AddressSuggest.representatives(suggestionItems), suggestionItems, suggestionPins
+        )
         suggestionItemsEnvId = envId
         suggestionItemsVersion = suggestionCacheVersion
         return suggestionItems
@@ -9491,17 +9498,15 @@ class BrowserActivity : Activity() {
         var matches: List<AddressSuggest.Item> = emptyList()
         var ranked: List<AddressSuggest.Item> = emptyList()
         val openTabs = HashMap<String, String>()
-        if (needle.isNotEmpty()) {
+        val words = AddressSuggest.words(needle)
+        if (words.isNotEmpty()) {
             val all = suggestionCandidates(tab.envId)
-            val path = AddressSuggest.pathAllowed(needle)
             val canNarrow = suggestionCacheBuiltVersion == suggestionCacheVersion &&
                 suggestionCacheEnvId == tab.envId &&
-                suggestionCacheQuery.isNotEmpty() &&
-                needle.startsWith(suggestionCacheQuery) &&
-                path == AddressSuggest.pathAllowed(suggestionCacheQuery)
+                AddressSuggest.canNarrow(suggestionCacheWords, words)
             matches = (if (canNarrow) suggestionCacheMatches else all)
-                .filter { AddressSuggest.tier(it, needle, path) >= 0 }
-            suggestionCacheQuery = needle
+                .filter { AddressSuggest.tier(it, words) >= 0 }
+            suggestionCacheWords = words
             suggestionCacheEnvId = tab.envId
             suggestionCacheBuiltVersion = suggestionCacheVersion
             suggestionCacheMatches = matches
@@ -9514,17 +9519,17 @@ class BrowserActivity : Activity() {
                 val item = suggestionTabItems[u]
                     ?: AddressSuggest.Item(u, t.title ?: "", AddressSuggest.HISTORY, 0, 0L)
                         .also { suggestionTabItems[u] = it }
-                if (openTabs.put(item.key, t.id) == null && AddressSuggest.tier(item, needle, path) >= 0 &&
+                if (openTabs.put(item.key, t.id) == null && AddressSuggest.tier(item, words) >= 0 &&
                     matches.none { it.key == item.key }
                 ) extra.add(item)
             }
-            ranked = AddressSuggest.rank(if (extra.isEmpty()) matches else matches + extra, suggestionSites, needle, SUGGEST_MAX)
+            ranked = AddressSuggest.rank(if (extra.isEmpty()) matches else matches + extra, suggestionSites, words, SUGGEST_MAX)
         }
 
         if (allowInline) applyInline(needle, ranked)
         val rows = ArrayList<Suggestion>(ranked.size + 2)
         val completed = inlineUrl.takeIf { urlInput.text.toString() == inlineText }
-        val wholeSite = '/' !in needle
+        val wholeSite = '/' !in needle && words.size <= 1
         // 已经单独放到第一行的那一项，下面不再重复
         var firstKey: String? = null
         if (completed != null) {
@@ -9548,7 +9553,8 @@ class BrowserActivity : Activity() {
     }
 
     private fun suggestionOf(item: AddressSuggest.Item, tabId: String?, wholeSite: Boolean): Suggestion {
-        val sub = displayUrl(item.url)
+        val pinned = wholeSite && suggestionPins[item.host]?.let { pageKey(it.url) } == item.key
+        val sub = (if (pinned) "已固定 · " else "") + displayUrl(item.url)
         return Suggestion(
             item.title.ifBlank { hostOf(item.url) },
             if (tabId != null) "切换到标签 · $sub" else sub,
@@ -9601,12 +9607,14 @@ class BrowserActivity : Activity() {
     }
 
     private fun highlight(text: String, needle: String): CharSequence {
-        if (needle.isEmpty()) return text
-        val at = text.indexOf(needle, 0, true)
-        if (at < 0) return text
-        return SpannableString(text).apply {
-            setSpan(ForegroundColorSpan(BLUE), at, at + needle.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        var marked: SpannableString? = null
+        for (word in AddressSuggest.words(needle)) {
+            val at = text.indexOf(word, 0, true)
+            if (at < 0) continue
+            val span = marked ?: SpannableString(text).also { marked = it }
+            span.setSpan(ForegroundColorSpan(BLUE), at, at + word.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        return marked ?: text
     }
 
     private fun hideSuggestions() {
@@ -9636,30 +9644,71 @@ class BrowserActivity : Activity() {
         urlInput.setSelection(urlInput.text.length)
     }
 
-    /** 长按：网站行删掉本账号这个域名的全部历史，具体页面行只删这一页。没有历史记录的行不处理。 */
-    private fun askRemoveSuggestion(entry: Suggestion): Boolean {
+    private fun pageKey(url: String): String = AddressSuggest.Item(url, "", AddressSuggest.HISTORY, 0, 0L).key
+
+    /** 长按结果行的小菜单。“打开 / 搜索”行没有菜单。 */
+    private fun showSuggestionMenu(entry: Suggestion): Boolean {
         val tab = current ?: return false
         val item = entry.item ?: return false
-        if (!history.isLoaded) return false
-        val found = history.all().filter {
-            if (it.envId != tab.envId) false
-            else {
-                val other = AddressSuggest.Item(it.url, "", AddressSuggest.HISTORY, 0, 0L)
+        // 网站行删这个域名的全部历史，具体页面行只删这一页
+        val found = if (!history.isLoaded) emptyList() else history.all().filter {
+            it.envId == tab.envId && AddressSuggest.Item(it.url, "", AddressSuggest.HISTORY, 0, 0L).let { other ->
                 if (entry.wholeSite) other.host == item.host else other.key == item.key
             }
         }
-        if (found.isEmpty()) return false
+        val pinned = suggestionPins[item.host]?.let { pageKey(it.url) } == item.key
+        val labels = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        labels.add("新标签页打开")
+        actions.add {
+            hideSuggestions()
+            releaseUrlFocus()
+            updateLocation(tab, false)
+            openTab(tab.envId, item.url)
+        }
+        labels.add("复制链接")
+        actions.add {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("网页地址", item.url))
+            Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
+        }
+        if (item.isWeb) {
+            labels.add(if (pinned) "取消固定" else "固定为这个网站显示的页面")
+            actions.add {
+                if (pinned) suggestPins.remove(tab.envId, item.host)
+                else suggestPins.set(tab.envId, item.host, item.url, item.title)
+                invalidateSuggestionCache()
+                updateSuggestions()
+            }
+        }
+        if (found.isNotEmpty()) {
+            labels.add(if (entry.wholeSite) "删除这个网站的历史" else "删除这条历史")
+            actions.add { confirmRemoveHistory(tab.envId, entry, item, found) }
+        }
+        AlertDialog.Builder(this)
+            .setTitle(entry.title)
+            .setItems(labels.toTypedArray()) { _, which -> actions[which]() }
+            .show()
+        return true
+    }
+
+    private fun confirmRemoveHistory(
+        envId: String, entry: Suggestion, item: AddressSuggest.Item, found: List<History.Entry>
+    ) {
         AlertDialog.Builder(this)
             .setTitle(if (entry.wholeSite) "删除这个网站的历史？" else "删除这条历史？")
             .setMessage(if (entry.wholeSite) "${item.host}（共 ${found.size} 条）" else displayUrl(item.url))
             .setPositiveButton("删除") { _, _ ->
                 for (e in found) history.remove(e)
+                // 删掉的网页如果是固定页面，固定也一起去掉
+                if (entry.wholeSite || suggestionPins[item.host]?.let { pageKey(it.url) } == item.key) {
+                    suggestPins.remove(envId, item.host)
+                }
                 invalidateSuggestionCache()
                 updateSuggestions()
             }
             .setNegativeButton("取消", null)
             .show()
-        return true
     }
 
     /**
