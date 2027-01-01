@@ -4995,7 +4995,7 @@ class BrowserActivity : Activity() {
     private var startBgBitmap: android.graphics.Bitmap? = null
     private var startBgKey = ""
     private var startBgDecoding = false
-    /** 实际铺的图（按 [startBgBlur] 档位模糊过；0 档就是原图）和这张图是否偏暗。 */
+    /** 实际铺的图（按 [startBgBlur] 百分比模糊过；0 就是原图）和这张图是否偏暗。 */
     private var startBgShown: android.graphics.Bitmap? = null
     private var startBgBlur = 0
     private var startBgDark = false
@@ -5136,25 +5136,50 @@ class BrowserActivity : Activity() {
             addView(blurValue, LinearLayout.LayoutParams(dp(56), ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(more, LinearLayout.LayoutParams(dp(44), dp(38)))
         }
-        // 背景关着时下面两项置灰；弹窗高度不变
+        val slider = android.widget.SeekBar(this).apply {
+            max = StartBackground.BLUR_MAX
+            contentDescription = "模糊程度"
+        }
+        // 背景关着时固定和模糊两项置灰；弹窗高度不变
         fun refreshRows() {
             val on = StartBackground.mode(this) != StartBackground.OFF
-            val level = StartBackground.blurLevel(this)
-            blurValue.text = "${level * 100 / StartBackground.BLUR_MAX}%"
+            val percent = StartBackground.blurPercent(this)
+            blurValue.text = "$percent%"
+            slider.progress = percent
+            slider.isEnabled = on
+            slider.alpha = if (on) 1f else 0.35f
             pin.isEnabled = on
-            less.isEnabled = on && level > 0
-            more.isEnabled = on && level < StartBackground.BLUR_MAX
+            less.isEnabled = on && percent > 0
+            more.isEnabled = on && percent < StartBackground.BLUR_MAX
             less.alpha = if (less.isEnabled) 1f else 0.35f
             more.alpha = if (more.isEnabled) 1f else 0.35f
         }
-        fun stepBlur(delta: Int) {
-            StartBackground.setBlurLevel(this, StartBackground.blurLevel(this) + delta)
+        fun setBlur(percent: Int) {
+            StartBackground.setBlurPercent(this, percent)
             refreshRows()
-            // 在后台生成新档位的模糊图，好了再换上
+            // 在后台生成新的模糊图，好了再换上
             syncStartBackground()
         }
-        less.setOnClickListener { stepBlur(-1) }
-        more.setOnClickListener { stepBlur(1) }
+        less.setOnClickListener { setBlur(StartBackground.blurPercent(this) - 1) }
+        more.setOnClickListener { setBlur(StartBackground.blurPercent(this) + 1) }
+        // 拖动中只改数字，松手才保存并处理一次图
+        slider.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            private var dragging = false
+
+            override fun onProgressChanged(bar: android.widget.SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                if (dragging) blurValue.text = "$progress%" else setBlur(progress)
+            }
+
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar) {
+                dragging = true
+            }
+
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar) {
+                dragging = false
+                setBlur(bar.progress)
+            }
+        })
         @Suppress("UseSwitchCompatOrMaterialCode")
         val toggle = android.widget.Switch(this).apply {
             text = "背景"
@@ -5170,6 +5195,7 @@ class BrowserActivity : Activity() {
         box.addView(toggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         box.addView(pin, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         box.addView(blurRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        box.addView(slider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)))
         refreshRows()
         box.addView(TextView(this).apply {
             text = "编辑背景"
@@ -5203,30 +5229,33 @@ class BrowserActivity : Activity() {
     }
 
     /**
-     * 图或模糊档位变了才在后台处理一次；只改档位时用内存里的原图，不重新读文件。
-     * 处理期间又改了档位，完成后由 [syncStartBackground] 再进来补做最新的一档。
+     * 图或模糊百分比变了才在后台处理一次；只改百分比时用内存里的原图，不重新读文件。
+     * 处理期间又改了百分比，完成后由 [syncStartBackground] 再进来补做最新的一档。
      */
     private fun decodeStartBackground(mode: Int) {
         val key = StartBackground.key(this)
-        val level = StartBackground.blurLevel(this)
+        val percent = StartBackground.blurPercent(this)
         val sameImage = key == startBgKey
         // 同一张图读不出来时不反复读
-        if (startBgDecoding || (sameImage && (startBgBitmap == null || startBgBlur == level))) return
+        if (startBgDecoding || (sameImage && (startBgBitmap == null || startBgBlur == percent))) return
         startBgDecoding = true
         val file = StartBackground.file(this, mode)
         val loaded = if (sameImage) startBgBitmap else null
+        val knownDark = startBgDark
         Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val bitmap = loaded ?: runCatching { android.graphics.BitmapFactory.decodeFile(file.path) }.getOrNull()
-            val shown = bitmap?.let { runCatching { StartBackground.blurred(it, level) }.getOrDefault(it) }
-            val dark = shown != null && runCatching { StartBackground.isDark(shown) }.getOrDefault(false)
+            val shown = bitmap?.let { runCatching { StartBackground.blurred(it, percent) }.getOrDefault(it) }
+            // 明暗只跟图有关，同一张图不重算
+            val dark = if (loaded != null) knownDark
+            else shown != null && runCatching { StartBackground.isDark(shown) }.getOrDefault(false)
             runOnUiThread {
                 startBgDecoding = false
                 if (isDestroyed) return@runOnUiThread
                 startBgKey = key
                 startBgBitmap = bitmap
                 startBgShown = shown
-                startBgBlur = level
+                startBgBlur = percent
                 startBgDark = dark
                 syncStartBackground()
             }

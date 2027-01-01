@@ -44,12 +44,16 @@ object StartBackground {
     /** 开关关掉之前的模式，再打开时还原。 */
     private const val KEY_LAST = "last"
     private const val KEY_PINNED = "pinned"
-    /** 背景模糊的档位，0 = 清晰原图。 */
-    private const val KEY_BLUR = "blur"
-    const val BLUR_MAX = 10
-    private const val BLUR_DEFAULT = 5
-    /** 模糊在长边缩到这么大的小图上做，画的时候再放大。 */
-    private const val BLUR_SIDE = 480
+    /** 背景模糊百分比，0 = 清晰原图。 */
+    private const val KEY_BLUR = "blur_percent"
+    /** 0.31.0 存的是 0–10 档，只在还没有百分比时读一次。 */
+    private const val KEY_BLUR_OLD = "blur"
+    const val BLUR_MAX = 100
+    private const val BLUR_DEFAULT = 50
+    /** 100% 时的模糊半径是图片长边的 1 / BLUR_SPAN。 */
+    private const val BLUR_SPAN = 24
+    /** 半径够大时先缩图再模糊，最多缩到 1 / BLUR_SHRINK_MAX。 */
+    private const val BLUR_SHRINK_MAX = 4f
     /** 图片平均亮度低于这个值（0–255）时起始页用白字。 */
     private const val DARK_BELOW = 150
 
@@ -80,23 +84,31 @@ object StartBackground {
         editor.apply()
     }
 
-    fun blurLevel(context: Context): Int = prefs(context).getInt(KEY_BLUR, BLUR_DEFAULT).coerceIn(0, BLUR_MAX)
-
-    fun setBlurLevel(context: Context, level: Int) {
-        prefs(context).edit().putInt(KEY_BLUR, level.coerceIn(0, BLUR_MAX)).apply()
+    fun blurPercent(context: Context): Int {
+        val p = prefs(context)
+        val old = p.getInt(KEY_BLUR_OLD, BLUR_DEFAULT / 10) * 10
+        return p.getInt(KEY_BLUR, old).coerceIn(0, BLUR_MAX)
     }
 
-    /** 只在后台线程调用：按档位生成模糊图，0 档原样返回。不改动 [source]。 */
-    fun blurred(source: Bitmap, level: Int): Bitmap {
-        if (level <= 0) return source
-        val small = shrink(source, BLUR_SIDE)
+    fun setBlurPercent(context: Context, percent: Int) {
+        prefs(context).edit().putInt(KEY_BLUR, percent.coerceIn(0, BLUR_MAX)).apply()
+    }
+
+    /** 只在后台线程调用：按百分比生成模糊图，0 原样返回。不改动 [source]。 */
+    fun blurred(source: Bitmap, percent: Int): Bitmap {
+        if (percent <= 0) return source
+        val longest = maxOf(source.width, source.height)
+        // 原图上的模糊半径，和百分比成正比，所以每 1% 都不一样
+        val wanted = longest.toFloat() * percent / (BLUR_MAX * BLUR_SPAN)
+        val factor = (wanted / 3f).coerceIn(1f, BLUR_SHRINK_MAX)
+        val small = shrink(source, (longest / factor).toInt())
+        val radius = wanted * maxOf(small.width, small.height) / longest
         val width = small.width
         val height = small.height
         val pixels = IntArray(width * height)
         small.getPixels(pixels, 0, width, 0, 0, width, height)
         if (small !== source) small.recycle()
         val temp = IntArray(pixels.size)
-        val radius = level * 2
         // 横竖各做三遍均值模糊，效果接近高斯模糊
         repeat(3) {
             boxBlur(pixels, temp, height, width, width, 1, radius)
@@ -134,7 +146,10 @@ object StartBackground {
         return current
     }
 
-    /** 一个方向的均值模糊：[lines] 行，每行 [length] 个像素，用滑动累加，耗时和半径无关。 */
+    /**
+     * 一个方向的均值模糊：[lines] 行，每行 [length] 个像素，用滑动累加，耗时和半径无关。
+     * [radius] 可以带小数：窗口两端外侧的像素按小数部分计权。
+     */
     private fun boxBlur(
         from: IntArray,
         to: IntArray,
@@ -142,27 +157,34 @@ object StartBackground {
         length: Int,
         lineStep: Int,
         step: Int,
-        radius: Int
+        radius: Float
     ) {
-        val window = radius * 2 + 1
+        val whole = radius.toInt()
+        val part = ((radius - whole) * 256).toInt()
+        val total = (whole * 2 + 1) * 256 + part * 2
         for (line in 0 until lines) {
             val base = line * lineStep
             var r = 0
             var g = 0
             var b = 0
-            for (i in -radius..radius) {
+            for (i in -whole..whole) {
                 val p = from[base + i.coerceIn(0, length - 1) * step]
                 r += Color.red(p)
                 g += Color.green(p)
                 b += Color.blue(p)
             }
             for (i in 0 until length) {
-                to[base + i * step] = Color.rgb(r / window, g / window, b / window)
-                val add = from[base + minOf(i + radius + 1, length - 1) * step]
-                val drop = from[base + maxOf(i - radius, 0) * step]
-                r += Color.red(add) - Color.red(drop)
-                g += Color.green(add) - Color.green(drop)
-                b += Color.blue(add) - Color.blue(drop)
+                val left = from[base + maxOf(i - whole - 1, 0) * step]
+                val right = from[base + minOf(i + whole + 1, length - 1) * step]
+                to[base + i * step] = Color.rgb(
+                    (r * 256 + (Color.red(left) + Color.red(right)) * part) / total,
+                    (g * 256 + (Color.green(left) + Color.green(right)) * part) / total,
+                    (b * 256 + (Color.blue(left) + Color.blue(right)) * part) / total
+                )
+                val drop = from[base + maxOf(i - whole, 0) * step]
+                r += Color.red(right) - Color.red(drop)
+                g += Color.green(right) - Color.green(drop)
+                b += Color.blue(right) - Color.blue(drop)
             }
         }
     }
